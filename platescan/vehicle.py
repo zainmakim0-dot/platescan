@@ -21,9 +21,9 @@ _ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(_ROOT / ".env")
 
 
-def _key_from_file() -> str:
-    """Fallback: a plain `apikey.txt` in the project root holding just the key."""
-    f = _ROOT / "apikey.txt"
+def _key_from_file(name: str = "apikey.txt") -> str:
+    """Fallback: a plain text file in the project root holding just the key."""
+    f = _ROOT / name
     if f.exists():
         text = f.read_text().strip().splitlines()
         if text:
@@ -31,6 +31,7 @@ def _key_from_file() -> str:
     return ""
 
 BASE_URL = "https://api.auto.dev/plate"
+CARSXE_URL = "https://api.carsxe.com/v2/platedecoder"
 
 
 @dataclass(frozen=True)
@@ -113,9 +114,80 @@ class AutoDevLookup:
         )
 
 
+class CarsXELookup:
+    """CarsXE plate decoder. Free Sandbox plan: 100 calls, lifetime.
+
+    GET https://api.carsxe.com/v2/platedecoder?key=..&plate=..&state=..&country=..
+    Covers the US plus 50+ countries incl. Canada (state = province code, e.g. ON).
+    """
+
+    def __init__(self, api_key: str, default_state: str = "CA", default_country: str = "US",
+                 timeout: float = 6.0, client: httpx.Client | None = None) -> None:
+        if not api_key:
+            raise ValueError("CarsXE API key is empty")
+        self._key = api_key
+        self.default_state = default_state.upper()
+        self.default_country = default_country.upper()
+        self._client = client or httpx.Client(timeout=timeout)
+        self._cache: dict[tuple[str, str, str], VehicleInfo | None] = {}
+        self.calls = 0
+
+    def lookup(self, plate: str, state: str | None = None, country: str | None = None) -> VehicleInfo | None:
+        key = clean_plate(plate)
+        st = (state or self.default_state).upper()
+        co = (country or self.default_country).upper()
+        if not key:
+            return None
+        ck = (co, st, key)
+        if ck in self._cache:
+            return self._cache[ck]
+        self.calls += 1
+        try:
+            r = self._client.get(CARSXE_URL, params={"key": self._key, "plate": key, "state": st, "country": co})
+        except httpx.HTTPError:
+            return None  # network problem: don't cache
+        if r.status_code in (401, 402, 403, 429):
+            msg = f"CarsXE returned {r.status_code}"
+            try:
+                body = r.json()
+                msg = body.get("message") or body.get("error") or msg
+            except ValueError:
+                pass
+            raise PermissionError(f"CarsXE: {msg}")
+        info: VehicleInfo | None = None
+        if r.status_code == 200:
+            try:
+                body = r.json()
+            except ValueError:
+                body = {}
+            if isinstance(body, dict) and body.get("success", True) and (body.get("make") or body.get("vin")):
+                year = body.get("year")
+                try:
+                    year = int(year) if year not in (None, "") else None
+                except (TypeError, ValueError):
+                    year = None
+                info = VehicleInfo(plate=key, state=st, vin=body.get("vin"), year=year, make=body.get("make"),
+                                   model=body.get("model"), trim=body.get("trim"), color=body.get("color"))
+        self._cache[ck] = info
+        return info
+
+
 def default_vehicle_lookup() -> VehicleLookup | None:
-    """AutoDevLookup if PLATE_API_KEY is set, else None (feature off)."""
-    key = os.environ.get("PLATE_API_KEY", "").strip() or _key_from_file()
-    if not key or key == "your-key-here":
-        return None
-    return AutoDevLookup(key, default_state=os.environ.get("PLATE_API_STATE", "CA"))
+    """Pick a provider from the environment / key files. None means the feature is off.
+
+    VEHICLE_PROVIDER=carsxe|autodev (default: whichever key is present, CarsXE first).
+    Keys: CARSXE_API_KEY or carsxe_key.txt; PLATE_API_KEY or apikey.txt (Auto.dev).
+    Location: PLATE_STATE (default CA), PLATE_COUNTRY (default US).
+    """
+    state = os.environ.get("PLATE_STATE", os.environ.get("PLATE_API_STATE", "CA"))
+    country = os.environ.get("PLATE_COUNTRY", "US")
+    carsxe_key = os.environ.get("CARSXE_API_KEY", "").strip() or _key_from_file("carsxe_key.txt")
+    autodev_key = os.environ.get("PLATE_API_KEY", "").strip() or _key_from_file("apikey.txt")
+    if autodev_key == "your-key-here":
+        autodev_key = ""
+    provider = os.environ.get("VEHICLE_PROVIDER", "").lower() or ("carsxe" if carsxe_key else "autodev" if autodev_key else "")
+    if provider == "carsxe" and carsxe_key:
+        return CarsXELookup(carsxe_key, default_state=state, default_country=country)
+    if provider == "autodev" and autodev_key:
+        return AutoDevLookup(autodev_key, default_state=state)
+    return None

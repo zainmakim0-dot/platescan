@@ -17,6 +17,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="emit one JSON object per image")
     ap.add_argument("--min-confidence", type=float, default=0.5, help="drop reads below this (default 0.5)")
     ap.add_argument("--no-tiles", action="store_true", help="skip the tiled pass (faster, may miss small plates)")
+    ap.add_argument("--state", help="state/province code for the vehicle lookup (default: PLATE_STATE or CA)")
+    ap.add_argument("--country", help="country code for the vehicle lookup (default: PLATE_COUNTRY or US)")
     args = ap.parse_args(argv)
 
     reader = PlateReader(min_confidence=args.min_confidence)
@@ -37,7 +39,11 @@ def main(argv: list[str] | None = None) -> int:
         vinfo = []
         for r in reads:
             try:
-                vinfo.append(vehicles.lookup(r.text) if vehicles else None)
+                if vehicles is None:
+                    vinfo.append(None)
+                else:
+                    kw = {k: v for k, v in (("state", args.state), ("country", args.country)) if v}
+                    vinfo.append(vehicles.lookup(r.text, **kw))
             except PermissionError as e:
                 print(f"vehicle lookup disabled: {e}", file=sys.stderr)
                 vehicles = None

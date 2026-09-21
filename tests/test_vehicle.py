@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from platescan.vehicle import AutoDevLookup, BASE_URL
+from platescan.vehicle import AutoDevLookup, BASE_URL, CarsXELookup, CARSXE_URL
 
 
 def make_lookup(handler):
@@ -57,3 +57,47 @@ def test_plan_limit_surfaces_api_message():
     lk = make_lookup(lambda req: httpx.Response(402, json={"message": "This feature requires the Scale plan."}))
     with pytest.raises(PermissionError, match="Scale plan"):
         lk.lookup("ABC123")
+
+
+
+def make_carsxe(handler):
+    return CarsXELookup("ck", default_state="NY", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_carsxe_hit_uses_query_key_and_returns_color():
+    seen = []
+    def handler(req):
+        seen.append(req.url)
+        return httpx.Response(200, json={"success": True, "make": "Toyota", "model": "Camry", "trim": "SE",
+                                         "vin": "4T1G11AK9MU451234", "year": "2021", "color": "Silver"})
+    lk = make_carsxe(handler)
+    v = lk.lookup("7xer187", state="ca", country="us")
+    assert (v.make, v.model, v.year, v.color, v.trim) == ("Toyota", "Camry", 2021, "Silver", "SE")
+    q = dict(seen[0].params)
+    assert str(seen[0]).startswith(CARSXE_URL)
+    assert q == {"key": "ck", "plate": "7XER187", "state": "CA", "country": "US"}
+    lk.lookup("7XER187", state="CA", country="US")
+    assert lk.calls == 1
+
+
+def test_carsxe_canadian_province_passes_through():
+    def handler(req):
+        assert dict(req.url.params)["state"] == "ON" and dict(req.url.params)["country"] == "CA"
+        return httpx.Response(200, json={"success": False, "message": "no match"})
+    assert make_carsxe(handler).lookup("RCKW386", state="ON", country="CA") is None
+
+
+def test_carsxe_quota_or_key_error_raises():
+    lk = make_carsxe(lambda req: httpx.Response(402, json={"message": "Sandbox limit reached"}))
+    with pytest.raises(PermissionError, match="Sandbox limit"):
+        lk.lookup("ABC123")
+
+
+def test_default_provider_prefers_carsxe(monkeypatch):
+    from platescan import vehicle
+    monkeypatch.setenv("CARSXE_API_KEY", "x")
+    monkeypatch.setenv("PLATE_API_KEY", "y")
+    monkeypatch.delenv("VEHICLE_PROVIDER", raising=False)
+    assert isinstance(vehicle.default_vehicle_lookup(), CarsXELookup)
+    monkeypatch.setenv("VEHICLE_PROVIDER", "autodev")
+    assert isinstance(vehicle.default_vehicle_lookup(), AutoDevLookup)
