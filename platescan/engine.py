@@ -20,11 +20,45 @@ class PlateRead:
     text: str
     confidence: float  # 0..1, weakest character
     box: tuple[int, int, int, int]  # x1, y1, x2, y2 in source-image pixels
+    chars: tuple[float, ...] = ()  # per-character confidence, same length as text (may be empty)
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["box"] = list(self.box)
+        d["chars"] = list(self.chars)
         return d
+
+
+def vote_text(reads: list["PlateRead"]) -> "PlateRead":
+    """Combine several reads of the same physical plate.
+
+    If the most common text length wins, vote per character weighted by that character's
+    confidence; otherwise fall back to the most confident single read. The returned box is
+    the most confident read's box."""
+    best = max(reads, key=lambda r: r.confidence)
+    if len(reads) == 1:
+        return best
+    from collections import Counter, defaultdict
+    lengths = Counter(len(r.text) for r in reads)
+    L, _ = max(lengths.items(), key=lambda kv: (kv[1], kv[0] == len(best.text)))
+    same = [r for r in reads if len(r.text) == L]
+    if len(same) == 1:
+        return same[0] if same[0].confidence >= best.confidence * 0.8 else best
+    text, confs = [], []
+    for i in range(L):
+        score: dict[str, float] = defaultdict(float)
+        for r in same:
+            c = r.chars[i] if len(r.chars) == L else r.confidence
+            score[r.text[i]] += c + 1e-3
+        ch, total = max(score.items(), key=lambda kv: kv[1])
+        text.append(ch)
+        confs.append(min(1.0, total / max(1, len(same))))
+    voted = "".join(text)
+    conf = round(min(confs), 4) if confs else 0.0
+    # never report lower confidence than the best single read of the same text
+    if voted == best.text:
+        conf = max(conf, best.confidence)
+    return PlateRead(voted, conf, best.box, tuple(round(c, 4) for c in confs))
 
 
 class Reader(Protocol):
@@ -60,16 +94,22 @@ def _overlap_of_smaller(a, b) -> float:
 
 
 def merge_reads(reads: list[PlateRead], iou_threshold: float = 0.4,
-                containment: float = 0.6) -> list[PlateRead]:
-    """Drop duplicate detections of the same plate (from overlapping tiles), keeping the
-    most confident read for each physical plate. Result is sorted by confidence."""
-    kept: list[PlateRead] = []
+                containment: float = 0.6, vote: bool = True) -> list[PlateRead]:
+    """Group detections of the same physical plate (from overlapping tiles / passes) and
+    collapse each group to one read: a per-character vote when `vote`, else the most
+    confident read. Result is sorted by confidence."""
+    groups: list[list[PlateRead]] = []
     for r in sorted(reads, key=lambda p: p.confidence, reverse=True):
-        dup = any(_iou(r.box, k.box) > iou_threshold or _overlap_of_smaller(r.box, k.box) > containment
-                  for k in kept)
-        if not dup:
-            kept.append(r)
-    return kept
+        for g in groups:
+            k = g[0]
+            if _iou(r.box, k.box) > iou_threshold or _overlap_of_smaller(r.box, k.box) > containment:
+                g.append(r)
+                break
+        else:
+            groups.append([r])
+    out = [vote_text(g) if vote else g[0] for g in groups]
+    out.sort(key=lambda p: p.confidence, reverse=True)
+    return out
 
 
 def tile_windows(w: int, h: int, tile: int = 640, overlap: float = 0.2):
@@ -106,38 +146,126 @@ class PlateReader:
 
             self._alpr = ALPR(detector_model=DETECTOR, ocr_model=OCR)
 
-    def read(self, image: np.ndarray, tiled: bool = False) -> list[PlateRead]:
+    CONFIDENT = 0.90
+
+    def read(self, image: np.ndarray, tiled: bool = False, robust: bool = False) -> list[PlateRead]:
         """Read plates in a BGR image.
 
-        With `tiled=True`, also scans overlapping 640px windows so small plates in a
-        large, wide photo (many cars) are seen at a usable resolution. Slower, but
-        still well under a second for a typical photo."""
+        tiled:  also scan overlapping 640px windows at 1x and 2x so small plates in a
+                wide photo are seen at a usable resolution (~0.25 s for a 12 MP photo).
+        robust: escalate only as far as needed. A confident plain read returns in a few
+                ms; otherwise add enhanced variants (sharpen / local contrast / deblur),
+                re-read each weak plate from a 3x upscaled crop, and vote per character
+                across everything that was seen."""
         self.load()
         reads = self._read_once(image)
+        if not tiled and not robust:
+            reads.sort(key=lambda p: p.confidence, reverse=True)
+            return reads
+
+        def confident(rs: list[PlateRead]) -> bool:
+            return bool(rs) and all(r.confidence >= self.CONFIDENT for r in rs)
+
+        if robust and not tiled and confident(reads):
+            return merge_reads(reads)  # fast path: good frame, done in one pass
+
         if tiled:
-            # Pass 2: overlapping tiles at native scale. Pass 3: tiles over a 2x upscale,
-            # which gives the OCR more pixels on small, distant plates.
-            for scale in (1.0, 2.0):
-                img = image if scale == 1.0 else cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-                h, w = img.shape[:2]
-                for x1, y1, x2, y2 in tile_windows(w, h):
-                    for r in self._read_once(img[y1:y2, x1:x2]):
-                        bx1, by1, bx2, by2 = r.box
-                        box = tuple(int(v / scale) for v in (bx1 + x1, by1 + y1, bx2 + x1, by2 + y1))
-                        reads.append(PlateRead(r.text, r.confidence, box))
-            reads = merge_reads(reads)
-        reads.sort(key=lambda p: p.confidence, reverse=True)
-        return reads
+            reads += self._read_tiles(image)
+        merged = merge_reads(reads)
+        if not robust or confident(merged):
+            return merged
+
+        # Weak or empty: enhanced full-image variants (tiled when the still was tiled).
+        from .enhance import VARIANTS, sharpen, upscale
+        for _, fn in VARIANTS:
+            variant = fn(image)
+            reads += self._read_once(variant)
+            if tiled:
+                reads += self._read_tiles(variant, scales=(1.0,))
+        merged = merge_reads(reads)
+
+        # Zoom in on plates that are still weak: 3x upscale of the crop, sharpened.
+        h, w = image.shape[:2]
+        for r in merged:
+            if r.confidence >= self.CONFIDENT:
+                continue
+            x1, y1, x2, y2 = r.box
+            mx, my = int((x2 - x1) * 0.6) + 8, int((y2 - y1) * 0.8) + 8
+            cx1, cy1, cx2, cy2 = max(0, x1 - mx), max(0, y1 - my), min(w, x2 + mx), min(h, y2 + my)
+            crop = image[cy1:cy2, cx1:cx2]
+            if crop.size == 0:
+                continue
+            for img in (upscale(crop, 3.0), sharpen(upscale(crop, 3.0))):
+                for c in self._read_once(img):
+                    bx1, by1, bx2, by2 = c.box
+                    box = (cx1 + bx1 // 3, cy1 + by1 // 3, cx1 + bx2 // 3, cy1 + by2 // 3)
+                    reads.append(PlateRead(c.text, c.confidence, box, c.chars))
+        return merge_reads(reads)
+
+    def _read_tiles(self, image: np.ndarray, scales=(1.0, 2.0)) -> list[PlateRead]:
+        """Overlapping windows at the given scales; boxes mapped back to image coords."""
+        out: list[PlateRead] = []
+        for scale in scales:
+            img = image if scale == 1.0 else cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            h, w = img.shape[:2]
+            for x1, y1, x2, y2 in tile_windows(w, h):
+                for r in self._read_once(img[y1:y2, x1:x2]):
+                    bx1, by1, bx2, by2 = r.box
+                    box = tuple(int(v / scale) for v in (bx1 + x1, by1 + y1, bx2 + x1, by2 + y1))
+                    out.append(PlateRead(r.text, r.confidence, box, r.chars))
+        return out
 
     def _read_once(self, image: np.ndarray) -> list[PlateRead]:
         reads: list[PlateRead] = []
         for r in self._alpr.predict(image):
             if r.ocr is None:
                 continue
-            text = clean_plate(r.ocr.text)
-            conf = round(confidence_score(r.ocr.confidence), 4)
+            raw = r.ocr.text
+            confs = r.ocr.confidence if isinstance(r.ocr.confidence, (list, tuple)) else [r.ocr.confidence] * len(raw)
+            kept = [(ch, c) for ch, c in zip(raw.upper(), confs) if ch.isalnum()]
+            text = "".join(ch for ch, _ in kept)
+            chars = tuple(round(float(c), 4) for _, c in kept)
+            conf = round(confidence_score(list(chars)), 4) if chars else 0.0
             if not text or conf < self.min_confidence:
                 continue
             b = r.detection.bounding_box
-            reads.append(PlateRead(text, conf, (int(b.x1), int(b.y1), int(b.x2), int(b.y2))))
+            reads.append(PlateRead(text, conf, (int(b.x1), int(b.y1), int(b.x2), int(b.y2)), chars))
         return reads
+
+
+class FrameVoter:
+    """Smooths live-camera reads across consecutive frames.
+
+    Each incoming read is matched to a recent track by box overlap; the track's text is
+    a confidence-weighted vote over its last `window` reads, so a raindrop or a glitchy
+    frame that corrupts one character does not change the displayed plate. Tracks that
+    have not been seen for `max_age` seconds are dropped."""
+
+    def __init__(self, window: int = 7, max_age: float = 2.0) -> None:
+        self.window = window
+        self.max_age = max_age
+        self._tracks: list[dict] = []
+
+    def update(self, reads: list[PlateRead], now: float | None = None) -> list[PlateRead]:
+        import time as _t
+        now = _t.time() if now is None else now
+        self._tracks = [t for t in self._tracks if now - t["last"] <= self.max_age]
+        out: list[PlateRead] = []
+        for r in reads:
+            track = None
+            for t in self._tracks:
+                if _iou(r.box, t["box"]) > 0.3 or _overlap_of_smaller(r.box, t["box"]) > 0.6:
+                    track = t
+                    break
+            if track is None:
+                track = {"reads": [], "box": r.box, "last": now}
+                self._tracks.append(track)
+            track["reads"] = (track["reads"] + [r])[-self.window:]
+            track["box"] = r.box
+            track["last"] = now
+            voted = vote_text(track["reads"])
+            out.append(PlateRead(voted.text, voted.confidence, r.box, voted.chars))
+        return out
+
+    def reset(self) -> None:
+        self._tracks.clear()

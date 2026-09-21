@@ -173,6 +173,7 @@
       const bits = [];
       if (p.vehicle && p.vehicle.color) bits.push(`Color <b>${esc(p.vehicle.color)}</b>`);
       if (p.vehicle && p.vehicle.vin) bits.push(`VIN <b>${esc(p.vehicle.vin)}</b>`);
+      if (p.record && p.record.match === 'near') bits.push(`Read as <b>${esc(p.record.read)}</b>, matched to the only plate on file within ${p.record.distance} character${p.record.distance === 1 ? '' : 's'}`);
       if (p.record && p.record.special_code) bits.push(`Special code <b>${esc(p.record.special_code)}</b> (record ${esc(p.record.record_id)})`);
       else if (p.record === null) bits.push('Not in the plate list');
       meta.innerHTML = bits.join(' · ');

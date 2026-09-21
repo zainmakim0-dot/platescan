@@ -56,6 +56,15 @@ class Registry(Protocol):
     def lookup_many(self, plates: list[str]) -> list[Record | None]: ...
 
 
+def match_any(registry, text: str, chars=None):
+    """Use registry.match() when available, else wrap an exact lookup."""
+    m = getattr(registry, "match", None)
+    if m is not None:
+        return m(text, chars)
+    rec = registry.lookup(text)
+    return Match(rec, "exact", clean_plate(text), 0) if rec else None
+
+
 # Fixed records for plates used in demos and tests.
 SEED: dict[str, Record] = {
     "5AU5341": Record("5AU5341", "clear", "Skoda", "Citigo", "Silver", 2015, "2027-03", NOTES["clear"]),
@@ -119,11 +128,28 @@ def correct_plate(text: str) -> str:
     return head + tail
 
 
+@dataclass(frozen=True)
+class Match:
+    record: Record
+    kind: str        # "exact" | "corrected" | "near"
+    read: str        # what the OCR produced (cleaned)
+    distance: int    # edits between the read and the matched plate
+
+    def to_dict(self) -> dict:
+        d = self.record.to_dict()
+        d["match"] = self.kind
+        d["read"] = self.read
+        d["distance"] = self.distance
+        return d
+
+
 class CsvRegistry:
     """Loads `data/plates.csv` (id, plate, special_code) into memory.
 
-    Lookups are exact dictionary hits after normalising and correcting the
-    read text, so they cost well under a microsecond each.
+    Exact lookups are dictionary hits (well under a microsecond). `match()` also
+    repairs reads damaged by rain, blur, or a cheap camera: one wrong, missing, or
+    extra character, or two wrong characters, is snapped to the list entry it
+    uniquely fits. Ambiguous reads are never guessed.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -138,6 +164,103 @@ class CsvRegistry:
                     special_code=row["special_code"].strip(), record_id=row["id"].strip(),
                 )
                 self._by_key[clean_plate(plate)] = rec
+        self._build_fuzzy_index()
+
+    # -- fuzzy index ---------------------------------------------------------
+    def _build_fuzzy_index(self) -> None:
+        from collections import defaultdict
+        self._sub1: dict[str, set[str]] = defaultdict(set)   # one char wildcarded
+        self._sub2: dict[str, set[str]] = defaultdict(set)   # two chars wildcarded
+        self._del1: dict[str, set[str]] = defaultdict(set)   # one char removed
+        self._tail: dict[str, set[str]] = defaultdict(set)   # last 5 chars
+        self._head: dict[str, set[str]] = defaultdict(set)   # first 5 chars
+        for key in self._by_key:
+            n = len(key)
+            for i in range(n):
+                self._sub1[key[:i] + "?" + key[i + 1:]].add(key)
+                self._del1[key[:i] + key[i + 1:]].add(key)
+                for j in range(i + 1, n):
+                    self._sub2[key[:i] + "?" + key[i + 1:j] + "?" + key[j + 1:]].add(key)
+            if n >= 6:
+                self._tail[key[-5:]].add(key)
+                self._head[key[:5]].add(key)
+
+    def _unique(self, cands: set[str]) -> str | None:
+        return next(iter(cands)) if len(cands) == 1 else None
+
+    # A substitution is only snapped when the scanner was not sure of the character it
+    # replaces (or of the read overall). A confident read that is one character away from
+    # a plate on file is more likely a different plate than a misread.
+    SNAP_BELOW = 0.97
+    CHAR_SNAP_BELOW = 0.95
+
+    def match(self, text: str, chars: "Sequence[float] | None" = None,
+              max_distance: int = 2) -> Match | None:
+        """Best-effort match of an OCR read to a plate on file.
+
+        `chars` are per-character confidences aligned with `text` (optional)."""
+        read = clean_plate(text)
+        if not read:
+            return None
+        if read in self._by_key:
+            return Match(self._by_key[read], "exact", read, 0)
+        fixed = correct_plate(read)
+        if fixed in self._by_key:
+            return Match(self._by_key[fixed], "corrected", read, sum(a != b for a, b in zip(read, fixed)))
+        for cand_read in dict.fromkeys((read, fixed)):
+            hit = self._near(cand_read, max_distance)
+            if hit and self._snap_allowed(read, hit, chars):
+                return Match(self._by_key[hit], "near", read, _edit_distance(read, hit))
+        return None
+
+    def _snap_allowed(self, read: str, hit: str, chars) -> bool:
+        if len(read) != len(hit):
+            return True  # a missing/extra character is a read error by construction
+        if not chars or len(chars) != len(read):
+            return True  # no per-character evidence: fall back to the unique match
+        if min(chars) < self.SNAP_BELOW:
+            return True
+        return any(read[i] != hit[i] and chars[i] < self.CHAR_SNAP_BELOW for i in range(len(read)))
+
+    def _near(self, read: str, max_distance: int) -> str | None:
+        n = len(read)
+        # one wrong character
+        if n == LETTER_SLOTS + DIGIT_SLOTS:
+            cands: set[str] = set()
+            for i in range(n):
+                cands |= self._sub1.get(read[:i] + "?" + read[i + 1:], set())
+            if (u := self._unique(cands)):
+                return u
+        # one character missing
+        if n == LETTER_SLOTS + DIGIT_SLOTS - 1:
+            if (u := self._unique(self._del1.get(read, set()))):
+                return u
+        # one extra character
+        if n == LETTER_SLOTS + DIGIT_SLOTS + 1:
+            cands = set()
+            for i in range(n):
+                k = read[:i] + read[i + 1:]
+                if k in self._by_key:
+                    cands.add(k)
+            if (u := self._unique(cands)):
+                return u
+        if max_distance < 2:
+            return None
+        # two wrong characters
+        if n == LETTER_SLOTS + DIGIT_SLOTS:
+            cands = set()
+            for i in range(n):
+                for j in range(i + 1, n):
+                    cands |= self._sub2.get(read[:i] + "?" + read[i + 1:j] + "?" + read[j + 1:], set())
+            if (u := self._unique(cands)):
+                return u
+        # a clipped read: the tail or head of exactly one plate
+        if 5 <= n < LETTER_SLOTS + DIGIT_SLOTS:
+            if (u := self._unique(self._tail.get(read[-5:], set()))):
+                return u
+            if (u := self._unique(self._head.get(read[:5], set()))):
+                return u
+        return None
 
     def __len__(self) -> int:
         return len(self._by_key)
@@ -153,6 +276,18 @@ class CsvRegistry:
 
     def lookup_many(self, plates: list[str]) -> list[Record | None]:
         return [self.lookup(p) for p in plates]
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
 
 
 DEFAULT_CSV = Path(__file__).resolve().parent.parent / "data" / "plates.csv"

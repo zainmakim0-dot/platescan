@@ -45,7 +45,7 @@ def test_scan_returns_plates_and_timing(client):
     assert r.status_code == 200
     body = r.json()
     assert body["plates"] == [
-        {"text": "ABC1234", "confidence": 0.97, "box": [1, 2, 30, 20], "record": body["plates"][0]["record"], "vehicle": None}
+        {"text": "ABC1234", "confidence": 0.97, "box": [1, 2, 30, 20], "chars": [], "record": body["plates"][0]["record"], "vehicle": None}
     ]
     assert body["width"] == 64 and body["height"] == 32
     assert body["ms"] >= 0

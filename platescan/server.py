@@ -14,8 +14,8 @@ import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from .engine import PlateRead, Reader
-from .registry import Registry, default_registry
+from .engine import FrameVoter, PlateRead, Reader
+from .registry import Registry, default_registry, match_any
 from .vehicle import VehicleLookup, default_vehicle_lookup
 
 STATIC = Path(__file__).parent / "static"
@@ -93,6 +93,7 @@ def create_app(reader: Reader, registry: Registry | None = None,
     history = History(dedupe_seconds=dedupe_seconds)
     registry = registry if registry is not None else default_registry()
     app.state.vehicles = vehicles
+    voter = FrameVoter()
 
     @app.get("/")
     def index():
@@ -103,29 +104,39 @@ def create_app(reader: Reader, registry: Registry | None = None,
         return FileResponse(STATIC / "live.html")
 
     @app.post("/scan")
-    async def scan(image: UploadFile = File(...), tiled: bool = False):
+    async def scan(image: UploadFile = File(...), tiled: bool = False, robust: bool = True,
+                   live: bool = False):
+        """Read plates in an uploaded image.
+
+        tiled:  scan overlapping windows too (for wide photos with several cars)
+        robust: escalate to enhanced passes when a read is weak (default on)
+        live:   this is a camera frame; smooth reads across recent frames
+        """
         img = decode_image(await image.read())
         t0 = time.perf_counter()
         try:
-            reads = reader.read(img, tiled=tiled)
-        except TypeError:  # readers without tiling support
+            reads = reader.read(img, tiled=tiled, robust=robust)
+        except TypeError:  # readers without tiling/robust support
             reads = reader.read(img)
+        if live:
+            reads = voter.update(reads)
         ms = round((time.perf_counter() - t0) * 1000, 1)
         t1 = time.perf_counter()
-        records = registry.lookup_many([r.text for r in reads])
+        matches = [match_any(registry, r.text, r.chars) for r in reads]
         lookup_us = round((time.perf_counter() - t1) * 1_000_000, 1)
+        records = [m.record if m else None for m in matches]
         statuses = {rec.plate: rec.status for rec in records if rec}
         history.record(reads, statuses)
         h, w = img.shape[:2]
         plates = []
         vehicle_error = None
-        for r, rec in zip(reads, records):
+        for r, m in zip(reads, matches):
             d = r.to_dict()
-            d["record"] = rec.to_dict() if rec else None
+            d["record"] = m.to_dict() if m else None
             d["vehicle"] = None
             if app.state.vehicles is not None and vehicle_error is None:
                 try:
-                    v = app.state.vehicles.lookup(r.text)
+                    v = app.state.vehicles.lookup(m.record.plate if m else r.text)
                     d["vehicle"] = v.to_dict() if v else None
                 except PermissionError as e:
                     vehicle_error = str(e)

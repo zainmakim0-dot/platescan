@@ -65,6 +65,25 @@ When the plan or key is rejected, the site shows Auto.dev's message and keeps sc
 A CarsXE provider is also included (`carsxe_key.txt` or `CARSXE_API_KEY`) if you ever
 want a free sandbox or Canadian coverage.
 
+## Bad weather and bad cameras
+
+Reads escalate only as far as needed, so good frames stay fast and bad ones get more work:
+
+1. Plain read. A live camera frame with confident reads returns here, in about 5 ms.
+2. Tiled read at 1x and 2x (photos), so small plates on distant cars get enough pixels.
+3. If any plate is still weak: sharpened, local-contrast, and deblurred variants of the
+   image, plus a 3x zoom on each weak plate, with a per-character vote across every read.
+4. The plate list repairs what is left: a read that is one character off, or has one
+   character missing or extra, is snapped to the only plate on file it fits, and shown as
+   a near match with the raw read. A confident read is never snapped (see
+   `SNAP_BELOW` in `registry.py`), and an ambiguous read is never guessed.
+5. On the live camera, reads are voted across the last few frames so a raindrop that
+   hides one character for a frame does not change the displayed plate.
+
+`uv run python scripts/bench_robust.py --robust --tiled` measures all of this against
+synthetic rain, fog, blur, noise, darkness, low resolution, and heavy JPEG on the sample
+photos. Strong motion blur is the one case that still fails.
+
 ## Command line
 
 ```bash
