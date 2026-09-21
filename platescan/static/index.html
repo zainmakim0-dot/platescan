@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plate scanner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --asphalt: #1c2430;
+    --asphalt-2: #242e3c;
+    --plate-cream: #f1ecdc;
+    --plate-blue: #1e3a8a;
+    --sign-amber: #f2b33d;
+    --fog: #8d97a6;
+    --mist: #d5dae2;
+    --ok: #4ec27a;
+    --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+    --font-body: "Barlow", "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--asphalt);
+    color: var(--mist);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.45;
+  }
+  main {
+    min-height: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr);
+    gap: 24px;
+    padding: 24px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; padding: 16px; gap: 16px; }
+  }
+
+  /* Camera side */
+  .stage { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .viewport {
+    position: relative;
+    background: #0f141b;
+    border-radius: 10px;
+    overflow: hidden;
+    aspect-ratio: 4 / 3;
+    outline: 1px solid rgba(255,255,255,.06);
+  }
+  .viewport video, .viewport img, .viewport canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+  }
+  .viewport video, .viewport img { object-fit: contain; }
+  .viewport img { display: none; }
+  .viewport.dragover { outline: 2px dashed var(--sign-amber); }
+  .viewport .empty {
+    position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
+    color: var(--fog); padding: 24px; gap: 8px;
+  }
+  .viewport .empty strong { color: var(--mist); font-weight: 500; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .controls .spacer { flex: 1; }
+  button, select, label.file {
+    font: inherit; font-weight: 500; color: var(--mist);
+    background: var(--asphalt-2); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 8px; padding: 9px 14px; cursor: pointer;
+  }
+  button.primary { background: var(--sign-amber); color: #1a1405; border-color: transparent; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, select:focus-visible, label.file:focus-within, a:focus-visible {
+    outline: 2px solid var(--sign-amber); outline-offset: 2px;
+  }
+  select { max-width: 260px; }
+  label.file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .status { color: var(--fog); font-size: 14px; min-height: 1.4em; }
+
+  /* Readout side */
+  aside { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .plate {
+    background: var(--plate-cream);
+    border-radius: 14px;
+    padding: 28px 24px 24px;
+    position: relative;
+    box-shadow: inset 0 0 0 3px #d9d2bd, inset 0 0 0 5px var(--plate-cream), 0 12px 30px rgba(0,0,0,.35);
+  }
+  .plate::before, .plate::after {
+    content: ""; position: absolute; top: 12px; width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #fff, #9a9484 70%);
+    box-shadow: 0 1px 1px rgba(0,0,0,.35) inset;
+  }
+  .plate::before { left: 14px; } .plate::after { right: 14px; }
+  .plate .text {
+    font-family: var(--font-display); font-weight: 700;
+    font-size: clamp(56px, 9vw, 92px); line-height: 1; letter-spacing: .06em;
+    color: var(--plate-blue); text-align: center; margin: 0;
+    text-shadow: 0 1px 0 #fff, 0 -1px 0 rgba(0,0,0,.18);
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
+    transition: opacity .15s;
+  }
+  .plate .text.idle { color: #a49d86; letter-spacing: .02em; font-size: clamp(30px, 5vw, 40px); font-weight: 600; padding: 12px 0; }
+  .plate .meta {
+    display: flex; justify-content: space-between; gap: 12px;
+    color: #6f6a58; font-size: 14px; margin-top: 14px;
+  }
+  .plate .meta .conf.low { color: #a6552a; }
+
+  .log { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+  .log-head { display: flex; align-items: baseline; gap: 12px; }
+  .log-head h2 { font-family: var(--font-display); font-weight: 600; font-size: 22px; margin: 0; letter-spacing: .02em; }
+  .log-head .spacer { flex: 1; }
+  .log-head a, .log-head button { font-size: 14px; padding: 6px 10px; color: var(--mist); text-decoration: none; }
+  .log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 60vh; }
+  .log li {
+    display: grid; grid-template-columns: auto 1fr auto auto; gap: 14px; align-items: center;
+    background: var(--asphalt-2); border-radius: 8px; padding: 10px 14px;
+  }
+  .log li .p { font-family: var(--font-display); font-weight: 700; font-size: 24px; letter-spacing: .05em; color: #fff; }
+  .log li .when { color: var(--fog); font-size: 14px; }
+  .log li .n { color: var(--fog); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .log li button { padding: 4px 8px; font-size: 13px; }
+  .log .none { color: var(--fog); padding: 16px 0; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <section class="stage">
+    <div class="viewport" id="viewport">
+      <video id="video" autoplay playsinline muted></video>
+      <img id="still" alt="">
+      <canvas id="overlay"></canvas>
+      <div class="empty" id="empty">
+        <strong>Start the camera, or drop a photo here</strong>
+        <span>Plates are read on this Mac. Nothing leaves your computer.</span>
+      </div>
+    </div>
+    <div class="controls">
+      <button class="primary" id="toggle">Start camera</button>
+      <select id="cameras" aria-label="Camera"></select>
+      <label class="file" tabindex="0">Choose photo<input type="file" id="file" accept="image/*"></label>
+      <span class="spacer"></span>
+      <span class="status" id="status"></span>
+    </div>
+  </section>
+
+  <aside>
+    <div class="plate" aria-live="polite">
+      <p class="text idle" id="readout">Waiting for a plate</p>
+      <div class="meta">
+        <span class="conf" id="conf"></span>
+        <span id="timing"></span>
+      </div>
+    </div>
+    <div class="log">
+      <div class="log-head">
+        <h2>Plates seen</h2>
+        <span class="spacer"></span>
+        <a href="/history.csv" download="plates.csv">Download CSV</a>
+        <button id="clear">Clear</button>
+      </div>
+      <ul id="history"></ul>
+      <div class="none" id="none">Every plate the scanner reads shows up here, newest first.</div>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const video = $('video'), still = $('still'), overlay = $('overlay'), empty = $('empty');
+  const readout = $('readout'), conf = $('conf'), timing = $('timing'), status = $('status');
+  const toggle = $('toggle'), cameras = $('cameras'), fileInput = $('file');
+  const viewport = $('viewport'), historyEl = $('history'), none = $('none');
+  const capture = document.createElement('canvas');
+  const MAX_SIDE = 960;   // frames are downscaled before upload; the model runs at 384px anyway
+  const INTERVAL = 250;   // ms between scans while live
+  let stream = null, running = false, busy = false, lastKey = '';
+
+  // ---- Readout ----------------------------------------------------------
+  function showPlate(p, ms) {
+    if (p) {
+      readout.textContent = p.text; readout.classList.remove('idle');
+      const pct = Math.round(p.confidence * 100);
+      conf.textContent = pct + '% sure'; conf.classList.toggle('low', p.confidence < 0.8);
+    } else if (readout.classList.contains('idle')) {
+      readout.textContent = 'Waiting for a plate';
+    }
+    if (ms != null) timing.textContent = ms + ' ms';
+  }
+
+  // ---- Overlay boxes ----------------------------------------------------
+  function drawBoxes(plates, srcW, srcH) {
+    const rect = viewport.getBoundingClientRect();
+    overlay.width = rect.width; overlay.height = rect.height;
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!plates.length) return;
+    // object-fit: contain -> compute letterbox transform
+    const s = Math.min(rect.width / srcW, rect.height / srcH);
+    const ox = (rect.width - srcW * s) / 2, oy = (rect.height - srcH * s) / 2;
+    ctx.lineWidth = 3; ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--sign-amber');
+    ctx.font = '600 16px "Barlow Condensed", sans-serif'; ctx.fillStyle = ctx.strokeStyle;
+    for (const p of plates) {
+      const [x1, y1, x2, y2] = p.box;
+      const x = ox + x1 * s, y = oy + y1 * s, w = (x2 - x1) * s, h = (y2 - y1) * s;
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillText(p.text, x, Math.max(14, y - 6));
+    }
+  }
+
+  // ---- Scan -------------------------------------------------------------
+  async function scanBlob(blob) {
+    const fd = new FormData(); fd.append('image', blob, 'frame.jpg');
+    const r = await fetch('/scan', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    return r.json();
+  }
+
+  function frameBlob(source, w, h) {
+    const s = Math.min(1, MAX_SIDE / Math.max(w, h));
+    capture.width = Math.round(w * s); capture.height = Math.round(h * s);
+    capture.getContext('2d').drawImage(source, 0, 0, capture.width, capture.height);
+    return new Promise(res => capture.toBlob(res, 'image/jpeg', 0.85));
+  }
+
+  async function handleResult(res) {
+    drawBoxes(res.plates, res.width, res.height);
+    showPlate(res.plates[0] || null, res.ms);
+    const key = res.plates.map(p => p.text).join(',');
+    if (res.plates.length && key !== lastKey) loadHistory();
+    lastKey = key;
+  }
+
+  async function liveLoop() {
+    while (running) {
+      const t0 = performance.now();
+      if (!busy && video.videoWidth) {
+        busy = true;
+        try {
+          const blob = await frameBlob(video, video.videoWidth, video.videoHeight);
+          await handleResult(await scanBlob(blob));
+          status.textContent = '';
+        } catch (e) { status.textContent = 'Scan failed: ' + e.message; }
+        busy = false;
+      }
+      await new Promise(r => setTimeout(r, Math.max(0, INTERVAL - (performance.now() - t0))));
+    }
+  }
+
+  // ---- Camera -----------------------------------------------------------
+  async function listCameras() {
+    try {
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const cur = cameras.value;
+      cameras.innerHTML = '';
+      devs.forEach((d, i) => {
+        const o = document.createElement('option');
+        o.value = d.deviceId; o.textContent = d.label || ('Camera ' + (i + 1));
+        cameras.appendChild(o);
+      });
+      if (cur) cameras.value = cur;
+      cameras.hidden = devs.length < 2;
+    } catch { cameras.hidden = true; }
+  }
+
+  async function startCamera() {
+    try {
+      const constraints = { video: { width: { ideal: 1280 }, height: { ideal: 720 },
+        deviceId: cameras.value ? { exact: cameras.value } : undefined, facingMode: 'environment' } };
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (e) {
+      status.textContent = 'Camera not available: ' + e.message + '. You can still drop a photo.';
+      return;
+    }
+    video.srcObject = stream; still.style.display = 'none'; video.style.display = '';
+    empty.style.display = 'none'; running = true; toggle.textContent = 'Stop camera';
+    await listCameras();
+    liveLoop();
+  }
+
+  function stopCamera() {
+    running = false;
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; video.srcObject = null; toggle.textContent = 'Start camera';
+    overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+    if (still.style.display === 'none' || !still.src) empty.style.display = '';
+  }
+
+  toggle.addEventListener('click', () => running ? stopCamera() : startCamera());
+  cameras.addEventListener('change', () => { if (running) { stopCamera(); startCamera(); } });
+
+  // ---- Still photos -----------------------------------------------------
+  async function scanFile(file) {
+    if (!file || !file.type.startsWith('image/')) { status.textContent = 'That is not an image file.'; return; }
+    if (running) stopCamera();
+    const url = URL.createObjectURL(file);
+    await new Promise((res, rej) => { still.onload = res; still.onerror = rej; still.src = url; });
+    still.style.display = 'block'; video.style.display = 'none'; empty.style.display = 'none';
+    status.textContent = 'Reading…';
+    try {
+      const blob = await frameBlob(still, still.naturalWidth, still.naturalHeight);
+      const res = await scanBlob(blob);
+      await handleResult(res);
+      status.textContent = res.plates.length ? '' : 'No plate found in that photo.';
+    } catch (e) { status.textContent = 'Scan failed: ' + e.message; }
+  }
+  fileInput.addEventListener('change', () => scanFile(fileInput.files[0]));
+  ['dragenter', 'dragover'].forEach(ev => viewport.addEventListener(ev, e => { e.preventDefault(); viewport.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach(ev => viewport.addEventListener(ev, e => { e.preventDefault(); viewport.classList.remove('dragover'); }));
+  viewport.addEventListener('drop', e => scanFile(e.dataTransfer.files[0]));
+  document.addEventListener('paste', e => { const f = [...e.clipboardData.files][0]; if (f) scanFile(f); });
+  window.addEventListener('resize', () => { if (!running) overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height); });
+
+  // ---- History ----------------------------------------------------------
+  function when(iso) {
+    const d = new Date(iso);
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  }
+  async function loadHistory() {
+    const rows = await (await fetch('/history')).json();
+    historyEl.innerHTML = '';
+    none.style.display = rows.length ? 'none' : '';
+    for (const r of rows) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="p"></span><span class="when"></span><span class="n"></span>`;
+      li.querySelector('.p').textContent = r.text;
+      li.querySelector('.when').textContent = when(r.last_seen);
+      li.querySelector('.n').textContent = r.count > 1 ? r.count + ' frames' : '';
+      const b = document.createElement('button'); b.textContent = 'Copy';
+      b.addEventListener('click', async () => { await navigator.clipboard.writeText(r.text); b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1200); });
+      li.appendChild(b);
+      historyEl.appendChild(li);
+    }
+  }
+  $('clear').addEventListener('click', async () => { await fetch('/history', { method: 'DELETE' }); lastKey = ''; loadHistory(); });
+
+  listCameras();
+  loadHistory();
+})();
+</script>
+</body>
+</html>
