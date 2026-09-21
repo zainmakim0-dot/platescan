@@ -51,3 +51,9 @@ def test_network_error_is_not_cached():
     assert lk.lookup("ABC123") is None
     assert lk.lookup("ABC123") is None
     assert lk.calls == 2
+
+
+def test_plan_limit_surfaces_api_message():
+    lk = make_lookup(lambda req: httpx.Response(402, json={"message": "This feature requires the Scale plan."}))
+    with pytest.raises(PermissionError, match="Scale plan"):
+        lk.lookup("ABC123")

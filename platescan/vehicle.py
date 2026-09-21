@@ -79,8 +79,13 @@ class AutoDevLookup:
             r = self._client.get(f"{BASE_URL}/{st}/{key}")
             if r.status_code == 200:
                 info = self._parse(r.json(), key, st)
-            elif r.status_code in (401, 403):
-                raise PermissionError("Auto.dev rejected the API key (or plan lacks Plate-to-VIN)")
+            elif r.status_code in (401, 403, 402):
+                msg = "Auto.dev rejected the API key"
+                try:
+                    msg = r.json().get("message") or msg
+                except ValueError:
+                    pass
+                raise PermissionError(f"Auto.dev: {msg}")
             # 404 / 422 etc: no record for this plate -> None
         except httpx.HTTPError:
             return None  # network problem: don't cache, try again next time
