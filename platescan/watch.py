@@ -234,7 +234,8 @@ class Watcher:
             color = (61, 179, 242) if t.confirmed_text else (166, 151, 141)
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
             label = t.confirmed_text or t.vote().text
-            cv2.putText(out, label, (x1, max(12, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+            fs = max(0.35, min(0.9, (y2 - y1) / 40.0))
+            cv2.putText(out, label, (x1, max(10, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, fs, color, 1 if fs < 0.6 else 2, cv2.LINE_AA)
         return out
 
     # -- snapshot -----------------------------------------------------------
