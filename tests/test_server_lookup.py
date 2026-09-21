@@ -38,3 +38,18 @@ def test_history_rows_carry_status():
     row = c.get("/history").json()[0]
     assert row["status"] == "clear"
     assert "plate,status,confidence" in c.get("/history.csv").text.splitlines()[0]
+
+
+def test_scan_includes_vehicle_when_lookup_configured():
+    from platescan.vehicle import VehicleInfo
+
+    class FakeVehicles:
+        def lookup(self, plate, state=None):
+            return VehicleInfo(plate, "NY", "VIN1", 2020, "Honda", "Civic", "EX", "Blue")
+
+    reader = FakeReader([PlateRead(text="ABC1234", confidence=0.99, box=(1, 2, 30, 20))])
+    c = TestClient(create_app(reader=reader, registry=MockRegistry(), vehicles=FakeVehicles()))
+    body = c.post("/scan", files={"image": ("f.png", png_bytes(), "image/png")}).json()
+    assert body["vehicle_lookup"] is True
+    assert body["plates"][0]["vehicle"]["make"] == "Honda"
+    assert body["plates"][0]["vehicle"]["color"] == "Blue"

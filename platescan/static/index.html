@@ -217,7 +217,7 @@
   }
 
   const LABEL = { clear: 'Clear', expired: 'Expired', flagged: 'Flagged' };
-  function showRecord(rec, lookupUs) {
+  function showRecord(rec, lookupUs, vehicle) {
     const el = $('record');
     if (!rec) { el.className = 'record'; el.textContent = 'Plate read, but it is not in the database.'; return; }
     el.className = 'record ' + rec.status;
@@ -232,6 +232,12 @@
       el.querySelector('.badge small').textContent = us ? 'looked up in ' + us : '';
       el.querySelector('.code').textContent = rec.special_code;
       el.querySelector('.rid').textContent = rec.record_id;
+      if (vehicle) {
+        const dt = document.createElement('dt'); dt.textContent = 'Vehicle';
+        const dd = document.createElement('dd');
+        dd.textContent = [vehicle.year, vehicle.color, vehicle.make, vehicle.model].filter(Boolean).join(' ');
+        el.querySelector('.sim').before(dt, dd);
+      }
       return;
     }
     el.innerHTML = `
@@ -285,7 +291,8 @@
   async function handleResult(res) {
     drawBoxes(res.plates, res.width, res.height);
     showPlate(res.plates[0] || null, res.ms);
-    if (res.plates[0]) showRecord(res.plates[0].record, res.lookup_us);
+    if (res.plates[0]) showRecord(res.plates[0].record, res.lookup_us, res.plates[0].vehicle);
+    if (res.vehicle_error) status.textContent = res.vehicle_error;
     const key = res.plates.map(p => p.text).join(',');
     if (res.plates.length && key !== lastKey) loadHistory();
     lastKey = key;

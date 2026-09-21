@@ -8,6 +8,7 @@ import cv2
 
 from .engine import PlateReader
 from .registry import default_registry
+from .vehicle import default_vehicle_lookup
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -21,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     reader = PlateReader(min_confidence=args.min_confidence)
     reader.load()
     registry = default_registry()
+    vehicles = default_vehicle_lookup()
     failed = 0
     for path in args.images:
         img = cv2.imread(path)
@@ -32,20 +34,30 @@ def main(argv: list[str] | None = None) -> int:
         reads = reader.read(img, tiled=not args.no_tiles)
         ms = round((time.perf_counter() - t0) * 1000, 1)
         records = registry.lookup_many([r.text for r in reads])
+        vinfo = []
+        for r in reads:
+            try:
+                vinfo.append(vehicles.lookup(r.text) if vehicles else None)
+            except PermissionError as e:
+                print(f"vehicle lookup disabled: {e}", file=sys.stderr)
+                vehicles = None
+                vinfo.append(None)
         if args.json:
-            plates = [{**r.to_dict(), "record": rec.to_dict() if rec else None} for r, rec in zip(reads, records)]
+            plates = [{**r.to_dict(), "record": rec.to_dict() if rec else None, "vehicle": v.to_dict() if v else None}
+                      for r, rec, v in zip(reads, records, vinfo)]
             print(json.dumps({"file": path, "ms": ms, "plates": plates}))
         elif not reads:
             print(f"{path}: no plate found ({ms} ms)")
         else:
-            for r, rec in zip(reads, records):
+            for r, rec, v in zip(reads, records, vinfo):
+                car = f"  {v.year or ''} {v.color or ''} {v.make or ''} {v.model or ''}".rstrip() if v else ""
                 if rec is None:
                     status = "not in database"
                 elif rec.special_code is not None:
                     status = f"id {rec.record_id}  special code {rec.special_code}"
                 else:
                     status = f"{rec.status.upper()}: {rec.year} {rec.color} {rec.make} {rec.model} (simulated)"
-                print(f"{path}: {r.text}  ({r.confidence:.0%}, {ms} ms)  {status}")
+                print(f"{path}: {r.text}  ({r.confidence:.0%}, {ms} ms)  {status}{car}")
     return 1 if failed else 0
 
 

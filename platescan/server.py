@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 
 from .engine import PlateRead, Reader
 from .registry import Registry, default_registry
+from .vehicle import VehicleLookup, default_vehicle_lookup
 
 STATIC = Path(__file__).parent / "static"
 
@@ -87,10 +88,11 @@ def decode_image(data: bytes) -> np.ndarray:
 
 
 def create_app(reader: Reader, registry: Registry | None = None,
-               dedupe_seconds: float = 10.0) -> FastAPI:
+               dedupe_seconds: float = 10.0, vehicles: VehicleLookup | None = None) -> FastAPI:
     app = FastAPI(title="platescan")
     history = History(dedupe_seconds=dedupe_seconds)
     registry = registry if registry is not None else default_registry()
+    app.state.vehicles = vehicles
 
     @app.get("/")
     def index():
@@ -112,11 +114,23 @@ def create_app(reader: Reader, registry: Registry | None = None,
         history.record(reads, statuses)
         h, w = img.shape[:2]
         plates = []
+        vehicle_error = None
         for r, rec in zip(reads, records):
             d = r.to_dict()
             d["record"] = rec.to_dict() if rec else None
+            d["vehicle"] = None
+            if app.state.vehicles is not None and vehicle_error is None:
+                try:
+                    v = app.state.vehicles.lookup(r.text)
+                    d["vehicle"] = v.to_dict() if v else None
+                except PermissionError as e:
+                    vehicle_error = str(e)
             plates.append(d)
-        return {"plates": plates, "ms": ms, "lookup_us": lookup_us, "width": w, "height": h}
+        out = {"plates": plates, "ms": ms, "lookup_us": lookup_us, "width": w, "height": h,
+               "vehicle_lookup": app.state.vehicles is not None}
+        if vehicle_error:
+            out["vehicle_error"] = vehicle_error
+        return out
 
     @app.get("/lookup/{plate}")
     def lookup(plate: str):
@@ -150,7 +164,8 @@ def default_app() -> FastAPI:
     from .engine import PlateReader
 
     reader = PlateReader(min_confidence=0.5)
-    app = create_app(reader)
+    vehicles = default_vehicle_lookup()
+    app = create_app(reader, vehicles=vehicles)
 
     @app.on_event("startup")
     def warm():
@@ -168,8 +183,10 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
+    app = default_app()
     print(f"platescan running at http://{args.host}:{args.port}")
-    uvicorn.run(default_app(), host=args.host, port=args.port, log_level="warning")
+    print("vehicle lookup:", "Auto.dev (on)" if app.state.vehicles else "off (no PLATE_API_KEY in .env)")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

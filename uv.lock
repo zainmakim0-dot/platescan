@@ -457,6 +457,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fast-alpr", extra = ["onnx"] },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
@@ -474,6 +475,7 @@ dev = [
 requires-dist = [
     { name = "fast-alpr", extras = ["onnx"], specifier = ">=0.4.0" },
     { name = "fastapi", specifier = ">=0.141.1" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "opencv-python-headless", specifier = ">=5.0.0.93" },
     { name = "pillow", specifier = ">=12.3.0" },
