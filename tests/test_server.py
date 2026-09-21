@@ -76,3 +76,9 @@ def test_history_csv_and_clear(client):
     assert "ABC1234" in csv
     c.delete("/history")
     assert c.get("/history").json() == []
+
+
+def test_live_page_serves_html(client):
+    c, _ = client
+    r = c.get("/live")
+    assert r.status_code == 200 and "<html" in r.text.lower()

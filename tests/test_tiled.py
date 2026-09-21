@@ -18,6 +18,13 @@ def test_merge_keeps_best_of_overlapping_boxes():
     assert out[0].confidence == 0.95
 
 
+def test_merge_drops_partial_read_inside_a_full_plate():
+    full = PlateRead("LVJY164", 0.99, (297, 709, 400, 775))
+    partial = PlateRead("164", 0.62, (350, 712, 398, 772))   # tile edge cut the plate
+    out = merge_reads([partial, full])
+    assert [r.text for r in out] == ["LVJY164"]
+
+
 @pytest.mark.skipif(not SAMPLE.exists(), reason="sample image missing")
 def test_tiled_read_finds_every_plate_in_a_mosaic():
     car = cv2.imread(str(SAMPLE))

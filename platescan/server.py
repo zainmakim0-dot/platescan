@@ -98,6 +98,10 @@ def create_app(reader: Reader, registry: Registry | None = None,
     def index():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/live")
+    def live():
+        return FileResponse(STATIC / "live.html")
+
     @app.post("/scan")
     async def scan(image: UploadFile = File(...), tiled: bool = False):
         img = decode_image(await image.read())

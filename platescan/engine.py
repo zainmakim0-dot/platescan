@@ -47,12 +47,27 @@ def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
     return inter / float(area(a) + area(b) - inter)
 
 
-def merge_reads(reads: list[PlateRead], iou_threshold: float = 0.4) -> list[PlateRead]:
+def _overlap_of_smaller(a, b) -> float:
+    """Intersection as a fraction of the smaller box: catches a partial read of a plate
+    that a tile edge sliced through, whose box sits inside the full plate's box."""
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    if inter == 0:
+        return 0.0
+    area = lambda r: max(1, (r[2] - r[0]) * (r[3] - r[1]))
+    return inter / float(min(area(a), area(b)))
+
+
+def merge_reads(reads: list[PlateRead], iou_threshold: float = 0.4,
+                containment: float = 0.6) -> list[PlateRead]:
     """Drop duplicate detections of the same plate (from overlapping tiles), keeping the
     most confident read for each physical plate. Result is sorted by confidence."""
     kept: list[PlateRead] = []
     for r in sorted(reads, key=lambda p: p.confidence, reverse=True):
-        if not any(_iou(r.box, k.box) > iou_threshold for k in kept):
+        dup = any(_iou(r.box, k.box) > iou_threshold or _overlap_of_smaller(r.box, k.box) > containment
+                  for k in kept)
+        if not dup:
             kept.append(r)
     return kept
 

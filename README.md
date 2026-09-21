@@ -13,13 +13,30 @@ uv sync
 
 The first scan downloads about 10 MB of model files into `~/.cache`.
 
-## Live camera / web app
+## Website
 
 ```bash
 uv run platescan-web
 ```
 
-Open <http://127.0.0.1:8765>. Click **Start camera** (the built-in webcam or an iPhone via
+Open <http://127.0.0.1:8765>. Drop, paste, or choose a photo. Every plate in it is read
+locally, numbered left to right on the photo, and listed with its make, model, year, and
+color from Auto.dev (needs your key in `apikey.txt`, see below) plus its special code if it
+is in `data/plates.csv`. To let other devices on your network use it:
+
+```bash
+uv run platescan-web --host 0.0.0.0
+```
+
+then open `http://<your-mac-ip>:8765` from a phone or another computer.
+
+## Live camera
+
+```bash
+uv run platescan-web
+```
+
+Open <http://127.0.0.1:8765/live>. Click **Start camera** (the built-in webcam or an iPhone via
 Continuity Camera both work), point it at a plate, and the readout updates several times a
 second. You can also drop, paste, or choose a photo. Every plate seen is logged on the right,
 with a CSV download.
@@ -38,6 +55,15 @@ plate by hand.
 
 To plug in a real database, write a class with `lookup(plate)` and `lookup_many(plates)`
 that return `Record` objects and pass it to `create_app(reader, registry=...)`.
+
+## Vehicle lookup (Auto.dev)
+
+Put your Auto.dev API key on its own in `~/platescan/apikey.txt` (git-ignored), or in
+`.env` as `PLATE_API_KEY=...`. Auto.dev's Plate-to-VIN endpoint requires their Scale plan
+and covers US plates only; set the state with `PLATE_STATE=NY` in `.env` (default CA).
+When the plan or key is rejected, the site shows Auto.dev's message and keeps scanning.
+A CarsXE provider is also included (`carsxe_key.txt` or `CARSXE_API_KEY`) if you ever
+want a free sandbox or Canadian coverage.
 
 ## Command line
 
