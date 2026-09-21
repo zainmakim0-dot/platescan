@@ -219,9 +219,21 @@
   const LABEL = { clear: 'Clear', expired: 'Expired', flagged: 'Flagged' };
   function showRecord(rec, lookupUs) {
     const el = $('record');
-    if (!rec) return;
+    if (!rec) { el.className = 'record'; el.textContent = 'Plate read, but it is not in the database.'; return; }
     el.className = 'record ' + rec.status;
     const us = lookupUs != null ? (lookupUs < 1000 ? lookupUs + ' µs' : (lookupUs / 1000).toFixed(1) + ' ms') : '';
+    if (rec.special_code) {
+      el.innerHTML = `
+        <div class="badge"><span></span><small></small></div>
+        <dt>Special code</dt><dd class="code"></dd>
+        <dt>Record</dt><dd class="rid"></dd>
+        <div class="sim">Matched in the plate list (data/plates.csv).</div>`;
+      el.querySelector('.badge span').textContent = 'On file';
+      el.querySelector('.badge small').textContent = us ? 'looked up in ' + us : '';
+      el.querySelector('.code').textContent = rec.special_code;
+      el.querySelector('.rid').textContent = rec.record_id;
+      return;
+    }
     el.innerHTML = `
       <div class="badge"><span></span><small></small></div>
       <dt>Vehicle</dt><dd class="veh"></dd>
@@ -256,9 +268,9 @@
   }
 
   // ---- Scan -------------------------------------------------------------
-  async function scanBlob(blob) {
+  async function scanBlob(blob, tiled = false) {
     const fd = new FormData(); fd.append('image', blob, 'frame.jpg');
-    const r = await fetch('/scan', { method: 'POST', body: fd });
+    const r = await fetch('/scan' + (tiled ? '?tiled=true' : ''), { method: 'POST', body: fd });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     return r.json();
   }
@@ -347,7 +359,7 @@
     status.textContent = 'Reading…';
     try {
       const blob = await frameBlob(still, still.naturalWidth, still.naturalHeight);
-      const res = await scanBlob(blob);
+      const res = await scanBlob(blob, true);
       await handleResult(res);
       status.textContent = res.plates.length ? '' : 'No plate found in that photo.';
     } catch (e) { status.textContent = 'Scan failed: ' + e.message; }

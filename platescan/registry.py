@@ -7,8 +7,11 @@ Swap `MockRegistry` for a real client that implements `Registry` when you have o
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Protocol
 
 from .normalize import clean_plate
@@ -41,6 +44,8 @@ class Record:
     registration_expires: str  # YYYY-MM
     note: str
     simulated: bool = True
+    special_code: str | None = None
+    record_id: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -90,3 +95,69 @@ class MockRegistry:
         else:
             exp_year, exp_month = 2026 + h[4] % 3, 1 + h[5] % 12
         return Record(plate, status, make, model, color, year, f"{exp_year}-{exp_month:02d}", NOTES[status])
+
+
+# ---------------------------------------------------------------------------
+# CSV-backed registry: plates of the form AAAA-123 with an ID and special code.
+# ---------------------------------------------------------------------------
+
+LETTER_SLOTS = 4
+DIGIT_SLOTS = 3
+# What the OCR tends to output in the wrong slot -> what it should be there.
+TO_LETTER = {"0": "O", "1": "I", "8": "B", "5": "S", "2": "Z", "6": "G", "4": "A", "7": "T"}
+TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "B": "8", "S": "5", "Z": "2",
+            "G": "6", "A": "4", "T": "7"}
+
+
+def correct_plate(text: str) -> str:
+    """Fix letter/digit confusions using the plate's fixed shape (4 letters, 3 digits)."""
+    key = clean_plate(text)
+    if len(key) != LETTER_SLOTS + DIGIT_SLOTS:
+        return key
+    head = "".join(TO_LETTER.get(c, c) for c in key[:LETTER_SLOTS])
+    tail = "".join(TO_DIGIT.get(c, c) for c in key[LETTER_SLOTS:])
+    return head + tail
+
+
+class CsvRegistry:
+    """Loads `data/plates.csv` (id, plate, special_code) into memory.
+
+    Lookups are exact dictionary hits after normalising and correcting the
+    read text, so they cost well under a microsecond each.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._by_key: dict[str, Record] = {}
+        with self.path.open(newline="") as f:
+            for row in csv.DictReader(f):
+                plate = row["plate"].strip()
+                rec = Record(
+                    plate=plate, status="clear", make="", model="", color="", year=0,
+                    registration_expires="", note="On file.", simulated=True,
+                    special_code=row["special_code"].strip(), record_id=row["id"].strip(),
+                )
+                self._by_key[clean_plate(plate)] = rec
+
+    def __len__(self) -> int:
+        return len(self._by_key)
+
+    def records(self) -> Iterable[Record]:
+        return self._by_key.values()
+
+    def lookup(self, plate: str) -> Record | None:
+        key = clean_plate(plate)
+        if not key:
+            return None
+        return self._by_key.get(key) or self._by_key.get(correct_plate(key))
+
+    def lookup_many(self, plates: list[str]) -> list[Record | None]:
+        return [self.lookup(p) for p in plates]
+
+
+DEFAULT_CSV = Path(__file__).resolve().parent.parent / "data" / "plates.csv"
+
+
+def default_registry() -> Registry:
+    """The CSV list if it exists, otherwise the generated mock."""
+    return CsvRegistry(DEFAULT_CSV) if DEFAULT_CSV.exists() else MockRegistry()

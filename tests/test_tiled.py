@@ -1,0 +1,32 @@
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from platescan.engine import PlateReader, merge_reads, PlateRead
+
+SAMPLE = Path(__file__).parent.parent / "samples" / "car1.png"
+
+
+def test_merge_keeps_best_of_overlapping_boxes():
+    a = PlateRead("ABC1234", 0.9, (10, 10, 100, 40))
+    b = PlateRead("ABC1234", 0.95, (12, 11, 102, 41))
+    c = PlateRead("XYZ9876", 0.8, (300, 300, 380, 330))
+    out = merge_reads([a, b, c])
+    assert [r.text for r in out] == ["ABC1234", "XYZ9876"]
+    assert out[0].confidence == 0.95
+
+
+@pytest.mark.skipif(not SAMPLE.exists(), reason="sample image missing")
+def test_tiled_read_finds_every_plate_in_a_mosaic():
+    car = cv2.imread(str(SAMPLE))
+    small = cv2.resize(car, None, fx=0.5, fy=0.5)
+    row = np.hstack([small, small, small])
+    mosaic = np.vstack([row, row, row])          # 9 cars, each plate ~40px wide
+    reader = PlateReader()
+    plain = reader.read(mosaic)
+    tiled = reader.read(mosaic, tiled=True)
+    assert len(tiled) >= len(plain)
+    assert len(tiled) == 9
+    assert {r.text for r in tiled} == {"5AU5341"}

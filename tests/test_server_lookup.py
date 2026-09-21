@@ -1,13 +1,14 @@
 from fastapi.testclient import TestClient
 
 from platescan.engine import PlateRead
+from platescan.registry import MockRegistry
 from platescan.server import create_app
 from tests.test_server import FakeReader, png_bytes
 
 
 def make_client(text="5AU5341"):
     reader = FakeReader([PlateRead(text=text, confidence=0.99, box=(1, 2, 30, 20))])
-    return TestClient(create_app(reader=reader, dedupe_seconds=60))
+    return TestClient(create_app(reader=reader, registry=MockRegistry(), dedupe_seconds=60))
 
 
 def test_scan_includes_registry_record():

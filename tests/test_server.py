@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from platescan.engine import PlateRead
+from platescan.registry import MockRegistry
 from platescan.server import create_app
 
 
@@ -27,7 +28,7 @@ def png_bytes(w=64, h=32):
 @pytest.fixture
 def client():
     reader = FakeReader([PlateRead(text="ABC1234", confidence=0.97, box=(1, 2, 30, 20))])
-    app = create_app(reader=reader, dedupe_seconds=60)
+    app = create_app(reader=reader, registry=MockRegistry(), dedupe_seconds=60)
     return TestClient(app), reader
 
 

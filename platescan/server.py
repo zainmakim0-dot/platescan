@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from .engine import PlateRead, Reader
-from .registry import MockRegistry, Registry
+from .registry import Registry, default_registry
 
 STATIC = Path(__file__).parent / "static"
 
@@ -90,17 +90,20 @@ def create_app(reader: Reader, registry: Registry | None = None,
                dedupe_seconds: float = 10.0) -> FastAPI:
     app = FastAPI(title="platescan")
     history = History(dedupe_seconds=dedupe_seconds)
-    registry = registry if registry is not None else MockRegistry()
+    registry = registry if registry is not None else default_registry()
 
     @app.get("/")
     def index():
         return FileResponse(STATIC / "index.html")
 
     @app.post("/scan")
-    async def scan(image: UploadFile = File(...)):
+    async def scan(image: UploadFile = File(...), tiled: bool = False):
         img = decode_image(await image.read())
         t0 = time.perf_counter()
-        reads = reader.read(img)
+        try:
+            reads = reader.read(img, tiled=tiled)
+        except TypeError:  # readers without tiling support
+            reads = reader.read(img)
         ms = round((time.perf_counter() - t0) * 1000, 1)
         t1 = time.perf_counter()
         records = registry.lookup_many([r.text for r in reads])
