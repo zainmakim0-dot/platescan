@@ -17,7 +17,18 @@ from dotenv import load_dotenv
 
 from .normalize import clean_plate
 
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(_ROOT / ".env")
+
+
+def _key_from_file() -> str:
+    """Fallback: a plain `apikey.txt` in the project root holding just the key."""
+    f = _ROOT / "apikey.txt"
+    if f.exists():
+        text = f.read_text().strip().splitlines()
+        if text:
+            return text[0].strip().removeprefix("PLATE_API_KEY=").strip().strip('"').strip("'")
+    return ""
 
 BASE_URL = "https://api.auto.dev/plate"
 
@@ -99,7 +110,7 @@ class AutoDevLookup:
 
 def default_vehicle_lookup() -> VehicleLookup | None:
     """AutoDevLookup if PLATE_API_KEY is set, else None (feature off)."""
-    key = os.environ.get("PLATE_API_KEY", "").strip()
+    key = os.environ.get("PLATE_API_KEY", "").strip() or _key_from_file()
     if not key or key == "your-key-here":
         return None
     return AutoDevLookup(key, default_state=os.environ.get("PLATE_API_STATE", "CA"))
