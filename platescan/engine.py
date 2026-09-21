@@ -39,6 +39,10 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     if len(reads) == 1:
         return best
     from collections import Counter, defaultdict
+    # Reads far below the best one are noise (tile edges, blur, spurious boxes); they must
+    # not outvote a single confident read just by being numerous.
+    floor = max(0.25, 0.5 * best.confidence)
+    reads = [r for r in reads if r.confidence >= floor] or [best]
     lengths = Counter(len(r.text) for r in reads)
     L, _ = max(lengths.items(), key=lambda kv: (kv[1], kv[0] == len(best.text)))
     same = [r for r in reads if len(r.text) == L]
@@ -148,7 +152,8 @@ class PlateReader:
 
     CONFIDENT = 0.90
 
-    def read(self, image: np.ndarray, tiled: bool = False, robust: bool = False) -> list[PlateRead]:
+    def read(self, image: np.ndarray, tiled: bool = False, robust: bool = False,
+             video: bool = False) -> list[PlateRead]:
         """Read plates in a BGR image.
 
         tiled:  also scan overlapping 640px windows at 1x and 2x so small plates in a
@@ -156,7 +161,10 @@ class PlateReader:
         robust: escalate only as far as needed. A confident plain read returns in a few
                 ms; otherwise add enhanced variants (sharpen / local contrast / deblur),
                 re-read each weak plate from a 3x upscaled crop, and vote per character
-                across everything that was seen."""
+                across everything that was seen.
+        video:  a frame from a stream: keep the per-frame cost bounded (one enhanced
+                variant, crop zoom, no tiles, no deblur). Consecutive frames and the
+                tracker's vote do the rest."""
         self.load()
         reads = self._read_once(image)
         if not tiled and not robust:
@@ -177,7 +185,7 @@ class PlateReader:
 
         # Weak or empty: enhanced full-image variants (tiled when the still was tiled).
         from .enhance import VARIANTS, sharpen, upscale
-        for _, fn in VARIANTS:
+        for _, fn in (VARIANTS[:1] if video else VARIANTS):
             variant = fn(image)
             reads += self._read_once(variant)
             if tiled:
@@ -200,7 +208,63 @@ class PlateReader:
                     bx1, by1, bx2, by2 = c.box
                     box = (cx1 + bx1 // 3, cy1 + by1 // 3, cx1 + bx2 // 3, cy1 + by2 // 3)
                     reads.append(PlateRead(c.text, c.confidence, box, c.chars))
-        return merge_reads(reads)
+        merged = merge_reads(reads)
+
+        if video:
+            return merged
+        # Still garbage on plate-shaped boxes: assume camera motion and deblur the crops.
+        weak = [r for r in merged if r.confidence < self.DEBLUR_BELOW and self._plate_shaped(r, w, h)]
+        strong = [r for r in merged if r.confidence >= self.CONFIDENT]
+        if weak and (not strong or len(weak) >= max(2, len(strong) // 2)):
+            reads += self._deblur_pass(image, weak[: self.DEBLUR_MAX_CROPS])
+            merged = merge_reads(reads)
+        return merged
+
+    @staticmethod
+    def _plate_shaped(r: PlateRead, w: int, h: int) -> bool:
+        bw, bh = r.box[2] - r.box[0], r.box[3] - r.box[1]
+        if bw < 16 or bh < 6:
+            return False
+        return 1.5 <= bw / bh <= 7.0 and bw <= 0.4 * w
+
+    DEBLUR_BELOW = 0.6
+    DEBLUR_GOOD = 0.95
+    DEBLUR_MAX_CROPS = 12
+
+    def _deblur_pass(self, image: np.ndarray, weak: list[PlateRead]) -> list[PlateRead]:
+        """Try motion-deblur kernels on each weak plate crop; remember what worked."""
+        from .deblur import candidate_kernels, motion_kernel, wiener
+        from .enhance import upscale
+        h, w = image.shape[:2]
+        out: list[PlateRead] = []
+        best_kernel: tuple[int, float] | None = None
+        for r in weak:
+            x1, y1, x2, y2 = r.box
+            mx, my = (x2 - x1) // 2 + 16, (y2 - y1) + 16
+            cx1, cy1, cx2, cy2 = max(0, x1 - mx), max(0, y1 - my), min(w, x2 + mx), min(h, y2 + my)
+            crop = image[cy1:cy2, cx1:cx2]
+            if crop.size == 0:
+                continue
+            scale = min(3.0, 540.0 / max(1, crop.shape[1]))  # keep the FFT small
+            big = upscale(crop, scale) if scale > 1.0 else crop
+            best: tuple[float, PlateRead | None, tuple[int, float] | None] = (r.confidence, None, None)
+            tried = 0
+            for L, ang in candidate_kernels(best_kernel):
+                tried += 1
+                for c in self._read_once(wiener(big, motion_kernel(L, ang))):
+                    if c.confidence > best[0]:
+                        bx1, by1, bx2, by2 = c.box
+                        box = (cx1 + int(bx1 / scale), cy1 + int(by1 / scale), cx1 + int(bx2 / scale), cy1 + int(by2 / scale))
+                        best = (c.confidence, PlateRead(c.text, c.confidence, box, c.chars), (L, ang))
+                if best[0] >= self.DEBLUR_GOOD:
+                    break
+                if best_kernel is not None and tried >= 4 and best[0] < 0.3:
+                    break  # the shared kernel and a few neighbours did nothing: give up on this crop
+            if best[1] is not None:
+                out.append(best[1])
+                if best[0] >= self.DEBLUR_GOOD:
+                    best_kernel = best[2]
+        return out
 
     def _read_tiles(self, image: np.ndarray, scales=(1.0, 2.0)) -> list[PlateRead]:
         """Overlapping windows at the given scales; boxes mapped back to image coords."""

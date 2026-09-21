@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parking lot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --asphalt: #1c2430; --asphalt-2: #242e3c; --asphalt-3: #2d3947;
+    --plate-cream: #f1ecdc; --plate-blue: #1e3a8a; --sign-amber: #f2b33d;
+    --fog: #8d97a6; --mist: #d5dae2; --ok: #4ec27a; --warn: #ff6b6f;
+    --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+    --font-body: "Barlow", "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--asphalt); color: var(--mist); font-family: var(--font-body); font-size: 16px; line-height: 1.45; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 20px 24px 0; max-width: 1200px; margin: 0 auto; }
+  header h1 { font-family: var(--font-display); font-weight: 700; font-size: 28px; letter-spacing: .03em; margin: 0; }
+  header .sub { color: var(--fog); }
+  header .spacer { flex: 1; }
+  .nav { display: flex; gap: 18px; }
+  .nav a { color: var(--mist); text-decoration: none; border-bottom: 1px solid rgba(255,255,255,.25); }
+  .nav a:hover { border-color: var(--sign-amber); }
+  .nav a[aria-current] { border-color: var(--sign-amber); color: #fff; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 48px; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 16px 16px 0; } }
+  .feed { background: #0f141b; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; display: grid; place-items: center; position: relative; }
+  .feed img { width: 100%; height: 100%; object-fit: contain; display: none; }
+  .feed.on img { display: block; }
+  .feed .off { text-align: center; padding: 32px; color: var(--fog); max-width: 52ch; }
+  .feed .off strong { display: block; color: #fff; font-family: var(--font-display); font-size: 26px; font-weight: 600; margin-bottom: 8px; }
+  .feed code { display: block; margin-top: 12px; background: var(--asphalt-2); padding: 10px 12px; border-radius: 8px; color: var(--mist); font-size: 14px; text-align: left; white-space: pre-wrap; }
+  .meta { color: var(--fog); font-size: 14px; margin-top: 10px; display: flex; gap: 18px; flex-wrap: wrap; }
+  .meta b { color: var(--mist); font-weight: 500; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); display: inline-block; margin-right: 6px; vertical-align: middle; }
+  .dot.on { background: var(--ok); }
+  aside { display: grid; gap: 18px; align-content: start; }
+  h2 { font-family: var(--font-display); font-weight: 600; font-size: 22px; margin: 0; letter-spacing: .02em; }
+  .head { display: flex; align-items: baseline; gap: 12px; }
+  .head .spacer { flex: 1; }
+  .head a { color: var(--mist); font-size: 14px; text-decoration: none; border-bottom: 1px solid rgba(255,255,255,.25); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  li { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; background: var(--asphalt-2); border-radius: 8px; padding: 10px 14px; }
+  .plate { background: var(--plate-cream); color: var(--plate-blue); border-radius: 5px; padding: 2px 10px; font-family: var(--font-display); font-weight: 700; font-size: 24px; letter-spacing: .08em; box-shadow: inset 0 0 0 2px #d9d2bd, inset 0 0 0 3px var(--plate-cream); white-space: nowrap; }
+  li.pending .plate { opacity: .55; }
+  .info { color: var(--fog); font-size: 14px; min-width: 0; }
+  .info b { color: var(--mist); font-weight: 500; }
+  .when { color: var(--fog); font-size: 14px; white-space: nowrap; }
+  .empty { color: var(--fog); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Parking lot</h1>
+  <span class="sub">Every plate the camera sees, confirmed across frames.</span>
+  <span class="spacer"></span>
+  <nav class="nav"><a href="/">Photo</a><a href="/live">Live camera</a><a href="/lot" aria-current="page">Parking lot</a></nav>
+</header>
+<main>
+  <section>
+    <div class="feed" id="feed">
+      <img id="frame" alt="Latest camera frame with plates boxed">
+      <div class="off" id="off">
+        <strong>No camera attached</strong>
+        Start the app with the camera you want to watch. A USB webcam is index 0, an IP camera is its RTSP or HTTP address, and a video file works for testing.
+        <code>uv run platescan-web --camera 0
+uv run platescan-web --camera rtsp://user:pass@192.168.1.20/stream
+uv run platescan-web --camera samples/lot.mp4 --loop</code>
+      </div>
+    </div>
+    <div class="meta" id="meta"></div>
+  </section>
+  <aside>
+    <div>
+      <div class="head"><h2>In view now</h2></div>
+      <ul id="live"></ul>
+      <p class="empty" id="live-empty">Nothing in view.</p>
+    </div>
+    <div>
+      <div class="head"><h2>Confirmed today</h2><span class="spacer"></span><a href="/lot/sightings.csv" download="sightings.csv">Download CSV</a></div>
+      <ul id="log"></ul>
+      <p class="empty" id="log-empty">Confirmed plates appear here with when they arrived and how long they were seen.</p>
+    </div>
+  </aside>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const feed = $('feed'), frame = $('frame'), meta = $('meta');
+  let enabled = false;
+  const fmt = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  const hy = t => t.replace(/^([A-Z]{4})(\d{3})$/, '$1-$2');
+
+  function renderLive(items) {
+    const ul = $('live'); ul.innerHTML = '';
+    $('live-empty').hidden = items.length > 0;
+    for (const t of items) {
+      const li = document.createElement('li'); li.className = t.confirmed ? '' : 'pending';
+      const p = document.createElement('span'); p.className = 'plate'; p.textContent = hy(t.text);
+      const info = document.createElement('span'); info.className = 'info';
+      info.innerHTML = t.confirmed
+        ? (t.special_code ? `Special code <b>${t.special_code}</b> (record ${t.record_id})` : 'Confirmed, not on the list')
+        : `Reading… ${t.frames} frame${t.frames === 1 ? '' : 's'}`;
+      const c = document.createElement('span'); c.className = 'when'; c.textContent = Math.round(t.confidence * 100) + '%';
+      li.append(p, info, c); ul.appendChild(li);
+    }
+  }
+  function renderLog(items) {
+    const ul = $('log'); ul.innerHTML = '';
+    $('log-empty').hidden = items.length > 0;
+    for (const s of items) {
+      const li = document.createElement('li');
+      const p = document.createElement('span'); p.className = 'plate'; p.textContent = hy(s.plate);
+      const info = document.createElement('span'); info.className = 'info';
+      const bits = [];
+      if (s.special_code) bits.push(`Special code <b>${s.special_code}</b>`);
+      if (s.match_kind === 'near') bits.push(`read as ${s.read}`);
+      if (s.match_kind === 'none') bits.push('not on the list');
+      bits.push(`${s.frames} frames`);
+      info.innerHTML = bits.join(' · ');
+      const w = document.createElement('span'); w.className = 'when'; w.textContent = fmt(s.first_seen);
+      li.append(p, info, w); ul.appendChild(li);
+    }
+  }
+  async function tick() {
+    try {
+      const st = await (await fetch('/lot/state', { cache: 'no-store' })).json();
+      enabled = st.enabled;
+      feed.classList.toggle('on', enabled && st.frames > 0);
+      if (enabled) {
+        meta.innerHTML = `<span><span class="dot ${st.connected ? 'on' : ''}"></span>${st.connected ? 'Connected' : 'Reconnecting'}</span>` +
+          `<span>Source <b>${st.source}</b></span><span>Frames <b>${st.frames}</b></span><span>Per frame <b>${st.frame_ms} ms</b></span>` +
+          (st.error && !st.connected ? `<span>${st.error}</span>` : '');
+        if (st.frames > 0) frame.src = '/lot/frame.jpg?t=' + Date.now();
+        renderLive(st.live); renderLog(st.sightings);
+      }
+    } catch (e) { meta.textContent = 'Lost contact with the app: ' + e.message; }
+    setTimeout(tick, enabled ? 400 : 2000);
+  }
+  tick();
+})();
+</script>
+</body>
+</html>

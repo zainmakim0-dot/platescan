@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from .engine import FrameVoter, PlateRead, Reader
 from .registry import Registry, default_registry, match_any
@@ -88,11 +88,13 @@ def decode_image(data: bytes) -> np.ndarray:
 
 
 def create_app(reader: Reader, registry: Registry | None = None,
-               dedupe_seconds: float = 10.0, vehicles: VehicleLookup | None = None) -> FastAPI:
+               dedupe_seconds: float = 10.0, vehicles: VehicleLookup | None = None,
+               watcher=None) -> FastAPI:
     app = FastAPI(title="platescan")
     history = History(dedupe_seconds=dedupe_seconds)
     registry = registry if registry is not None else default_registry()
     app.state.vehicles = vehicles
+    app.state.watcher = watcher
     voter = FrameVoter()
 
     @app.get("/")
@@ -102,6 +104,35 @@ def create_app(reader: Reader, registry: Registry | None = None,
     @app.get("/live")
     def live():
         return FileResponse(STATIC / "live.html")
+
+    @app.get("/lot")
+    def lot_page():
+        return FileResponse(STATIC / "lot.html")
+
+    @app.get("/lot/state")
+    def lot_state():
+        w = app.state.watcher
+        if w is None:
+            return {"enabled": False, "hint": "start with: uv run platescan-web --camera <index|rtsp url|video file>"}
+        return {"enabled": True, **w.state()}
+
+    @app.get("/lot/frame.jpg")
+    def lot_frame():
+        w = app.state.watcher
+        if w is None or w.last_jpeg is None:
+            raise HTTPException(404, "no frame yet")
+        return Response(w.last_jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/lot/sightings.csv", response_class=PlainTextResponse)
+    def lot_csv():
+        w = app.state.watcher
+        buf = io.StringIO()
+        wr = csv.writer(buf)
+        wr.writerow(["plate", "read", "confidence", "first_seen", "last_seen", "frames", "match", "special_code", "record_id"])
+        for s in (w.sightings() if w else []):
+            d = s.to_dict()
+            wr.writerow([d["plate"], d["read"], d["confidence"], d["first_seen"], d["last_seen"], d["frames"], d["match_kind"], d["special_code"] or "", d["record_id"] or ""])
+        return buf.getvalue()
 
     @app.post("/scan")
     async def scan(image: UploadFile = File(...), tiled: bool = False, robust: bool = True,
@@ -115,7 +146,7 @@ def create_app(reader: Reader, registry: Registry | None = None,
         img = decode_image(await image.read())
         t0 = time.perf_counter()
         try:
-            reads = reader.read(img, tiled=tiled, robust=robust)
+            reads = reader.read(img, tiled=tiled, robust=robust, video=live)
         except TypeError:  # readers without tiling/robust support
             reads = reader.read(img)
         if live:
@@ -175,16 +206,29 @@ def create_app(reader: Reader, registry: Registry | None = None,
     return app
 
 
-def default_app() -> FastAPI:
+def default_app(camera: str | None = None, loop: bool = False) -> FastAPI:
     from .engine import PlateReader
+    from .watch import Watcher
 
     reader = PlateReader(min_confidence=0.5)
     vehicles = default_vehicle_lookup()
-    app = create_app(reader, vehicles=vehicles)
+    watcher = None
+    if camera:
+        watcher = Watcher(camera, PlateReader(min_confidence=0.3), default_registry(),
+                          log_path=Path(__file__).resolve().parent.parent / "data" / "sightings.csv", loop=loop)
+    app = create_app(reader, vehicles=vehicles, watcher=watcher)
 
     @app.on_event("startup")
     def warm():
         reader.load()
+        if watcher is not None:
+            watcher.reader.load()
+            watcher.start()
+
+    @app.on_event("shutdown")
+    def halt():
+        if watcher is not None:
+            watcher.stop()
 
     return app
 
@@ -197,10 +241,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="platescan-web", description="Run the plate scanner web app.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--camera", help="watch a camera: USB index (0), RTSP/HTTP URL, or a video file")
+    ap.add_argument("--loop", action="store_true", help="loop a video file (demo)")
     args = ap.parse_args()
-    app = default_app()
+    app = default_app(camera=args.camera, loop=args.loop)
     print(f"platescan running at http://{args.host}:{args.port}")
     print("vehicle lookup:", "Auto.dev (on)" if app.state.vehicles else "off (no PLATE_API_KEY in .env)")
+    print("camera:", args.camera or "none (open /lot for instructions)")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

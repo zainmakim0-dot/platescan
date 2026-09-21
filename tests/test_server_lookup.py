@@ -53,3 +53,33 @@ def test_scan_includes_vehicle_when_lookup_configured():
     assert body["vehicle_lookup"] is True
     assert body["plates"][0]["vehicle"]["make"] == "Honda"
     assert body["plates"][0]["vehicle"]["color"] == "Blue"
+
+
+
+def test_lot_endpoints_without_camera():
+    reader = FakeReader([])
+    c = TestClient(create_app(reader=reader, registry=MockRegistry()))
+    assert c.get("/lot").status_code == 200
+    assert c.get("/lot/state").json()["enabled"] is False
+    assert c.get("/lot/frame.jpg").status_code == 404
+    assert c.get("/lot/sightings.csv").text.startswith("plate,read,")
+
+
+def test_lot_endpoints_with_watcher():
+    import numpy as np
+    from platescan.watch import Watcher
+
+    class Scripted:
+        def __init__(self): self.n = 0
+        def read(self, image, tiled=False, robust=False, video=False):
+            self.n += 1
+            return [PlateRead("ABC1234", 0.95, (10, 10, 90, 34), (0.95,) * 7)]
+
+    w = Watcher("test", Scripted(), MockRegistry(), min_frames=2)
+    for i in range(3):
+        w.process_frame(np.zeros((720, 1280, 3), np.uint8), now=float(i))
+    c = TestClient(create_app(reader=FakeReader([]), registry=MockRegistry(), watcher=w))
+    st = c.get("/lot/state").json()
+    assert st["enabled"] and st["sightings"][0]["plate"] == "ABC1234"
+    assert c.get("/lot/frame.jpg").headers["content-type"] == "image/jpeg"
+    assert "ABC1234" in c.get("/lot/sightings.csv").text

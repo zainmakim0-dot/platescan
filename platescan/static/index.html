@@ -23,6 +23,8 @@
   header .spacer { flex: 1; }
   header a { color: var(--mist); text-decoration: none; border-bottom: 1px solid rgba(255,255,255,.25); }
   header a:hover { border-color: var(--sign-amber); }
+  .nav { display: flex; gap: 18px; }
+  .nav a[aria-current] { border-color: var(--sign-amber); color: #fff; }
   main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
   @media (max-width: 700px) { header, main { padding-left: 16px; padding-right: 16px; } }
 
@@ -83,7 +85,7 @@
   <h1>Plate scanner</h1>
   <span class="sub">Photo in, make and model out.</span>
   <span class="spacer"></span>
-  <a href="/live">Use the live camera instead</a>
+  <nav class="nav"><a href="/" aria-current="page">Photo</a><a href="/live">Live camera</a><a href="/lot">Parking lot</a></nav>
 </header>
 <main>
   <section class="stage" id="stage">

@@ -37,3 +37,17 @@ def test_tiled_read_finds_every_plate_in_a_mosaic():
     assert len(tiled) >= len(plain)
     assert len(tiled) == 9
     assert {r.text for r in tiled} == {"5AU5341"}
+
+
+@pytest.mark.skipif(not SAMPLE.exists(), reason="sample image missing")
+def test_robust_read_recovers_motion_blur():
+    car = cv2.imread(str(SAMPLE))
+    k = np.zeros((9, 9), np.float32); k[4, :] = 1 / 9
+    blurred = cv2.filter2D(car, -1, k)
+    reader = PlateReader()
+    plain = reader.read(blurred)
+    robust = reader.read(blurred, robust=True)
+    from platescan.registry import _edit_distance
+    assert len(robust) == 1
+    # deblurring must get within one character of the truth on a 9 px streak
+    assert _edit_distance(robust[0].text, "5AU5341") <= 1

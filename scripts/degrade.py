@@ -89,4 +89,7 @@ DEGRADATIONS = {
     "lens_drops": lambda i: raindrops_on_lens(i),
     "night": night_glare,
     "rain_dark_lowres": lambda i: low_res(rain(dark(i, 2.0)), 0.55),
+    "driving": lambda i: jpeg(low_res(rain(motion_blur(i, 9)), 0.7), 40),
+    "driving_fast": lambda i: motion_blur(rain(i), 13),
+    "driving_night": lambda i: noise(motion_blur(dark(i, 2.2), 9), 12),
 }
