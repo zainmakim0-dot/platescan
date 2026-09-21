@@ -30,6 +30,24 @@ uv run platescan-web --host 0.0.0.0
 
 then open `http://<your-mac-ip>:8765` from a phone or another computer.
 
+## Parking lot camera
+
+```bash
+uv run platescan-web --camera 0                                   # USB webcam
+uv run platescan-web --camera rtsp://user:pass@192.168.1.20/stream  # IP camera
+uv run platescan-web --camera samples/lot.mp4 --loop              # demo video
+```
+
+Open <http://127.0.0.1:8765/lot>. The watcher reads every frame with a bounded per-frame
+budget, upscales low-resolution feeds (anything under 900 px), tracks each plate across
+frames, and confirms it once three recent frames agree. Confirmed sightings go to
+`data/sightings.csv` and the page (arrival time, frames seen, special code). A stream
+that drops is reconnected automatically.
+
+`uv run python scripts/make_videos.py` builds three synthetic test videos from the
+ten-car photo (a 640x360 rainy lot camera, a rainy dashcam pass with varying motion blur,
+and a night dashcam pass); `uv run python scripts/bench_video.py` scores the watcher on them.
+
 ## Live camera
 
 ```bash
