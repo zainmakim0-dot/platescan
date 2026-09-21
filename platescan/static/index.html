@@ -108,6 +108,29 @@
   }
   .plate .meta .conf.low { color: #a6552a; }
 
+  .record {
+    background: var(--asphalt-2); border-radius: 10px; padding: 14px 16px;
+    display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: baseline;
+    border-left: 5px solid var(--fog);
+  }
+  .record.clear { border-left-color: var(--ok); }
+  .record.expired { border-left-color: var(--sign-amber); }
+  .record.flagged { border-left-color: #e5484d; }
+  .record .badge {
+    grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px;
+    font-family: var(--font-display); font-weight: 700; font-size: 26px; letter-spacing: .03em; color: #fff;
+  }
+  .record.clear .badge { color: var(--ok); }
+  .record.expired .badge { color: var(--sign-amber); }
+  .record.flagged .badge { color: #ff6b6f; }
+  .record .badge small { font-family: var(--font-body); font-weight: 400; font-size: 13px; color: var(--fog); letter-spacing: 0; }
+  .record dt { color: var(--fog); font-size: 14px; margin: 0; }
+  .record dd { margin: 0; color: var(--mist); }
+  .record .note { grid-column: 1 / -1; color: var(--mist); }
+  .record .sim { grid-column: 1 / -1; color: var(--fog); font-size: 13px; }
+  .record.idle { color: var(--fog); display: block; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--fog); display: inline-block; }
+  .dot.clear { background: var(--ok); } .dot.expired { background: var(--sign-amber); } .dot.flagged { background: #e5484d; }
   .log { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
   .log-head { display: flex; align-items: baseline; gap: 12px; }
   .log-head h2 { font-family: var(--font-display); font-weight: 600; font-size: 22px; margin: 0; letter-spacing: .02em; }
@@ -115,7 +138,7 @@
   .log-head a, .log-head button { font-size: 14px; padding: 6px 10px; color: var(--mist); text-decoration: none; }
   .log ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 60vh; }
   .log li {
-    display: grid; grid-template-columns: auto 1fr auto auto; gap: 14px; align-items: center;
+    display: grid; grid-template-columns: auto auto 1fr auto auto; gap: 14px; align-items: center;
     background: var(--asphalt-2); border-radius: 8px; padding: 10px 14px;
   }
   .log li .p { font-family: var(--font-display); font-weight: 700; font-size: 24px; letter-spacing: .05em; color: #fff; }
@@ -155,6 +178,7 @@
         <span id="timing"></span>
       </div>
     </div>
+    <div class="record idle" id="record">Each plate is run against the registry the moment it is read.</div>
     <div class="log">
       <div class="log-head">
         <h2>Plates seen</h2>
@@ -190,6 +214,25 @@
       readout.textContent = 'Waiting for a plate';
     }
     if (ms != null) timing.textContent = ms + ' ms';
+  }
+
+  const LABEL = { clear: 'Clear', expired: 'Expired', flagged: 'Flagged' };
+  function showRecord(rec, lookupUs) {
+    const el = $('record');
+    if (!rec) return;
+    el.className = 'record ' + rec.status;
+    const us = lookupUs != null ? (lookupUs < 1000 ? lookupUs + ' µs' : (lookupUs / 1000).toFixed(1) + ' ms') : '';
+    el.innerHTML = `
+      <div class="badge"><span></span><small></small></div>
+      <dt>Vehicle</dt><dd class="veh"></dd>
+      <dt>Registration</dt><dd class="reg"></dd>
+      <div class="note"></div>
+      <div class="sim">Simulated record. This registry is a stand-in; no real database was queried.</div>`;
+    el.querySelector('.badge span').textContent = LABEL[rec.status] || rec.status;
+    el.querySelector('.badge small').textContent = us ? 'looked up in ' + us : '';
+    el.querySelector('.veh').textContent = `${rec.year} ${rec.color} ${rec.make} ${rec.model}`;
+    el.querySelector('.reg').textContent = (rec.status === 'expired' ? 'Expired ' : 'Valid through ') + rec.registration_expires;
+    el.querySelector('.note').textContent = rec.note;
   }
 
   // ---- Overlay boxes ----------------------------------------------------
@@ -230,6 +273,7 @@
   async function handleResult(res) {
     drawBoxes(res.plates, res.width, res.height);
     showPlate(res.plates[0] || null, res.ms);
+    if (res.plates[0]) showRecord(res.plates[0].record, res.lookup_us);
     const key = res.plates.map(p => p.text).join(',');
     if (res.plates.length && key !== lastKey) loadHistory();
     lastKey = key;
@@ -326,7 +370,9 @@
     none.style.display = rows.length ? 'none' : '';
     for (const r of rows) {
       const li = document.createElement('li');
-      li.innerHTML = `<span class="p"></span><span class="when"></span><span class="n"></span>`;
+      li.innerHTML = `<span class="dot"></span><span class="p"></span><span class="when"></span><span class="n"></span>`;
+      li.querySelector('.dot').classList.add(r.status);
+      li.querySelector('.dot').title = LABEL[r.status] || r.status;
       li.querySelector('.p').textContent = r.text;
       li.querySelector('.when').textContent = when(r.last_seen);
       li.querySelector('.n').textContent = r.count > 1 ? r.count + ' frames' : '';

@@ -44,7 +44,7 @@ def test_scan_returns_plates_and_timing(client):
     assert r.status_code == 200
     body = r.json()
     assert body["plates"] == [
-        {"text": "ABC1234", "confidence": 0.97, "box": [1, 2, 30, 20]}
+        {"text": "ABC1234", "confidence": 0.97, "box": [1, 2, 30, 20], "record": body["plates"][0]["record"]}
     ]
     assert body["width"] == 64 and body["height"] == 32
     assert body["ms"] >= 0
@@ -71,7 +71,7 @@ def test_history_csv_and_clear(client):
     c, _ = client
     c.post("/scan", files={"image": ("f.png", png_bytes(), "image/png")})
     csv = c.get("/history.csv").text
-    assert csv.splitlines()[0] == "plate,confidence,first_seen,last_seen,count"
+    assert csv.splitlines()[0] == "plate,status,confidence,first_seen,last_seen,count"
     assert "ABC1234" in csv
     c.delete("/history")
     assert c.get("/history").json() == []

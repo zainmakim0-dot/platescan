@@ -7,6 +7,7 @@ import time
 import cv2
 
 from .engine import PlateReader
+from .registry import MockRegistry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
 
     reader = PlateReader(min_confidence=args.min_confidence)
     reader.load()
+    registry = MockRegistry()
     failed = 0
     for path in args.images:
         img = cv2.imread(path)
@@ -28,13 +30,16 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.perf_counter()
         reads = reader.read(img)
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        records = registry.lookup_many([r.text for r in reads])
         if args.json:
-            print(json.dumps({"file": path, "ms": ms, "plates": [r.to_dict() for r in reads]}))
+            plates = [{**r.to_dict(), "record": rec.to_dict() if rec else None} for r, rec in zip(reads, records)]
+            print(json.dumps({"file": path, "ms": ms, "plates": plates}))
         elif not reads:
             print(f"{path}: no plate found ({ms} ms)")
         else:
-            for r in reads:
-                print(f"{path}: {r.text}  ({r.confidence:.0%}, {ms} ms)")
+            for r, rec in zip(reads, records):
+                status = f"{rec.status.upper()}: {rec.year} {rec.color} {rec.make} {rec.model} (simulated)" if rec else "no record"
+                print(f"{path}: {r.text}  ({r.confidence:.0%}, {ms} ms)  {status}")
     return 1 if failed else 0
 
 

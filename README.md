@@ -24,6 +24,21 @@ Continuity Camera both work), point it at a plate, and the readout updates sever
 second. You can also drop, paste, or choose a photo. Every plate seen is logged on the right,
 with a CSV download.
 
+## Registry lookup (simulated)
+
+Every plate read is run against a registry the moment it is read. Right now that registry
+is `MockRegistry` in `platescan/registry.py`: there is no real database. Each plate gets a
+deterministic made-up record (status, vehicle, registration date) derived from a hash of
+its text, so the same plate always returns the same result, and lookups are dictionary hits
+that take well under a microsecond each after the first call.
+
+Statuses: `clear` (about 80% of plates), `expired` (15%), `flagged` (5%). Demo plates:
+`DEMO000` is clear, `DEMO007` is expired, `DEMO020` is flagged. `GET /lookup/<plate>` runs a
+plate by hand.
+
+To plug in a real database, write a class with `lookup(plate)` and `lookup_many(plates)`
+that return `Record` objects and pass it to `create_app(reader, registry=...)`.
+
 ## Command line
 
 ```bash
@@ -44,6 +59,7 @@ a fake reader so they run in well under a second.
 ## Layout
 
 - `platescan/engine.py`: wraps the detector and OCR, returns `PlateRead(text, confidence, box)`.
+- `platescan/registry.py`: simulated registry; swap for a real client via the `Registry` protocol.
 - `platescan/normalize.py`: cleans OCR output and collapses per-character confidence to one number.
 - `platescan/server.py`: FastAPI app with `/scan`, `/history`, `/history.csv`, and the web page.
 - `platescan/cli.py`: `platescan` command.

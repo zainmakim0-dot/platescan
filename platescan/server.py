@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from .engine import PlateRead, Reader
+from .registry import MockRegistry, Registry
 
 STATIC = Path(__file__).parent / "static"
 
@@ -26,10 +27,12 @@ class Sighting:
     first_seen: float
     last_seen: float
     count: int = 1
+    status: str = "unknown"
 
     def to_dict(self) -> dict:
         return {
             "text": self.text,
+            "status": self.status,
             "confidence": self.confidence,
             "first_seen": _iso(self.first_seen),
             "last_seen": _iso(self.last_seen),
@@ -50,8 +53,10 @@ class History:
         self.limit = limit
         self._rows: OrderedDict[str, Sighting] = OrderedDict()
 
-    def record(self, reads: list[PlateRead], now: float | None = None) -> None:
+    def record(self, reads: list[PlateRead], statuses: dict[str, str] | None = None,
+               now: float | None = None) -> None:
         now = time.time() if now is None else now
+        statuses = statuses or {}
         for r in reads:
             s = self._rows.get(r.text)
             if s and now - s.last_seen <= self.dedupe_seconds:
@@ -61,7 +66,8 @@ class History:
                 self._rows.move_to_end(r.text)
             else:
                 self._rows.pop(r.text, None)
-                self._rows[r.text] = Sighting(r.text, r.confidence, now, now)
+                self._rows[r.text] = Sighting(r.text, r.confidence, now, now,
+                                              status=statuses.get(r.text, "unknown"))
         while len(self._rows) > self.limit:
             self._rows.popitem(last=False)
 
@@ -80,9 +86,11 @@ def decode_image(data: bytes) -> np.ndarray:
     return img
 
 
-def create_app(reader: Reader, dedupe_seconds: float = 10.0) -> FastAPI:
+def create_app(reader: Reader, registry: Registry | None = None,
+               dedupe_seconds: float = 10.0) -> FastAPI:
     app = FastAPI(title="platescan")
     history = History(dedupe_seconds=dedupe_seconds)
+    registry = registry if registry is not None else MockRegistry()
 
     @app.get("/")
     def index():
@@ -94,9 +102,25 @@ def create_app(reader: Reader, dedupe_seconds: float = 10.0) -> FastAPI:
         t0 = time.perf_counter()
         reads = reader.read(img)
         ms = round((time.perf_counter() - t0) * 1000, 1)
-        history.record(reads)
+        t1 = time.perf_counter()
+        records = registry.lookup_many([r.text for r in reads])
+        lookup_us = round((time.perf_counter() - t1) * 1_000_000, 1)
+        statuses = {rec.plate: rec.status for rec in records if rec}
+        history.record(reads, statuses)
         h, w = img.shape[:2]
-        return {"plates": [r.to_dict() for r in reads], "ms": ms, "width": w, "height": h}
+        plates = []
+        for r, rec in zip(reads, records):
+            d = r.to_dict()
+            d["record"] = rec.to_dict() if rec else None
+            plates.append(d)
+        return {"plates": plates, "ms": ms, "lookup_us": lookup_us, "width": w, "height": h}
+
+    @app.get("/lookup/{plate}")
+    def lookup(plate: str):
+        rec = registry.lookup(plate)
+        if rec is None:
+            raise HTTPException(404, "No plate text to look up.")
+        return rec.to_dict()
 
     @app.get("/history")
     def get_history():
@@ -106,9 +130,9 @@ def create_app(reader: Reader, dedupe_seconds: float = 10.0) -> FastAPI:
     def history_csv():
         buf = io.StringIO()
         wr = csv.writer(buf)
-        wr.writerow(["plate", "confidence", "first_seen", "last_seen", "count"])
+        wr.writerow(["plate", "status", "confidence", "first_seen", "last_seen", "count"])
         for s in history.rows():
-            wr.writerow([s.text, s.confidence, _iso(s.first_seen), _iso(s.last_seen), s.count])
+            wr.writerow([s.text, s.status, s.confidence, _iso(s.first_seen), _iso(s.last_seen), s.count])
         return buf.getvalue()
 
     @app.delete("/history")
