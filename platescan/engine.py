@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Protocol
 
 import cv2
@@ -21,12 +21,21 @@ class PlateRead:
     confidence: float  # 0..1, weakest character
     box: tuple[int, int, int, int]  # x1, y1, x2, y2 in source-image pixels
     chars: tuple[float, ...] = ()  # per-character confidence, same length as text (may be empty)
+    country: str | None = None  # the OCR's country guess (v2 models), e.g. "Canada"
+    country_conf: float = 0.0
+    alts: tuple = ()  # per character: ((char, prob), ...) most likely first; may be empty
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["box"] = list(self.box)
         d["chars"] = list(self.chars)
+        d["alts"] = [[list(p) for p in slot] for slot in self.alts]
         return d
+
+
+def _moved(r: PlateRead, box) -> PlateRead:
+    """Rebuild a read with a new box, keeping its country/alts instead of dropping them."""
+    return replace(r, box=tuple(int(v) for v in box))
 
 
 def vote_text(reads: list["PlateRead"]) -> "PlateRead":
@@ -62,7 +71,9 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     # never report lower confidence than the best single read of the same text
     if voted == best.text:
         conf = max(conf, best.confidence)
-    return PlateRead(voted, conf, best.box, tuple(round(c, 4) for c in confs))
+    alts = best.alts if len(best.alts) == L and best.text == voted else ()
+    return PlateRead(voted, conf, best.box, tuple(round(c, 4) for c in confs),
+                     best.country, best.country_conf, alts)
 
 
 class Reader(Protocol):
@@ -72,7 +83,12 @@ class Reader(Protocol):
 def _quiet_onnx() -> None:
     # onnxruntime prints CoreML partition warnings on every model load.
     os.environ.setdefault("ORT_LOGGING_LEVEL", "3")
-    logging.getLogger("open_image_models").setLevel(logging.WARNING)
+    logging.getLogger("open_image_models").setLevel(logging.ERROR)
+    try:
+        import onnxruntime as ort
+        ort.set_default_logger_severity(3)
+    except Exception:  # pragma: no cover - logging only
+        pass
 
 
 def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
@@ -139,16 +155,34 @@ class PlateReader:
     Model files download to ~/.cache on first use (about 10 MB total).
     """
 
-    def __init__(self, min_confidence: float = 0.0) -> None:
+    def __init__(self, min_confidence: float = 0.0, detector: str = DETECTOR, ocr: str = OCR,
+                 providers: str = "auto", threads: int = 0) -> None:
         self.min_confidence = min_confidence
+        self.detector = detector
+        self.ocr = ocr
+        self.providers = providers
+        self.threads = threads
         self._alpr = None
+        self._ocr = None
 
     def load(self) -> None:
         if self._alpr is None:
             _quiet_onnx()
+            import onnxruntime as ort
             from fast_alpr import ALPR
 
-            self._alpr = ALPR(detector_model=DETECTOR, ocr_model=OCR)
+            prov = {"auto": None, "cpu": ["CPUExecutionProvider"],
+                    "coreml": ["CoreMLExecutionProvider", "CPUExecutionProvider"]}[self.providers]
+            opts = None
+            if self.threads:
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = self.threads
+                opts.inter_op_num_threads = 1
+            self._alpr = ALPR(detector_model=self.detector, ocr_model=self.ocr,
+                              detector_providers=prov, ocr_providers=prov,
+                              detector_sess_options=opts, ocr_sess_options=opts)
+            from .ocr import BatchOcr
+            self._ocr = BatchOcr(self._alpr.ocr.ocr_model)
 
     CONFIDENT = 0.90
 
@@ -207,7 +241,7 @@ class PlateReader:
                 for c in self._read_once(img):
                     bx1, by1, bx2, by2 = c.box
                     box = (cx1 + bx1 // 3, cy1 + by1 // 3, cx1 + bx2 // 3, cy1 + by2 // 3)
-                    reads.append(PlateRead(c.text, c.confidence, box, c.chars))
+                    reads.append(_moved(c, box))
         merged = merge_reads(reads)
 
         if video:
@@ -255,7 +289,7 @@ class PlateReader:
                     if c.confidence > best[0]:
                         bx1, by1, bx2, by2 = c.box
                         box = (cx1 + int(bx1 / scale), cy1 + int(by1 / scale), cx1 + int(bx2 / scale), cy1 + int(by2 / scale))
-                        best = (c.confidence, PlateRead(c.text, c.confidence, box, c.chars), (L, ang))
+                        best = (c.confidence, _moved(c, box), (L, ang))
                 if best[0] >= self.DEBLUR_GOOD:
                     break
                 if best_kernel is not None and tried >= 4 and best[0] < 0.3:
@@ -276,24 +310,25 @@ class PlateReader:
                 for r in self._read_once(img[y1:y2, x1:x2]):
                     bx1, by1, bx2, by2 = r.box
                     box = tuple(int(v / scale) for v in (bx1 + x1, by1 + y1, bx2 + x1, by2 + y1))
-                    out.append(PlateRead(r.text, r.confidence, box, r.chars))
+                    out.append(_moved(r, box))
         return out
 
     def _read_once(self, image: np.ndarray) -> list[PlateRead]:
+        h, w = image.shape[:2]
+        crops, boxes = [], []
+        for d in self._alpr.detector.predict(image):
+            b = d.bounding_box
+            x1, y1, x2, y2 = max(0, int(b.x1)), max(0, int(b.y1)), min(w, int(b.x2)), min(h, int(b.y2))
+            if x2 - x1 < 4 or y2 - y1 < 3:
+                continue
+            crops.append(image[y1:y2, x1:x2])
+            boxes.append((x1, y1, x2, y2))
         reads: list[PlateRead] = []
-        for r in self._alpr.predict(image):
-            if r.ocr is None:
+        for box, o in zip(boxes, self._ocr.read(crops)):
+            conf = round(confidence_score(list(o.chars)), 4) if o.chars else 0.0
+            if not o.text or conf < self.min_confidence:
                 continue
-            raw = r.ocr.text
-            confs = r.ocr.confidence if isinstance(r.ocr.confidence, (list, tuple)) else [r.ocr.confidence] * len(raw)
-            kept = [(ch, c) for ch, c in zip(raw.upper(), confs) if ch.isalnum()]
-            text = "".join(ch for ch, _ in kept)
-            chars = tuple(round(float(c), 4) for _, c in kept)
-            conf = round(confidence_score(list(chars)), 4) if chars else 0.0
-            if not text or conf < self.min_confidence:
-                continue
-            b = r.detection.bounding_box
-            reads.append(PlateRead(text, conf, (int(b.x1), int(b.y1), int(b.x2), int(b.y2)), chars))
+            reads.append(PlateRead(o.text, conf, box, o.chars, o.country, o.country_conf, o.alts))
         return reads
 
 
@@ -328,7 +363,7 @@ class FrameVoter:
             track["box"] = r.box
             track["last"] = now
             voted = vote_text(track["reads"])
-            out.append(PlateRead(voted.text, voted.confidence, r.box, voted.chars))
+            out.append(replace(voted, box=r.box))
         return out
 
     def reset(self) -> None:

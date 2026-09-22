@@ -5,3 +5,11 @@ __pycache__/
 .env
 apikey.txt
 carsxe_key.txt
+
+# local data (not versioned)
+data/bench/
+data/platescan.db*
+data/media/
+data/tls/
+.playwright-mcp/
+.superpowers/
