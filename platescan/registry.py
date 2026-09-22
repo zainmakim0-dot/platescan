@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .formats import TO_DIGIT, TO_LETTER
 from .normalize import clean_plate
 
 STATUSES = ("clear", "expired", "flagged")
@@ -112,10 +113,6 @@ class MockRegistry:
 
 LETTER_SLOTS = 4
 DIGIT_SLOTS = 3
-# What the OCR tends to output in the wrong slot -> what it should be there.
-TO_LETTER = {"0": "O", "1": "I", "8": "B", "5": "S", "2": "Z", "6": "G", "4": "A", "7": "T"}
-TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "B": "8", "S": "5", "Z": "2",
-            "G": "6", "A": "4", "T": "7"}
 
 
 def correct_plate(text: str) -> str:
