@@ -456,6 +456,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fast-alpr", extra = ["onnx"] },
+    { name = "fast-plate-ocr" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "numpy" },
@@ -474,6 +475,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fast-alpr", extras = ["onnx"], specifier = ">=0.4.0" },
+    { name = "fast-plate-ocr", specifier = ">=1.1,<1.2" },
     { name = "fastapi", specifier = ">=0.141.1" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "numpy", specifier = ">=2.5.3" },

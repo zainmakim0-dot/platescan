@@ -5,6 +5,9 @@ description = "Read license plates from photos or a live camera in milliseconds.
 requires-python = ">=3.12"
 dependencies = [
     "fast-alpr[onnx]>=0.4.0",
+    # ocr.py reaches into fast_plate_ocr internals not covered by semver; pin the minor
+    # version so an upstream release can't silently break BatchOcr._run.
+    "fast-plate-ocr>=1.1,<1.2",
     "fastapi>=0.141.1",
     "httpx>=0.28.1",
     "numpy>=2.5.3",
