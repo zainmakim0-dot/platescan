@@ -400,8 +400,9 @@ def test_candidates_from_model_alternatives():
 
 
 def test_candidates_without_alts_use_lookalikes():
-    cands = candidates("AXJL5B5", (0.99, 0.99, 0.99, 0.99, 0.99, 0.5, 0.99), (), ["CA-ON"])
-    assert cands and cands[0].key == "AXJL585"
+    # '1' in a digit slot is confusable with '7' (and with I/L, which the format rules out)
+    cands = candidates("AXJL515", (0.99, 0.99, 0.99, 0.99, 0.99, 0.5, 0.99), (), ["CA-ON"])
+    assert cands and cands[0].key == "AXJL575"
 
 
 def test_lookalike_class_and_region_choices():
@@ -787,20 +788,24 @@ def name_color(lab) -> str:
         if L > 70:
             return "gray"
         return "black"
-    hue = (np.degrees(np.arctan2(db, da)) + 360.0) % 360.0  # 0 = red/magenta axis, 90 = yellow
-    if L < 60 and chroma < 25:
+    # Hue bins measured on OpenCV LAB of reference paints: red ~34, orange ~64, brown ~54 (dark),
+    # yellow ~97, beige ~90 (low chroma), green ~141, blue ~290, purple ~321.
+    hue = (np.degrees(np.arctan2(db, da)) + 360.0) % 360.0
+    if L < 35 and chroma < 25:
         return "black"
-    if hue < 35 or hue >= 335:
-        return "red" if L < 170 else "pink"
-    if hue < 70:
-        if chroma < 30 or L < 110:
-            return "brown" if L < 150 else "beige"
-        return "orange"
-    if hue < 105:
-        return "yellow" if L > 150 else ("beige" if chroma < 30 else "brown")
+    if hue < 50 or hue >= 345:
+        return "brown" if (L < 90 and chroma < 40) else "red"
+    if hue < 80:
+        if L < 120:
+            return "brown"
+        return "beige" if chroma < 30 else "orange"
+    if hue < 115:
+        if chroma < 30:
+            return "beige"
+        return "brown" if L < 120 else "yellow"
     if hue < 200:
         return "green"
-    if hue < 300:
+    if hue < 305:
         return "blue"
     return "purple"
 
@@ -846,7 +851,11 @@ def estimate_color(image: np.ndarray, plate_box, vehicle_box=None):
     if len(px) > 6000:
         px = px[np.random.default_rng(0).choice(len(px), 6000, replace=False)]
     lab = cv2.cvtColor(px.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
-    k = min(4, len(lab))
+    k = min(4, len(np.unique(lab, axis=0)))
+    if k == 1:  # a flat panel: nothing to cluster
+        c = lab[0]
+        bgr = cv2.cvtColor(np.uint8([[c]]), cv2.COLOR_LAB2BGR)[0, 0]
+        return name_color(c), (int(bgr[2]), int(bgr[1]), int(bgr[0]))
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0)
     _, labels, centers = cv2.kmeans(lab, k, None, crit, 3, cv2.KMEANS_PP_CENTERS)
     counts = np.bincount(labels.ravel(), minlength=k) / len(labels)
@@ -874,7 +883,7 @@ def describe(image: np.ndarray, plate_box, detections) -> Vehicle | None:
   `name_color` thresholds (not the tests). Every test colour is well inside its class.
 
 Run: `uv run pytest tests/test_attrs.py -q`
-Expected: 14 passed
+Expected: 12 passed
 
 - [ ] **Step 5: Add a real-image check** in `tests/test_engine_integration.py`. This
   labelled truth comes from looking at `samples/ten_cars.jpg`. Silver and gray count as
@@ -895,7 +904,11 @@ def test_colour_estimates_on_ten_cars():
     dets = VehicleDetector().detect(img)
     assert sum(1 for d in dets if d[0] == "car") >= 8
     same = lambda a, b: a == b or {a, b} <= {"silver", "gray"}
-    hits = sum(same(describe(img, r.box, dets).color, TEN_CAR_COLORS.get(r.text)) for r in reads if r.text in TEN_CAR_COLORS)
+    hits = 0
+    for r in reads:
+        v = describe(img, r.box, dets)
+        if r.text in TEN_CAR_COLORS and v is not None and same(v.color, TEN_CAR_COLORS[r.text]):
+            hits += 1
     assert hits >= 8, hits
 ```
 
@@ -1037,7 +1050,7 @@ def test_watchlist_and_alerts(st):
     i = ev(st)
     st.add_alert(i, w, "watchlist")
     rows = st.list_watch()
-    assert rows[0]["pattern"] == "AXJL*" and rows[0]["hits"] == 1 and rows[0]["last_hit"] == 1000.0 or rows[0]["last_hit"] is not None
+    assert rows[0]["pattern"] == "AXJL*" and rows[0]["hits"] == 1 and rows[0]["last_hit"] == 1000.0
     al = st.list_alerts(unacked_only=True)
     assert al[0]["plate"] == "AXJL595" and al[0]["label"] == "Stolen" and al[0]["display"] == "AXJL-595"
     assert st.ack_alert() == 1 and st.list_alerts(unacked_only=True) == []
@@ -1487,9 +1500,6 @@ class Store:
         return self.settings()
 ```
 
-Note: in `test_watchlist_and_alerts`, the `last_hit` assertion accepts any non-null
-value, because `last_hit` is the event's `first_seen` (1000.0).
-
 - [ ] **Step 4: Run the tests**
 
 Run: `uv run pytest tests/test_store.py -q`
@@ -1529,7 +1539,8 @@ git commit -m "SQLite store: events with images, search, stats, watchlist, alert
   - `Recognizer.analyze(image, mode="photo") -> list[PlateResult]`. The modes are `photo`
     (tiled + robust, with attributes), `frame` (robust video path, no attributes), and
     `plain`.
-  - `Recognizer.resolve(read, image=None, detections=()) -> PlateResult`.
+  - `Recognizer.resolve(read, image=None, detections=(), attrs=False) -> PlateResult`. Vehicle
+    attributes are computed only when `attrs` is true and the `vehicle_attrs` setting is on.
   - `Recognizer.vehicle_detections(image) -> list` returns `[]` when attributes are off
     or the detector failed.
   - `Recognizer.event_fields(result, source, when, camera_id=None, job_id=None, video_ts=None) -> dict`
@@ -1618,8 +1629,9 @@ def test_vehicle_attrs_off(tmp_path):
 
 
 def test_candidates_mark_listed(tmp_path):
-    alts = tuple(((c, 0.99),) for c in "AXJL5") + ((("5", 0.55), ("9", 0.44)), (("5", 0.99),))
-    rd = PlateRead("AXJL555", 0.55, (100, 150, 180, 175), (0.99,) * 5 + (0.55, 0.99), alts=alts)
+    # confident enough that the list does not snap it, but the model's runner-up is on the list
+    alts = tuple(((c, 0.99),) for c in "AXJL5") + ((("5", 0.97), ("9", 0.03)), (("5", 0.99),))
+    rd = PlateRead("AXJL555", 0.97, (100, 150, 180, 175), (0.99,) * 5 + (0.97, 0.99), alts=alts)
     [res] = Recognizer(FakeReader([rd]), reg(tmp_path)).analyze(img(), "plain")
     c = {x["plate"]: x for x in res.to_dict()["candidates"]}
     assert c["AXJL595"]["listed"] is True and c["AXJL595"]["display"] == "AXJL-595"
@@ -1719,8 +1731,9 @@ class Recognizer:
             reads = self.reader.read(image)
         s = self.settings()
         reads = [r for r in reads if r.confidence >= s["min_confidence"]]
-        dets = self.vehicle_detections(image) if mode == "photo" and reads else []
-        return [self.resolve(r, image, dets) for r in reads]
+        attrs = mode == "photo"
+        dets = self.vehicle_detections(image) if attrs and reads else []
+        return [self.resolve(r, image, dets, attrs) for r in reads]
 
     def vehicle_detections(self, image: np.ndarray) -> list:
         if self.vehicles is None or self._vehicles_broken or not self.settings()["vehicle_attrs"]:
@@ -1732,7 +1745,8 @@ class Recognizer:
             self._vehicles_broken = True
             return []
 
-    def resolve(self, read: PlateRead, image: np.ndarray | None = None, detections=()) -> PlateResult:
+    def resolve(self, read: PlateRead, image: np.ndarray | None = None, detections=(),
+                attrs: bool = False) -> PlateResult:
         s = self.settings()
         regions = s["home_regions"]
         res = formats.resolve(read.text, read.chars, regions)
@@ -1748,7 +1762,7 @@ class Recognizer:
             listed = bool(self.registry is not None and self.registry.lookup(c.key))
             cands.append({"plate": c.key, "display": c.display, "score": c.score, "listed": listed})
         vehicle = None
-        if image is not None and (detections or (s["vehicle_attrs"] and self.vehicles is not None)):
+        if attrs and image is not None and s["vehicle_attrs"]:
             vehicle = describe(image, read.box, detections)
         crop = crop_plate(image, read.box) if image is not None else None
         region = res.region if res.key == key or m is None else formats.resolve(key, (), regions).region
@@ -1828,14 +1842,32 @@ uv run python scripts/bench_video.py
 ```
 
 - [ ] **Step 2: Apply the decision rule**
-  - **PHOTO_MODELS:** the pair with the highest combined real-photo accuracy (US + EU) in
-    `photo` mode. The synthetic `bench_models` "+list" score must be no more than 3 points
-    below the current pair's 80.1%. Break ties by lower ms per image.
-  - **FRAME_MODELS:** the pair with the highest plain-mode real accuracy whose plain ms
-    per image is at most 25 ms. If none qualifies, use the current pair.
-  - **PROVIDERS:** whichever of `cpu` and `auto` is faster for the chosen pairs, at equal
-    accuracy.
-  - Record the table and the choice in `docs/superpowers/plans/model-choice.md`.
+  - Real photos are the primary evidence. The synthetic set is one AI-generated image, so it
+    only guards against regressions.
+  - Preflight measurement (plain mode, US / EU / ms per image), with CoreML (`auto`)
+    against CPU:
+
+    | pair | auto | cpu |
+    |---|---|---|
+    | t-384 + xs-v1 (current) | 82% / 94% / 5.2 | 82% / 93% / 13.7 |
+    | t-384 + s-v2 | 87% / 94% / 15.3 | 88% / 94% / 24.0 |
+    | t-384 + xs-v2 | 83% / 94% / 6.7 | 84% / 94% / 14.2 |
+    | t-640 + s-v2 | 88% / 93% / 19.6 | 87% / 93% / 40.1 |
+    | s-608 + s-v2 | 87% / 93% / 21.7 | 88% / 93% / 61.1 |
+
+  - **PHOTO_MODELS:** the pair with the highest US + EU accuracy in `photo` mode. The
+    synthetic `bench_models` "+list" score must be within 5 points of the current pair's
+    80.1%. Break ties by lower ms.
+  - **FRAME_MODELS:** the pair with the highest plain-mode accuracy at 25 ms per image or
+    less.
+  - **PROVIDERS:** `auto` (CoreML) unless CPU measures faster for the chosen pairs.
+    CoreML was 2–3× faster in preflight. Its "zero detections" error is caught inside
+    open-image-models and returns no plates, which is correct.
+  - **Optional ensemble (Step 4b):** a second OCR model re-reads only the *weak* crops
+    (below `CONFIDENT`), and the per-character vote includes both models. Adopt it only
+    if it raises both the real `photo`-mode accuracy and the synthetic "+list" score,
+    while adding no more than 30% to ms per still.
+  - Record the table and every choice in `docs/superpowers/plans/model-choice.md`.
 
 - [ ] **Step 3: Set the defaults** in `platescan/engine.py`:
 
