@@ -566,7 +566,7 @@ git commit -m "Watchlist alerts: wildcard, lookalike and candidate matching; mac
     first frame is always True.
   - `Track` dataclass with:
     - Fields: `id`, `box`, `first_seen`, `last_seen`, `reads`, `frames`, `history`,
-      `best`, `best_frame`, `result`, `event_id`, `last_sync`.
+      `best`, `best_frame`, `result`, `event_id`, `last_sync`, `frame_w`.
     - `.confirmed`, `.vote() -> PlateRead`, `.agreement() -> (text, n)`,
       `.direction(frame_w) -> str | None`.
   - `Watcher(source, recognizer, *, name="camera", loop=False, max_fps=8.0, min_frames=3, min_conf=0.6, forget_after=3.0, upscale_below=900, zone=None, min_plate_px=0, reverify_s=5.0, motion_threshold=0.004, gate=True, on_confirm=None, on_update=None, on_leave=None, sync_every=2.0)`.
@@ -790,6 +790,7 @@ class Track:
     result: object = None            # PlateResult once confirmed
     event_id: int | None = None
     last_sync: float = 0.0
+    frame_w: int = 0                 # width of the frames this track lives in (for direction)
 
     @property
     def confirmed(self) -> bool:
@@ -991,6 +992,7 @@ class Watcher:
                 self._tracks.append(t)
             t.reads = (t.reads + [r])[-40:]
             t.box, t.last_seen = r.box, now
+            t.frame_w = frame.shape[1]
             t.frames += 1
             cx, cy = (r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2
             t.history.append((now, cx, cy, float((r.box[2] - r.box[0]) * (r.box[3] - r.box[1]))))
@@ -1361,7 +1363,7 @@ class VisitRecorder:
         if track.event_id is None:
             return
         self.store.update_event(track.event_id, last_seen=self._t(now), frames=track.frames,
-                                direction=track.direction(max(1, int(track.box[2] * 1.5))) or None)
+                                direction=track.direction(track.frame_w or 1))
 
     def leave(self, track, now) -> None:
         if track.event_id is None:
@@ -2112,6 +2114,18 @@ def test_health_and_spa_routes(app_svc):
     assert h["ok"] is True and h["plates_on_list"] == 1
     for path in ("/", "/scan", "/plates/AXJL595", "/settings"):
         assert c.get(path).status_code == 200 and "platescan" in c.get(path).text
+
+
+def test_real_static_shell_is_served(tmp_path):
+    from platescan.server import STATIC
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
+                 start_threads=False)
+    with TestClient(create_app(s)) as c:
+        html = c.get("/cameras").text
+        assert '<script type="module" src="/static/js/app.js"' in html
+        for path in ("/static/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js"):
+            assert c.get(path).status_code == 200, path
+    s.stop()
 
 
 def test_scan_saves_event_with_media(app_svc):
