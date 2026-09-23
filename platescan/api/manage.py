@@ -1,4 +1,4 @@
-"""Watchlist, alerts, settings, the plate list, notifications, and data deletion."""
+"""Watchlist, alerts, settings, phone access info, the plate list, notifications, and data deletion."""
 from __future__ import annotations
 
 import csv
@@ -9,9 +9,11 @@ import threading
 import time
 import weakref
 
+import segno
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
+from .. import security
 from ..formats import region_choices
 from ..registry import CsvRegistry
 from .deps import bool_field, json_body, read_limited, services, str_field
@@ -157,6 +159,22 @@ async def patch_settings(request: Request):
         return _settings_payload(svc)
 
     return await run_in_threadpool(apply)
+
+
+@router.get("/api/lan")
+def lan_info(request: Request):
+    """How to reach platescan from a phone: its addresses, the access code, and a QR code of
+    the first address. Empty unless the server accepts connections from other devices."""
+    state = request.app.state
+    lan, https = bool(getattr(state, "lan", False)), bool(getattr(state, "https", False))
+    if not lan:
+        return {"lan": False, "https": https, "urls": [], "access_code": None, "qr_svg": None}
+    server = request.scope.get("server") or (None, None)
+    port = server[1] or request.url.port or 8765  # the port this server is listening on
+    urls = security.lan_urls(https, port)
+    qr = segno.make(urls[0]).svg_inline(scale=4, dark="#1f3b8f", light="#f2eee0") if urls else None
+    return {"lan": True, "https": https, "urls": urls,
+            "access_code": services(request).settings().get("access_code") or None, "qr_svg": qr}
 
 
 @router.delete("/api/data")

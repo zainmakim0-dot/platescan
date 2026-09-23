@@ -13,6 +13,7 @@ from starlette.datastructures import Headers
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
+from .security import AccessMiddleware, Guard, install_login_routes, load_secret
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
@@ -66,7 +67,10 @@ class SameOriginWrites:
         return mine is None or _host_port(o.netloc, o.scheme.lower()) != mine
 
 
-def create_app(services, static_dir: Path = STATIC, start: bool = False) -> FastAPI:
+def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
+               https: bool = False) -> FastAPI:
+    """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
+    code (see security.py). `https`: the server runs with TLS (sign-in cookies get Secure)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if start:
@@ -79,7 +83,13 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False) -> Fast
 
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
+    app.state.lan, app.state.https = lan, https
     app.add_middleware(SameOriginWrites)
+    if lan:
+        guard = Guard(load_secret(services.paths.tls / "session.key"),
+                      lambda: services.settings().get("access_code"), https)
+        install_login_routes(app, guard)
+        app.add_middleware(AccessMiddleware, guard=guard)  # outermost: runs before the CSRF check
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 
@@ -111,6 +121,8 @@ def main() -> None:
 
     import uvicorn
 
+    from .security import ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, new_access_code, \
+        normalize_code
     from .services import default_services
 
     ap = argparse.ArgumentParser(prog="platescan-web", description="Run the plate scanner web app.")
@@ -118,9 +130,22 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--camera", help="add (or update) a camera: USB index (0), RTSP/HTTP URL, or a video file")
     ap.add_argument("--loop", action="store_true", help="loop a video file camera (demo)")
+    ap.add_argument("--https", action="store_true",
+                    help="serve HTTPS with a self-signed certificate (phone cameras need it)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    # Any address but loopback lets other devices connect: they must then sign in.
+    lan = not (args.host.lower() == "localhost" or is_loopback(args.host))
     svc = default_services()
+    tls = {}
+    if args.https:
+        try:
+            cert, key = ensure_cert(svc.paths.tls, lan_addresses())
+        except RuntimeError as e:
+            raise SystemExit(f"platescan: {e}") from None
+        tls = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
+    if lan and not normalize_code(svc.settings().get("access_code") or ""):
+        svc.update_settings({"access_code": new_access_code()})
     if args.camera:
         existing = next((c for c in svc.store.list_cameras() if c["source"] == args.camera), None)
         if existing:
@@ -129,11 +154,22 @@ def main() -> None:
             svc.store.add_camera(Path(args.camera).name if not args.camera.isdigit() else f"Camera {args.camera}",
                                  args.camera, loop=args.loop)
     svc.photo.reader.load()  # load the photo models now, not on the first scan
-    app = create_app(svc, start=True)
-    print(f"platescan running at http://{args.host}:{args.port}")
+    app = create_app(svc, start=True, lan=lan, https=args.https)
+    scheme = "https" if args.https else "http"
+    here = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    print(f"platescan running at {scheme}://{here}:{args.port}")
+    if lan:
+        print(f"Access code: {format_code(svc.settings()['access_code'])}  (phones and other computers need it)")
+        for url in lan_urls(args.https, args.port) or ["(no network address found)"]:
+            print(f"  on your network: {url}")
+        if not args.https:
+            print("  add --https so phone browsers allow the camera (they will warn once about the certificate)")
     print("vehicle lookup:", type(svc.vehicle_lookup).__name__ if svc.vehicle_lookup else "off")
-    # an open SSE or MJPEG stream never ends by itself: after 3 s, shutdown cancels it
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=3)
+    # an open SSE or MJPEG stream never ends by itself: after 3 s, shutdown cancels it.
+    # proxy_headers off: the client address is always the real TCP peer, never X-Forwarded-For
+    # (security.from_this_mac trusts a loopback peer).
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=3,
+                proxy_headers=False, **tls)
 
 
 if __name__ == "__main__":
