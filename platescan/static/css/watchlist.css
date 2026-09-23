@@ -24,7 +24,6 @@
   margin-bottom: 12px;
 }
 .v-watchlist .wl-head h2 { font-size: 22px; }
-.v-watchlist .wl-head h2:focus { outline: none; }
 .v-watchlist .wl-count {
   color: var(--fog);
   font: 600 17px/1 var(--font-display);
@@ -104,7 +103,7 @@
 .v-watchlist .wl-saved .icon { width: 16px; height: 16px; }
 
 /* ---- rules table ---- */
-.v-watchlist .wl-table td { height: 56px; }
+.v-watchlist .wl-table td { height: 56px; padding-top: 4px; padding-bottom: 4px; }
 .v-watchlist .wl-pattern-cell { width: 1%; }
 /* the pattern text also shows in the delete dialog, which lives outside the view */
 .v-watchlist .wl-pattern, .dialog .wl-pattern {
@@ -117,7 +116,7 @@
 .dialog .wl-dialog-rule .wl-pattern { font-size: 30px; }
 .dialog .wl-dialog-rule > span:last-child:not(.plate):not(.wl-pattern) { font-weight: 500; }
 .v-watchlist .wl-label { min-width: 14ch; max-width: 36ch; }
-.v-watchlist .wl-toggle { gap: 8px; min-height: 32px; }
+.v-watchlist .wl-toggle { gap: 8px; } /* keeps the shared .switch's 40 px hit target */
 .v-watchlist .wl-toggle-text { min-width: 6ch; color: var(--fog); font-size: 13px; }
 .v-watchlist .wl-toggle input:checked + .wl-toggle-text { color: var(--ink); }
 .v-watchlist tr.is-paused .wl-pattern-cell > *,
@@ -231,3 +230,5 @@
     font-size: 13px;
   }
 }
+
+.v-watchlist .switch input[aria-disabled="true"] { cursor: progress; }

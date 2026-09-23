@@ -205,3 +205,6 @@
 
 /* the typed confirmation in the delete dialog (the dialog lives outside the view) */
 .dialog .s-confirm-input { font: 600 17px/1 var(--font-display); letter-spacing: .08em; }
+
+/* a control whose save is in flight */
+.v-settings input[aria-disabled="true"] { cursor: progress; }

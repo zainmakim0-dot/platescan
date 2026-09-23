@@ -30,6 +30,18 @@ function patternView(pattern, size = 'sm') {
     [...pattern].map(ch => (ch === '*' || ch === '?' ? h('span', { class: 'wl-wild' }, ch) : ch)));
 }
 
+/** Hold a switch while its PATCH is in flight, so a second click cannot race the first.
+ *  aria-disabled plus a cancelled click, not the disabled property, which drops keyboard focus. */
+const held = el => el.getAttribute('aria-disabled') === 'true';
+function hold(el) {
+  el.setAttribute('aria-disabled', 'true');
+  return () => el.removeAttribute('aria-disabled');
+}
+function guard(el) {
+  el.addEventListener('click', e => { if (held(el)) e.preventDefault(); });
+  return el;
+}
+
 /** Re-render inside `box` and put keyboard focus back on the control with the same data-focus. */
 function keepFocus(box, fallback, fn) {
   const active = document.activeElement;
@@ -143,9 +155,10 @@ export function mount(root) {
     h('div', { class: 'wl-add-foot' }, addBtn, formStatus));
 
   // ---- "not on my list" --------------------------------------------------------------
-  const unlistedInput = h('input', {
+  const unlistedInput = guard(h('input', {
     type: 'checkbox', role: 'switch', disabled: true, 'aria-describedby': ids.unlistedHint, 'data-focus': 'unlisted',
-  });
+  }));
+  let unlistedConfirmed = null; // the server's value as last seen
   const unlistedSaved = h('span', { class: 'wl-saved', role: 'status' });
   const unlistedError = h('p', { class: 'error', role: 'alert' });
   const unlistedNote = h('p', { class: 'hint wl-note' });
@@ -161,19 +174,23 @@ export function mount(root) {
 
   unlistedInput.addEventListener('change', async () => {
     const want = unlistedInput.checked;
+    const release = hold(unlistedInput);
     unlistedError.textContent = '';
     unlistedSaved.replaceChildren();
     try {
       const r = await send('PATCH', '/api/settings', { alert_unlisted: want });
       if (!alive) return;
-      unlistedInput.checked = !!(r && r.settings && r.settings.alert_unlisted);
+      unlistedConfirmed = !!(r && r.settings && r.settings.alert_unlisted);
       unlistedSaved.replaceChildren(icon('check'), 'Saved');
       later(() => unlistedSaved.replaceChildren(), 2500);
     } catch (err) {
       if (!alive) return;
-      unlistedInput.checked = !want;
+      if (unlistedConfirmed === null) unlistedConfirmed = !want;
       unlistedError.textContent = sentence(err.message);
+    } finally {
+      release();
     }
+    unlistedInput.checked = unlistedConfirmed;
   });
 
   const unlistedPanel = h('section', { class: 'panel wl-unlisted', 'aria-label': 'Plates not on your list' },
@@ -193,29 +210,28 @@ export function mount(root) {
 
   async function patchRule(rule, field, input, onText) {
     const want = input.checked;
-    input.disabled = true;
+    const release = hold(input);
     try {
       const updated = await send('PATCH', `/api/watchlist/${rule.id}`, { [field]: want });
       if (!alive) return;
       Object.assign(rule, updated);
-      input.checked = !!rule[field];
-      onText();
     } catch (err) {
       if (!alive) return;
-      input.checked = !want;
-      onText();
       toast(`${rule.pattern} was not changed: ${err.message}`, { kind: 'error' });
     } finally {
-      input.disabled = false;
+      release();
     }
+    // Success or not, the switch shows what the server holds (the rule as last confirmed).
+    input.checked = !!rule[field];
+    onText();
   }
 
   function toggleCell(rule, field, onWord, offWord, name) {
     const text = h('span', { class: 'wl-toggle-text' });
-    const input = h('input', {
+    const input = guard(h('input', {
       type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': `${name} for ${rule.pattern}`,
       'data-focus': `${field}-${rule.id}`,
-    });
+    }));
     const setText = () => {
       text.textContent = rule[field] ? onWord : offWord;
       if (field === 'active') input.closest('tr')?.classList.toggle('is-paused', !rule.active);
@@ -446,8 +462,9 @@ export function mount(root) {
     try {
       const r = await get('/api/settings');
       if (!alive || !r || !r.settings) return;
-      if (document.activeElement !== unlistedInput || unlistedInput.disabled) {
-        unlistedInput.checked = !!r.settings.alert_unlisted;
+      unlistedConfirmed = !!r.settings.alert_unlisted;
+      if (!held(unlistedInput) && (document.activeElement !== unlistedInput || unlistedInput.disabled)) {
+        unlistedInput.checked = unlistedConfirmed;
       }
       unlistedInput.disabled = false;
     } catch (err) {

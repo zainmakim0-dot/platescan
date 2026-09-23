@@ -64,26 +64,40 @@ export function mount(root) {
     }
   }
 
-  /** PATCH one change. Returns true when the server took it. */
+  /** PATCH one change. Returns the settings the server confirmed, or null when it refused. */
   async function save(patch, { saved, error, controls = [] } = {}) {
     const job = send('PATCH', '/api/settings', patch);
     pending.add(job);
     try {
       const r = await job;
-      if (!alive) return false;
+      if (!alive) return null;
       applyPayload(r, { sync: false });
       if (error) setError(error, controls, '');
       if (saved) saved.show();
-      return true;
+      return (r && r.settings) || current;
     } catch (err) {
-      if (!alive) return false;
+      if (!alive) return null;
       if (saved) saved.clear();
       if (error) setError(error, controls, sentence(err.message));
       else toast(sentence(err.message), { kind: 'error' });
-      return false;
+      return null;
     } finally {
       pending.delete(job);
     }
+  }
+
+  /** Hold toggles while their PATCH is in flight, so a second click cannot race the first.
+   *  aria-disabled plus a cancelled click (not the disabled property, which would drop
+   *  keyboard focus); the checked state is left exactly as it was. Returns the release. */
+  function hold(inputs) {
+    for (const el of inputs) el.setAttribute('aria-disabled', 'true');
+    return () => { for (const el of inputs) el.removeAttribute('aria-disabled'); };
+  }
+  const held = el => el.getAttribute('aria-disabled') === 'true';
+  function guard(el) {
+    el.addEventListener('click', e => { if (held(el)) e.preventDefault(); });
+    // Arrow keys move a radio group's choice without a click.
+    el.addEventListener('keydown', e => { if (held(el) && e.key.startsWith('Arrow')) e.preventDefault(); });
   }
 
   // A control shows the server's value unless the user is in the middle of editing it.
@@ -101,14 +115,25 @@ export function mount(root) {
     const error = errorLine();
     const hintEl = hint ? h('p', { class: 's-hint', id: uid('s-hint') }, hint) : null;
     describe(input, hintEl && hintEl.id, error.id);
+    guard(input);
     input.addEventListener('change', async () => {
       const want = input.checked;
-      if (before && !(await before(want, { error, input }))) { input.checked = !want; return; }
-      const ok = await save({ [key]: want }, { saved, error, controls: [input] });
-      if (!ok) input.checked = !want;
-      else if (after) after(want);
+      const release = hold([input]);
+      try {
+        if (before && !(await before(want, { error, input }))) {
+          input.checked = current ? !!current[key] : !want;
+          return;
+        }
+        const confirmed = await save({ [key]: want }, { saved, error, controls: [input] });
+        if (!alive) return;
+        // Success or not, the switch ends up showing what the server holds.
+        input.checked = confirmed ? !!confirmed[key] : current ? !!current[key] : !want;
+        if (confirmed && after) after(input.checked);
+      } finally {
+        release();
+      }
     });
-    syncers.push(s => { if (!editing(input)) input.checked = !!s[key]; });
+    syncers.push(s => { if (!editing(input) && !held(input)) input.checked = !!s[key]; });
     return {
       input, error, hintEl,
       el: h('div', { class: 's-row is-switch' },
@@ -134,8 +159,8 @@ export function mount(root) {
       const v = Number(raw);
       const problem = raw === '' || !Number.isFinite(v) ? 'Enter a number.' : check(v);
       if (problem) { saved.clear(); setError(error, [input], problem); return; }
-      const ok = await save({ [key]: toServer(v) }, { saved, error, controls: [input] });
-      if (ok) committed = raw;
+      const confirmed = await save({ [key]: toServer(v) }, { saved, error, controls: [input] });
+      if (confirmed) committed = raw;
     }
     input.addEventListener('change', commit);
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commit(); } });
@@ -173,6 +198,7 @@ export function mount(root) {
         type: 'checkbox', name: 'home_regions', value: r.code, 'aria-label': `${place}, plates like ${r.example}`,
       });
       describe(input, regionsHint.id, regionsError.id);
+      guard(input);
       input.addEventListener('change', onRegionChange);
       return { r, input };
     });
@@ -184,14 +210,27 @@ export function mount(root) {
       plateChip({ display: r.example, size: 'sm', title: `A ${r.name} plate` }))));
   }
 
-  async function onRegionChange(e) {
+  function showRegions(codes) {
+    const want = new Set(codes || []);
+    for (const { r, input } of regionInputs) input.checked = want.has(r.code);
+  }
+
+  // The PATCH carries the whole list, so every region waits for it, not just the one clicked.
+  async function onRegionChange() {
     const codes = regionInputs.filter(x => x.input.checked).map(x => x.r.code);
-    const ok = await save({ home_regions: codes }, { saved: regionsSaved, error: regionsError, controls: [] });
-    if (!ok) e.target.checked = !e.target.checked;
+    const release = hold(regionInputs.map(x => x.input));
+    try {
+      const confirmed = await save({ home_regions: codes }, { saved: regionsSaved, error: regionsError, controls: [] });
+      if (!alive) return;
+      const truth = confirmed || current;
+      if (truth) showRegions(truth.home_regions);
+    } finally {
+      release();
+    }
   }
   syncers.push(s => {
-    const want = new Set(s.home_regions || []);
-    for (const { r, input } of regionInputs) if (document.activeElement !== input) input.checked = want.has(r.code);
+    if (regionInputs.some(x => held(x.input))) return;
+    showRegions(s.home_regions);
   });
 
   const confInput = h('input', { type: 'range', min: 0.3, max: 0.9, step: 0.05, name: 'min_confidence', class: 's-range' });
@@ -366,8 +405,8 @@ export function mount(root) {
   async function commitHook() {
     const v = hookInput.value.trim();
     if (v === hookCommitted && hookInput.getAttribute('aria-invalid') !== 'true') return;
-    const ok = await save({ webhook_url: v }, { saved: hookSaved, error: hookError, controls: [hookInput] });
-    if (ok) hookCommitted = v;
+    const confirmed = await save({ webhook_url: v }, { saved: hookSaved, error: hookError, controls: [hookInput] });
+    if (confirmed) hookCommitted = v;
   }
   hookInput.addEventListener('change', commitHook);
   hookInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitHook(); } });
@@ -379,17 +418,27 @@ export function mount(root) {
   const eventsTitleId = uid('s-events-title');
   const eventRadios = [['alerts', 'Only alerts'], ['all', 'Every read']].map(([value, text]) => {
     const input = h('input', { type: 'radio', name: eventsName, value });
+    guard(input);
     input.addEventListener('change', async () => {
       if (!input.checked) return;
-      const ok = await save({ webhook_events: value }, { saved: eventsSaved, error: eventsError, controls: [] });
-      if (!ok && current) syncEvents(current);
+      const release = hold(eventRadios.map(x => x.input));
+      try {
+        const confirmed = await save({ webhook_events: value }, { saved: eventsSaved, error: eventsError, controls: [] });
+        if (!alive) return;
+        const truth = confirmed || current;
+        if (truth) syncEvents(truth);
+      } finally {
+        release();
+      }
     });
     return { input, el: h('label', { class: 's-seg' }, input, h('span', null, text)) };
   });
   function syncEvents(s) {
     for (const { input } of eventRadios) input.checked = input.value === (s.webhook_events || 'alerts');
   }
-  syncers.push(s => { if (!eventRadios.some(r => r.input === document.activeElement)) syncEvents(s); });
+  syncers.push(s => {
+    if (!eventRadios.some(r => r.input === document.activeElement || held(r.input))) syncEvents(s);
+  });
 
   const testBtn = h('button', { type: 'button', class: 'btn' }, icon('bell'), 'Send test alert');
   const testResult = h('div', { class: 's-test-result', role: 'status' });
@@ -477,16 +526,17 @@ export function mount(root) {
           fn: async () => {
             listResult.textContent = `Uploading ${file.name}…`;
             setError(listError, [], '');
+            let r;
             try {
-              const r = await upload('/api/list', 'file', file);
-              if (!alive) return undefined;
-              renderList(r);
-              listResult.textContent = `Replaced. ${nf.format(Number(r.count) || 0)} ${Number(r.count) === 1 ? 'plate' : 'plates'} on your list.`;
+              r = await upload('/api/list', 'file', file);
             } catch (err) {
-              if (!alive) return undefined;
-              listResult.textContent = '';
-              setError(listError, [], sentence(err.message));
+              // The dialog stays open with the reason as a toast; the reason also stays by the button.
+              if (alive) { listResult.textContent = ''; setError(listError, [], sentence(err.message)); }
+              throw new Error(sentence(err.message));
             }
+            if (!alive) return undefined;
+            renderList(r);
+            listResult.textContent = `Replaced. ${nf.format(Number(r.count) || 0)} ${Number(r.count) === 1 ? 'plate' : 'plates'} on your list.`;
             return undefined;
           },
         },
