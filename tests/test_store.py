@@ -320,3 +320,19 @@ def test_migration_error_after_sqlite_ended_the_transaction_is_reported_as_itsel
     assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
     assert "image_w" not in {r[1] for r in raw.execute("PRAGMA table_info(events)")}
     raw.close()
+
+
+# -- final review ---------------------------------------------------------------------------
+
+def test_a_picture_opencv_cannot_write_is_logged_not_silent(st, monkeypatch, caplog):
+    import logging
+
+    import platescan.store as store_mod
+    monkeypatch.setattr(store_mod.cv2, "imwrite", lambda *a, **k: False)   # a full disk, say
+    i = ev(st)
+    with caplog.at_level(logging.WARNING, logger="platescan"):
+        out = st.save_media(i, frame=np.zeros((20, 40, 3), np.uint8), crop=np.zeros((10, 30, 3), np.uint8),
+                            when=1000.0)
+    assert out == {} and st.get_event(i)["crop_path"] is None
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(msgs) == 2 and all(f"event {i}" in m for m in msgs), msgs

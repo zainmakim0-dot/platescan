@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -21,6 +22,7 @@ import numpy as np
 
 from .formats import REGIONS, lookalike_class
 
+log = logging.getLogger("platescan")
 SCHEMA_VERSION = 2
 
 SCHEMA = """
@@ -384,6 +386,8 @@ class Store:
             rel = f"{day}/{event_id}-frame.jpg"
             if cv2.imwrite(str(self.media_dir / rel), frame, [cv2.IMWRITE_JPEG_QUALITY, 80]):
                 out["frame_path"] = rel
+            else:  # OpenCV says only "no": a full disk, a folder it can't write to
+                log.warning("could not save the photo for event %s to %s", event_id, self.media_dir / rel)
         if crop is not None and crop.size:
             h, w = crop.shape[:2]
             if w < 240:
@@ -391,6 +395,8 @@ class Store:
             rel = f"{day}/{event_id}-plate.jpg"
             if cv2.imwrite(str(self.media_dir / rel), crop, [cv2.IMWRITE_JPEG_QUALITY, 90]):
                 out["crop_path"] = rel
+            else:
+                log.warning("could not save the plate picture for event %s to %s", event_id, self.media_dir / rel)
         if out:
             self.update_event(event_id, **out)
         return out
