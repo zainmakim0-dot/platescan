@@ -71,6 +71,10 @@ def _place_labels(boxes, sizes, bounds: tuple[int, int] | None = None,
     return out
 
 
+def _same_spot(a, b) -> bool:
+    return _iou(a, b) > 0.3 or _overlap_of_smaller(a, b) > 0.6
+
+
 def _medians(samples) -> tuple[float, float, float]:
     return (median(e[1] for e in samples), median(e[2] for e in samples), median(e[3] for e in samples))
 
@@ -115,6 +119,8 @@ class Track:
     frame_w: int = 0                 # width of the frames this track lives in (for direction)
     misses: int = 0                  # consecutive re-verify reads that did not see this plate
     attempts: int = 0                # read passes run while this track was in view, seen or not
+    carried: int = 0                 # how many of the oldest reads came from an expired track (_carry)
+    carried_text: str = ""           # those reads' voted text
 
     @property
     def confirmed(self) -> bool:
@@ -395,12 +401,13 @@ class Watcher:
         return None, False
 
     def _expire(self, now: float) -> None:
-        keep = []
+        keep, confirmed = [], [t.box for t in self._tracks if t.confirmed]
         for t in self._tracks:
             if now - t.last_seen <= self.forget_after:
                 keep.append(t)
             else:
-                if not t.confirmed and t.reads:
+                # not a track in a confirmed plate's box: most likely a misread of that plate
+                if not t.confirmed and t.reads and not any(_same_spot(t.box, b) for b in confirmed):
                     self._carried.append((now, t.box, t.reads))
                 self._leave(t, now)
         self._tracks = keep
@@ -414,14 +421,15 @@ class Watcher:
 
         Not in a confirmed plate's box: a read there that contradicts it (see _match) is
         usually a misread of it, e.g. the demo lot's MXR113 over MXHR133, and must not build
-        up agreement across expiries."""
-        if any(t.confirmed and (_iou(r.box, t.box) > 0.3 or _overlap_of_smaller(r.box, t.box) > 0.6)
-               for t in self._tracks):
+        up agreement across expiries. One edit apart may also be another car (a fleet at a
+        depot gate): the new track then only confirms text its own reads state (_maybe_confirm)
+        and drops the carried reads once its own agree on something else (_add_read)."""
+        if any(t.confirmed and _same_spot(r.box, t.box) for t in self._tracks):
             return []
         text = clean_plate(r.text)
         for i in range(len(self._carried) - 1, -1, -1):
             _, box, reads = self._carried[i]
-            if not (_iou(r.box, box) > 0.3 or _overlap_of_smaller(r.box, box) > 0.6):
+            if not _same_spot(r.box, box):
                 continue
             common = Counter(x.text for x in reads[-12:]).most_common(1)[0][0]
             if min(_edit_distance(text, clean_plate(v)) for v in (common, vote_text(reads[-25:]).text)) <= 1:
@@ -443,13 +451,15 @@ class Watcher:
                 continue
             if t is None:
                 t = Track(next(_ids), r.box, now, now, reads=self._carry(r))
+                if t.reads:
+                    t.carried, t.carried_text = len(t.reads), clean_plate(vote_text(t.reads[-25:]).text)
                 if reverify:
                     # nothing has moved since the last full read, so this plate was there and
                     # merely missed: min_frames passes to confirm, not the full settle_reads
                     t.attempts = max(0, self.settle_reads - self.min_frames)
                 self._tracks.append(t)
             seen.add(t.id)
-            t.reads = (t.reads + [r])[-40:]
+            self._add_read(t, r)
             t.box, t.last_seen, t.misses = r.box, now, 0
             t.frame_w = frame.shape[1]
             t.frames += 1
@@ -463,6 +473,17 @@ class Watcher:
                 t.misses += 1
         self._sync(now)
 
+    @staticmethod
+    def _add_read(t: Track, r: PlateRead) -> None:
+        over = max(0, len(t.reads) + 1 - 40)
+        t.reads = (t.reads + [r])[over:]
+        t.carried = max(0, t.carried - over)
+        if t.carried and not t.confirmed:
+            # its own reads agree on another plate: a different car one edit from the last one
+            text, n = Counter(clean_plate(x.text) for x in t.reads[t.carried:]).most_common(1)[0]
+            if n >= 2 and text != t.carried_text:
+                t.reads, t.carried = t.reads[t.carried:], 0
+
     def _maybe_confirm(self, t: Track, frame: np.ndarray, now: float) -> None:
         if t.confirmed:
             return
@@ -470,6 +491,10 @@ class Watcher:
         _, agree = t.agreement()
         if agree < self.min_frames:
             return
+        if t.carried:  # carried reads may add agreement but never decide the text on their own
+            v = clean_plate(voted.text)
+            if not any(clean_plate(x.text) == v for x in t.reads[max(t.carried, len(t.reads) - 25):]):
+                return
         quick = self.recognizer.resolve(voted)
         strong = quick.match is not None and quick.match.kind in ("exact", "corrected")
         if voted.confidence < self.min_conf and not strong:

@@ -389,7 +389,7 @@ class FlakyReader:
 def test_an_intermittently_detected_plate_that_never_confirms_settles_to_the_reverify_pace():
     # Counting sightings, a plate found on half the reads needed ~24 reads to settle and churned:
     # two missed re-verifies let it go, and each re-find restarted the full-rate robust reads.
-    f = np.zeros((360, 640, 3), np.uint8)             # small: this test is about read counts
+    f = np.zeros((54, 960, 3), np.uint8)              # not upscaled: this test is about read counts
     for rate in (0.5, 0.25):
         for seed in range(10):
             rec = Recognizer(FlakyReader(rate, seed), registry=None)
@@ -458,7 +458,7 @@ def _gate_confirm_times(p, q, blip_every_s, seeds=100, fps=8, arrive_s=3.0, limi
     times, keys = [], set()
     arrive, blip = int(arrive_s * fps), int(blip_every_s * fps)
     moving = lambda i: i < arrive or bool(blip and (i - arrive) % blip == blip - 1)
-    f = np.zeros((90, 160, 3), np.uint8)
+    f = np.zeros((54, 960, 3), np.uint8)              # wide enough not to be upscaled: fast
     for seed in range(seeds):
         got = []
         rec = Recognizer(ArrivingPlateReader(p, q, seed), registry=None)
@@ -607,3 +607,72 @@ def test_annotate_labels_confirmed_tracks_before_unconfirmed(monkeypatch):
     monkeypatch.setattr(wmod, "_place_labels", lambda *a, **k: got.update(k) or real(*a, **k))
     w._annotate(frame())
     assert got["first"] == [False, False, True]
+
+
+def _plate_key(text):
+    return Recognizer(ScriptedReader([]), registry=None).resolve(r(text)).key
+
+
+def test_carried_reads_never_confirm_the_last_cars_plate_on_a_car_one_edit_apart():
+    # fleet plates at a depot gate: A (ABC1234, read twice, strongly) leaves unconfirmed; B
+    # (ABC1235) stops in the same spot. The carried A reads outweigh B's in the character vote,
+    # so B's track confirmed ABC1234. It must confirm its own plate, and no later.
+    seen = []
+    script = [[r("ABC1234", 0.95)]] * 2 + [[]] * 10 + [[r("ABC1235", 0.6)]] * 8
+    rec = Recognizer(ScriptedReader(script), registry=None)
+    w = Watcher("test", rec, min_frames=3, forget_after=3.0, gate=False, publish=False,
+                on_confirm=lambda t, res, f, now: seen.append((now, res.key)) or 1)
+    for i in range(len(script)):
+        w.process_frame(frame(), now=float(i))
+    assert seen == [(14.0, _plate_key("ABC1235"))]    # B's third read, as with no carry at all
+
+
+def test_an_expiring_misread_in_a_confirmed_plates_box_is_not_carried():
+    # a strong read that contradicts the confirmed plate at its box gets its own track; when it
+    # expires beside the still-present confirmed plate, it is a misread, not a plate to remember
+    w = watcher([[r("ABC1234")]] * 3 + [[r("ABC1234"), r("XBC1Z99", 0.9)]] + [[r("ABC1234")]] * 6,
+                min_frames=3, forget_after=2.0)
+    for i in range(10):
+        w.process_frame(frame(), now=float(i))
+    assert [v["confirmed"] for v in w.state()["in_view"]] == [True] and w._carried == []
+
+
+class FleetReader:
+    """Reads whichever plate `plan(now)` says is at the gate: found on a fraction p of reads,
+    right on a fraction q of those, else one character garbled (as ArrivingPlateReader)."""
+    def __init__(self, seed, plan):
+        self.rnd, self.plan, self.now = random.Random(seed), plan, 0.0
+    def read(self, image, tiled=False, robust=False, video=False):
+        plate, p, q = self.plan(self.now)
+        if plate is None or self.rnd.random() >= p:
+            return []
+        text, conf = plate, 0.7
+        if self.rnd.random() >= q:
+            i = self.rnd.randrange(len(text))
+            text, conf = text[:i] + self.rnd.choice(string.ascii_uppercase + string.digits) + text[i + 1:], 0.55
+        return [r(text, conf, box=(600, 300, 680, 324))]
+
+
+def test_a_depot_gate_queue_of_one_edit_apart_plates_never_confirms_the_previous_plate():
+    # A (rarely read: p=.25, q=.3) pulls up (3 s), waits 20 s, leaves (2 s, unreadable); 10 s
+    # later B, one edit apart, pulls up (3 s) and waits 30 s (p=.5, q=.5). Before the fix: 16%
+    # of B windows confirmed A's plate and B's own plate was late.
+    a_plate, b_plate, fps = "ABC1234", "ABC1235", 8
+    t_leave, t_b = 23.0, 35.0
+    wrong, b_on_time = 0, 0
+    f = np.zeros((54, 960, 3), np.uint8)              # wide enough not to be upscaled: fast
+    for seed in range(100):
+        plan = lambda t: ((a_plate, 0.25, 0.3) if t < t_leave else (b_plate, 0.5, 0.5) if t >= t_b else (None, 0, 0))
+        reader, got = FleetReader(seed, plan), []
+        w = Watcher("test", Recognizer(reader, registry=None), min_frames=3, reverify_s=5.0, forget_after=3.0,
+                    publish=False, on_confirm=lambda t, res, fr, now: got.append((now, res.key)) or 1)
+        w.gate = ScriptedGate(lambda i: i / fps < 3 or t_leave <= i / fps < t_leave + 2 or t_b <= i / fps < t_b + 3)
+        for i in range(int((t_b + 33) * fps)):
+            reader.now = i / fps
+            w.process_frame(f, now=i / fps)
+            if got and got[-1][0] >= t_b:             # B confirmed: later reads join its track
+                break
+        b_keys = [(t, k) for t, k in got if t >= t_b]
+        wrong += any(k != _plate_key(b_plate) for _, k in b_keys)
+        b_on_time += any(k == _plate_key(b_plate) and t <= t_b + 30 for t, k in b_keys)
+    assert wrong == 0 and b_on_time >= 90, (wrong, b_on_time)
