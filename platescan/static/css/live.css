@@ -1,1 +1,172 @@
 /* live view: styles owned by static/js/views/live.js. Shared components live in app.css. */
+
+.v-live { display: grid; gap: 16px; }
+
+/* ---- controls: camera picker, start/stop, status line ---- */
+.v-live .live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px 16px;
+}
+.v-live .live-cam { flex: 0 1 320px; min-width: 0; }
+.v-live .live-cam > label { color: var(--fog); font-size: 13px; }
+.v-live .live-cam select:disabled { color: var(--fog); opacity: 1; cursor: not-allowed; }
+.v-live .live-toggle { min-width: 148px; }
+.v-live .live-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  color: var(--fog);
+  font-variant-numeric: tabular-nums;
+}
+.v-live .live-status .dot { flex: none; }
+
+/* ---- layout: stage and readout, then the log beside them on wide screens ---- */
+.v-live .live-grid { display: grid; gap: 16px; align-items: start; }
+.v-live .live-main { display: grid; gap: 16px; min-width: 0; }
+@media (min-width: 1180px) {
+  .v-live .live-grid { grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
+  .v-live .live-log {
+    position: sticky;
+    top: calc(16px + var(--banner-space, 0px)); /* clear of the fixed alert banner */
+    max-height: calc(100dvh - 32px - var(--banner-space, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* ---- the camera stage ---- */
+.v-live .live-stage {
+  position: relative;
+  display: grid;
+  align-items: center;
+  aspect-ratio: var(--ar, 16 / 9);
+  max-height: min(72dvh, 760px);
+  border-radius: 12px;
+  background: var(--road-2);
+}
+.v-live .live-video, .v-live .live-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+}
+.v-live .live-video { object-fit: contain; }
+.v-live .live-overlay { pointer-events: none; }
+.v-live .live-stage[data-state="running"] .live-message { display: none; }
+
+.v-live .live-message {
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 32px;
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+}
+.v-live .live-message h2 { font-size: 22px; }
+.v-live .live-message p { max-width: 56ch; color: var(--fog); }
+.v-live .live-message-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--road-3);
+  color: var(--fog);
+}
+.v-live .live-message-icon .icon { width: 24px; height: 24px; }
+.v-live .live-message[data-kind="error"] { border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
+.v-live .live-message[data-kind="error"] .live-message-icon { color: var(--stop); }
+.v-live .live-message[data-kind="error"] p { color: var(--ink); }
+.v-live .live-message code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 500 13px/1 ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: nowrap;
+}
+
+/* ---- readout: the plate in view, as big as the plate chip gets ---- */
+.v-live .live-readout { display: grid; gap: 12px; }
+.v-live .readout-head, .v-live .log-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.v-live .readout-head h2, .v-live .log-head h2 { font-size: 17px; }
+.v-live .readout-count, .v-live .log-count {
+  color: var(--fog);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.v-live .readout-body {
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+  min-height: 132px; /* the lg chip's height: no jump when the first plate arrives */
+}
+/* The lg chip fills the panel on a phone and shrinks for a long plate instead of
+   overflowing; on a wide panel it leaves room for the facts beside it. */
+.v-live .readout-body .plate.lg {
+  --fs: clamp(44px, calc(100cqi / (var(--n) * .56 + .8)), 92px);
+  max-width: 100%;
+}
+@container (min-width: 560px) {
+  .v-live .readout-body .plate.lg { --fs: clamp(56px, calc(58cqi / (var(--n) * .56 + .8)), 92px); }
+}
+.v-live .readout-facts { flex: 1 1 240px; display: grid; gap: 10px; min-width: 0; }
+.v-live .readout-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.v-live .readout-facts dl.pairs { flex-direction: column; gap: 4px; }
+.v-live .readout-facts dl.pairs dt { min-width: 84px; }
+.v-live .readout-empty { color: var(--fog); }
+.v-live .live-vehicle { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.v-live .live-vehicle .muted { font-size: 13px; }
+.v-live .badge .icon { width: 14px; height: 14px; }
+
+/* ---- the session log ---- */
+.v-live .live-log { display: grid; gap: 8px; align-content: start; }
+.v-live .log-empty { color: var(--fog); padding: 8px 0 4px; }
+.v-live .log-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.v-live .log-item {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
+  grid-template-areas: "crop chip time" "crop badges badges";
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 0;
+}
+.v-live .log-item + .log-item { border-top: 1px solid var(--line); }
+.v-live .log-crop {
+  grid-area: crop;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 44px;
+  border-radius: 6px;
+  background: var(--road-3);
+  object-fit: cover;
+}
+.v-live .log-crop.none { color: var(--fog); font-size: 13px; }
+.v-live .log-chip { grid-area: chip; min-width: 0; }
+.v-live .log-time { grid-area: time; color: var(--fog); font-size: 13px; text-align: right; white-space: nowrap; }
+.v-live .log-badges { grid-area: badges; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+
+@media (max-width: 599px) {
+  .v-live .live-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+  .v-live .live-cam { grid-column: 1 / -1; }
+  .v-live .live-status { font-size: 13px; line-height: 1.35; }
+  .v-live .live-message { padding: 20px; }
+  .v-live .live-message-icon { width: 36px; height: 36px; margin-bottom: 2px; }
+  .v-live .live-message h2 { font-size: 17px; }
+  .v-live .readout-body { min-height: 96px; }
+}
