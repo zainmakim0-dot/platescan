@@ -689,7 +689,7 @@ def test_stats_endpoint_counts_into_aligned_buckets(app_svc, local_tz):
 def test_vehicle_lookup_provider_is_a_display_name(app_svc):
     from platescan.vehicle import AutoDevLookup, CarsXELookup
     c, s = app_svc
-    assert c.get("/api/settings").json()["vehicle_lookup"] == {"provider": None}
+    assert c.get("/api/settings").json()["vehicle_lookup"] == {"provider": None, "error": None}
     s.vehicle_lookup = AutoDevLookup("key", client=object())
     assert c.get("/api/settings").json()["vehicle_lookup"]["provider"] == "Auto.dev"
     s.vehicle_lookup = CarsXELookup("key", client=object())
@@ -872,3 +872,24 @@ def test_adding_a_watched_pattern_again_returns_its_rule_instead_of_a_duplicate(
     assert other["id"] != rule["id"] and other["label"] == "" and other["fuzzy"] is True
     r = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()
     assert sorted(a["watch_id"] for a in r["plates"][0]["alerts"]) == sorted([rule["id"], other["id"]])
+
+
+def test_a_refused_vehicle_lookup_is_explained_in_settings(app_svc):
+    c, s = app_svc
+
+    class Refusing:
+        display_name = "CarsXE"
+        calls = 0
+
+        def lookup(self, plate, state=None):
+            Refusing.calls += 1
+            raise PermissionError("CarsXE: Your plan does not include plate decoding")
+
+    s.vehicle_lookup = Refusing()
+    assert c.get("/api/settings").json()["vehicle_lookup"] == {"provider": "CarsXE", "error": None}
+    r = c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()
+    assert r["lookup_error"] == "CarsXE: Your plan does not include plate decoding"
+    assert c.get("/api/settings").json()["vehicle_lookup"] == \
+        {"provider": None, "error": "CarsXE: Your plan does not include plate decoding"}
+    c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    assert Refusing.calls == 1                                   # not asked again this session

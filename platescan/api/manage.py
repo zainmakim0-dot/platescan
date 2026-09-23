@@ -160,7 +160,7 @@ def _forget_storage(svc) -> None:
 def _settings_payload(svc) -> dict:
     shown = {k: v for k, v in svc.settings().items() if k not in PRIVATE_SETTINGS}
     return {"settings": shown, "regions": region_choices(),
-            "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup)},
+            "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup), "error": svc.vehicle_lookup_error},
             "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
 
 

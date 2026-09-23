@@ -130,6 +130,8 @@ class Services:
         self.live = LiveSessions(self.make_frame_recognizer, self.store, self.alerts, self.settings)
         self.jobs = VideoJobs(self.store, self.make_frame_recognizer, self.alerts, self.settings, self.paths.uploads)
         self.vehicle_lookup = None
+        # Why vehicle lookups stopped (the provider refused the key or plan), for Settings.
+        self.vehicle_lookup_error: str | None = None
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._start_threads = start_threads
