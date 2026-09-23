@@ -11,6 +11,9 @@ dependencies = [
     "fastapi>=0.141.1",
     "httpx>=0.28.1",
     "numpy>=2.5.3",
+    # imported directly (engine, attrs), not only through fast-alpr
+    "onnxruntime>=1.30.0",
+    "open-image-models>=0.6.0",
     "opencv-python-headless>=5.0.0.93",
     "pillow>=12.3.0",
     "python-dotenv>=1.0",
