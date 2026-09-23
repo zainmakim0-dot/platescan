@@ -96,6 +96,17 @@ def test_watchlist_and_alerts(st):
     assert st.delete_watch(w) and st.list_watch() == []
 
 
+def test_alert_exists(st):
+    i = ev(st)
+    assert st.alert_exists(i, 5) is False
+    st.add_alert(i, 5, "watchlist")
+    assert st.alert_exists(i, 5) is True
+    assert st.alert_exists(i, 6) is False          # different watch_id: not a match
+    assert st.alert_exists(i, None) is False        # the "unlisted" rule uses watch_id None
+    st.add_alert(i, None, "unlisted")
+    assert st.alert_exists(i, None) is True
+
+
 def test_cameras_jobs_settings(st):
     c = st.add_camera("Gate", "rtsp://x", config={"zone": [0, 0, 1, 1]})
     assert st.get_camera(c)["config"]["zone"] == [0, 0, 1, 1] and st.get_camera(c)["enabled"] is True

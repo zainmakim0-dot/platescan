@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -52,7 +53,13 @@ def valid_webhook(url: str) -> bool:
     return u.scheme in ("http", "https") and bool(u.netloc)
 
 
+_CONTROL = re.compile(r"[\x00-\x1f]")
+
+
 def _osa(s: str) -> str:
+    # Control characters (newlines, carriage returns, ...) would otherwise break out of the
+    # quoted AppleScript string literal, since they aren't neutralised by escaping quotes/backslashes.
+    s = _CONTROL.sub(" ", s)
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -106,7 +113,6 @@ class AlertService:
         self.notifiers = notifiers if notifiers is not None else [MacNotifier(self.settings)]
         self.webhook = WebhookNotifier(self.settings)
         self._lock = threading.Lock()
-        self._fired: set[tuple[int, int | None]] = set()
 
     def _publish(self, kind: str, data: dict) -> None:
         if self.bus is not None:
@@ -132,13 +138,22 @@ class AlertService:
 
     def check(self, event: dict, chars=(), candidates=()) -> list[dict]:
         created = []
-        for watch_id, reason, label in self._rules(event, chars, candidates):
-            key = (event["id"], watch_id)
-            with self._lock:
-                if key in self._fired:
-                    continue
-                self._fired.add(key)
-            alert_id = self.store.add_alert(event["id"], watch_id, reason)
+        try:
+            rules = self._rules(event, chars, candidates)
+        except Exception:
+            log.exception("alert rule evaluation failed for event %s", event.get("id"))
+            return created
+        for watch_id, reason, label in rules:
+            try:
+                with self._lock:
+                    # The store is the source of truth for "already alerted": only mark a rule
+                    # fired once the insert actually lands, so a failed insert can be retried.
+                    if self.store.alert_exists(event["id"], watch_id):
+                        continue
+                    alert_id = self.store.add_alert(event["id"], watch_id, reason)
+            except Exception:
+                log.exception("failed to record alert for event %s watch %s", event.get("id"), watch_id)
+                continue
             alert = {"id": alert_id, "event_id": event["id"], "watch_id": watch_id, "reason": reason,
                      "label": label, "plate": event["plate"], "display": event.get("display", event["plate"])}
             created.append(alert)
@@ -151,16 +166,15 @@ class AlertService:
                 try:
                     if n.enabled():
                         n.send(title, body, payload)
-                except Exception as e:
-                    log.warning("notifier %s failed: %s", type(n).__name__, e)
+                except Exception:
+                    log.exception("notifier %s failed", type(n).__name__)
         return created
 
     def event(self, event: dict, kind: str) -> None:
         self._publish(f"event.{kind}", {"event": event})
-        if self.settings().get("webhook_events") == "all":
-            try:
-                if self.webhook.enabled():
-                    self.webhook.send(f"Plate {kind}: {event.get('display', event['plate'])}", event.get("source", ""),
-                                      {"event": event, "kind": kind})
-            except Exception as e:
-                log.warning("webhook failed: %s", e)
+        try:
+            if self.settings().get("webhook_events") == "all" and self.webhook.enabled():
+                self.webhook.send(f"Plate {kind}: {event.get('display', event['plate'])}", event.get("source", ""),
+                                  {"event": event, "kind": kind})
+        except Exception:
+            log.exception("event webhook failed for event %s", event.get("id"))

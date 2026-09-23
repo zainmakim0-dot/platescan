@@ -328,6 +328,10 @@ class Store:
         return self._x("INSERT INTO alerts (event_id, watch_id, reason, created_at) VALUES (?,?,?,?)",
                        (event_id, watch_id, reason, time.time())).lastrowid
 
+    def alert_exists(self, event_id: int, watch_id: int | None) -> bool:
+        return bool(self._q("SELECT 1 FROM alerts WHERE event_id=? AND watch_id IS ? LIMIT 1",
+                            (event_id, watch_id)))
+
     def list_alerts(self, unacked_only: bool = False, limit: int = 100) -> list[dict]:
         rows = self._q(f"""SELECT a.*, e.plate, e.display, e.crop_path, e.camera_id, e.source, e.first_seen,
                                   w.label, w.pattern

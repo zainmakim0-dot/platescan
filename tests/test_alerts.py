@@ -1,3 +1,5 @@
+import sqlite3
+
 import httpx
 
 from platescan.alerts import AlertService, MacNotifier, WebhookNotifier, fuzzy_matches, pattern_matches, valid_webhook
@@ -117,3 +119,75 @@ def test_mac_notifier_command(monkeypatch):
     m.send('Plate "AXJL-595"', "Stolen \\ car", {})
     assert calls[0][0] == "osascript" and 'display notification' in calls[0][2]
     assert '\\"AXJL-595\\"' in calls[0][2]
+    m.send("Alert", "Stolen car\nnewline\r\nand more", {})    # a label with embedded newlines
+    assert "\n" not in calls[1][2] and "\r" not in calls[1][2]
+    assert 'display notification' in calls[1][2]
+
+
+class FlakyAddAlert:
+    """Wraps a Store; the first add_alert call raises, every call after (and every other
+    method, via delegation) behaves normally."""
+    def __init__(self, store):
+        self._store = store
+        self.armed = True
+
+    def add_alert(self, *args, **kwargs):
+        if self.armed:
+            self.armed = False
+            raise sqlite3.OperationalError("database is locked")
+        return self._store.add_alert(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+
+class BrokenListWatch:
+    """Wraps a Store whose list_watch() always raises; everything else delegates."""
+    def __init__(self, store):
+        self._store = store
+
+    def list_watch(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+
+def test_check_recovers_after_a_failed_insert(tmp_path):
+    st = Store(tmp_path / "a.db")
+    st.add_watch("AXJL*", "Stolen")
+    flaky = FlakyAddAlert(st)
+    svc = AlertService(flaky, Bus(), [], lambda: dict(DEFAULT_SETTINGS))
+    e = event(st)
+    assert svc.check(e) == []                     # the insert raised; check() swallows it
+    assert st.list_alerts() == []                  # nothing was persisted, nothing to dedupe on
+    got = svc.check(e)                             # retried on the same event: not suppressed
+    assert [a["reason"] for a in got] == ["watchlist"]
+    assert len(st.list_alerts()) == 1
+
+
+def test_check_swallows_rule_evaluation_errors(tmp_path):
+    st = Store(tmp_path / "a.db")
+    broken = BrokenListWatch(st)
+    svc = AlertService(broken, Bus(), [], lambda: dict(DEFAULT_SETTINGS))
+    assert svc.check(event(st)) == []              # list_watch() raised; check() must not raise
+
+
+def test_event_never_raises_when_settings_fail(tmp_path):
+    st = Store(tmp_path / "a.db")
+    def boom():
+        raise RuntimeError("settings store unavailable")
+    svc = AlertService(st, Bus(), [], boom)
+    svc.event(event(st), "new")                    # must not raise
+
+
+def test_dedupe_survives_a_new_alert_service_instance(tmp_path):
+    st = Store(tmp_path / "a.db")
+    st.add_watch("AXJL*", "Stolen")
+    bus = Bus()
+    e = event(st)
+    got1 = AlertService(st, bus, [], lambda: dict(DEFAULT_SETTINGS)).check(e)
+    assert [a["reason"] for a in got1] == ["watchlist"]
+    got2 = AlertService(st, bus, [], lambda: dict(DEFAULT_SETTINGS)).check(e)   # a fresh instance
+    assert got2 == []                              # does not re-alert; the store remembers
+    assert len(st.list_alerts()) == 1
