@@ -1486,7 +1486,7 @@ class LiveSessions:
 
     def __init__(self, make_recognizer, store, alerts, settings, ttl: float = 60.0) -> None:
         self.make_recognizer, self.store, self.alerts, self.settings, self.ttl = make_recognizer, store, alerts, settings, ttl
-        self._sessions: dict[str, tuple[Watcher, VisitRecorder, list[float]]] = {}
+        self._sessions: dict[str, tuple[Watcher, VisitRecorder, list[float], threading.Lock]] = {}
         self._lock = threading.Lock()
         self._rec = None
 
@@ -1498,26 +1498,27 @@ class LiveSessions:
                     self._rec = self.make_recognizer()
                 vr = VisitRecorder(self.store, self._rec, self.alerts, self.settings, "live", None)
                 w = Watcher(f"live-{sid}", self._rec, gate=False, min_frames=3, forget_after=2.0,
-                            on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
-                s = (w, vr, [now])
+                            publish=False, on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+                s = (w, vr, [now], threading.Lock())
                 self._sessions[sid] = s
             s[2][0] = now
             return s
 
     def frame(self, session_id: str, image, now: float | None = None) -> dict:
         now = time.time() if now is None else now
-        w, vr, _ = self._get(session_id, now)
-        before = len(vr.created)
-        t0 = time.perf_counter()
-        w.process_frame(image, now=now)
-        ms = round((time.perf_counter() - t0) * 1000, 1)
+        w, vr, _, lock = self._get(session_id, now)
+        with lock:  # process_frame is single-caller; a tab can have two requests in flight
+            before = len(vr.created)
+            t0 = time.perf_counter()
+            w.process_frame(image, now=now)
+            ms = round((time.perf_counter() - t0) * 1000, 1)
         new = [self.store.get_event(i) for i in vr.created[before:]]
         return {"in_view": w.state()["in_view"], "new_events": [e for e in new if e], "ms": ms}
 
     def expire(self, now: float | None = None) -> int:
         now = time.time() if now is None else now
         with self._lock:
-            dead = [k for k, (_, _, seen) in self._sessions.items() if now - seen[0] > self.ttl]
+            dead = [k for k, (_, _, seen, _) in self._sessions.items() if now - seen[0] > self.ttl]
             for k in dead:
                 self._sessions.pop(k)
         return len(dead)
@@ -1712,7 +1713,7 @@ class VideoJobs:
         vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "video", None, job_id=jid,
                            time_base=time.time())
         w = Watcher(str(path), rec, name=f"job-{jid}", gate=False, min_frames=3, forget_after=1.5,
-                    on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+                    publish=False, on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
         step = max(1, round(fps / MAX_SAMPLE_FPS))
         i = 0
         last_progress = 0.0
