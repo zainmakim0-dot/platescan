@@ -30,6 +30,73 @@ def sample_step(fps: float) -> int:
     return max(1, math.ceil(fps / MAX_SAMPLE_FPS)) if fps > 0 else 1
 
 
+def scan_video(path, recognizer, recorder, on_progress=None, cancelled=lambda: False) -> dict:
+    """Run `recognizer` over every sampled frame of the video at `path`, feeding a Watcher
+    whose confirm/update/leave callbacks are `recorder`'s (a VisitRecorder). Shared by
+    `VideoJobs._run` (background, async) and the CLI's `scan` (foreground, synchronous) so
+    the frame loop -- sampling, progress accounting, cancellation, cleanup -- lives in one place.
+
+    `on_progress(progress, plates)` is polled during the run when given: `progress` is a
+    fraction in [0, 1] once/if the total frame count is known, else None once the running
+    `plates` count (visits confirmed so far) is the only thing that changed.
+    `cancelled()` is polled once per frame; when it turns True the loop stops early.
+
+    Returns {"processed": <frames actually decoded>, "cancelled": bool, "duration": seconds}.
+    Raises ValueError if the file can't be opened or has no readable frames.
+    """
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise ValueError("could not open the video (unsupported or damaged file)")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)  # some containers report 0 or garbage here
+    if fps <= 0:
+        if not cap.grab():  # no frame rate AND not even one frame decodes: genuinely unreadable
+            cap.release()
+            raise ValueError("the file has no readable video frames")
+        fps = DEFAULT_FPS
+    w = Watcher(str(path), recognizer, name=Path(path).name, gate=False, min_frames=3, forget_after=1.5,
+               publish=False, on_confirm=recorder.confirm, on_update=recorder.update, on_leave=recorder.leave)
+    step = sample_step(fps)
+    i, n_processed, last_progress, was_cancelled = 0, 0, 0.0, False
+    try:
+        while True:
+            if cancelled():
+                was_cancelled = True
+                break
+            ok = cap.grab()
+            if not ok:
+                break
+            if i % step == 0:
+                ok, frame = cap.retrieve()
+                if ok and frame is not None:
+                    w.process_frame(frame, now=i / fps)
+                    n_processed += 1
+            i += 1
+            if on_progress is not None:
+                if total > 0:
+                    p = min(0.99, i / total)
+                    if p - last_progress >= 0.02:
+                        last_progress = p
+                        on_progress(p, len(recorder.created))
+                elif last_progress == 0.0:
+                    # total is unknown: nudge progress off zero once so a caller shows movement,
+                    # and let it jump to 1.0 when the pass actually finishes rather than faking a curve.
+                    last_progress = 0.05
+                    on_progress(0.05, len(recorder.created))
+                elif i % (step * 50) == 0:
+                    on_progress(None, len(recorder.created))
+    finally:
+        cap.release()
+        w.stop()  # flushes on_leave for tracks still open, closing out their last_seen
+    if was_cancelled:
+        duration = (total if total > 0 else i) / fps
+        return {"processed": n_processed, "cancelled": True, "duration": round(duration, 2)}
+    if n_processed == 0:
+        raise ValueError("no frames could be read from the file")
+    duration = total / fps if total > 0 else i / fps
+    return {"processed": n_processed, "cancelled": False, "duration": round(duration, 2)}
+
+
 class VideoJobs:
     def __init__(self, store, make_recognizer, alerts, settings, upload_dir) -> None:
         self.store, self.make_recognizer, self.alerts, self.settings = store, make_recognizer, alerts, settings
@@ -112,61 +179,19 @@ class VideoJobs:
         if jid in self._cancel:
             self.store.update_job(jid, status="cancelled", finished_at=time.time())
             return
-        cap = cv2.VideoCapture(str(path))
-        if not cap.isOpened():
-            raise ValueError("could not open the video (unsupported or damaged file)")
-        fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)  # some containers report 0 or garbage here
-        if fps <= 0:
-            if not cap.grab():  # no frame rate AND not even one frame decodes: genuinely unreadable
-                cap.release()
-                raise ValueError("the file has no readable video frames")
-            fps = DEFAULT_FPS
-        running_fields = {"status": "running"}
-        if total > 0:
-            running_fields["duration"] = round(total / fps, 2)
-        self.store.update_job(jid, **running_fields)
         rec = self.make_recognizer()
         vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "video", None, job_id=jid,
                            time_base=time.time())
-        w = Watcher(str(path), rec, name=f"job-{jid}", gate=False, min_frames=3, forget_after=1.5,
-                    publish=False, on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
-        step = sample_step(fps)
-        i, n_processed, last_progress, cancelled = 0, 0, 0.0, False
-        try:
-            while True:
-                if jid in self._cancel:
-                    cancelled = True
-                    break
-                ok = cap.grab()
-                if not ok:
-                    break
-                if i % step == 0:
-                    ok, frame = cap.retrieve()
-                    if ok and frame is not None:
-                        w.process_frame(frame, now=i / fps)
-                        n_processed += 1
-                i += 1
-                if total > 0:
-                    p = min(0.99, i / total)
-                    if p - last_progress >= 0.02:
-                        last_progress = p
-                        self.store.update_job(jid, progress=round(p, 3), plates=len(vr.created))
-                elif last_progress == 0.0:
-                    # total is unknown: nudge progress off zero once so the UI shows movement, and
-                    # let it jump to 1.0 when the pass actually finishes rather than faking a curve.
-                    last_progress = 0.05
-                    self.store.update_job(jid, progress=0.05, plates=len(vr.created))
-                elif i % (step * 50) == 0:
-                    self.store.update_job(jid, plates=len(vr.created))
-        finally:
-            cap.release()
-            w.stop()  # flushes on_leave for tracks still open, closing out their last_seen
-        if cancelled:
+
+        def on_progress(progress: float | None, plates: int) -> None:
+            fields = {"plates": plates}
+            if progress is not None:
+                fields["progress"] = round(progress, 3)
+            self.store.update_job(jid, status="running", **fields)
+
+        result = scan_video(path, rec, vr, on_progress=on_progress, cancelled=lambda: jid in self._cancel)
+        if result["cancelled"]:
             self.store.update_job(jid, status="cancelled", finished_at=time.time(), plates=len(vr.created))
             return
-        if n_processed == 0:
-            raise ValueError("no frames could be read from the file")
-        duration = total / fps if total > 0 else i / fps
         self.store.update_job(jid, status="done", progress=1.0, plates=len(vr.created),
-                              duration=round(duration, 2), finished_at=time.time())
+                              duration=result["duration"], finished_at=time.time())
