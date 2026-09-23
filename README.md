@@ -32,7 +32,7 @@ Open <http://127.0.0.1:8765>. By default only this Mac can use it: the server li
 | flag | what it does |
 |---|---|
 | `--port N` | listen on another port (default 8765) |
-| `--camera SOURCE` | add a camera, or turn on the one with that source: a USB index (`0`), an RTSP or HTTP URL, or a video file |
+| `--camera SOURCE` | add a camera, or turn on the one with that source: a USB index (`0`), an RTSP or HTTP URL, or a video file (saved as an absolute path) |
 | `--loop` | with `--camera` and a video file: play it in a loop |
 | `--host 0.0.0.0` | let phones and other computers on your network connect; they sign in with an access code |
 | `--https` | serve HTTPS with a self-signed certificate; phone browsers need it for the camera |
@@ -304,9 +304,9 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `POST /api/cameras/probe` | test a source |
 | `GET /api/cameras/{id}/frame.jpg`, `GET /api/cameras/{id}/stream.mjpg` | the latest picture, or the MJPEG stream |
 | `GET`, `POST /api/videos`; `GET`, `DELETE /api/videos/{id}` | video jobs (form field `video`, up to 500 MB); DELETE cancels |
-| `GET`, `POST /api/watchlist`; `PATCH`, `DELETE /api/watchlist/{id}` | watch rules (`pattern`, `label`, `fuzzy`, `active`) |
+| `GET`, `POST /api/watchlist`; `PATCH`, `DELETE /api/watchlist/{id}` | watch rules (`pattern`, `label`, `fuzzy`, `active`); POST with a pattern that has a rule returns that rule, turned back on |
 | `GET /api/alerts?open=true`, `POST /api/alerts/ack` | alerts; ack takes `{"id": n}`, or nothing for all |
-| `GET`, `PATCH /api/settings` | settings, storage used, and the region list |
+| `GET`, `PATCH /api/settings` | settings, storage used, the region list, and the vehicle lookup (`provider`, and `error` once the provider refuses the key) |
 | `GET`, `POST /api/list` | the plate list; POST replaces it with the CSV in form field `file` |
 | `POST /api/notify/test` | send a test alert |
 | `GET /api/lan` | phone addresses, access code, and QR code (LAN mode only) |
@@ -325,7 +325,8 @@ certificates:
   settings, including the access code and the webhook address.
 - `data/media/<date>/`: for each sighting, the frame (at most 1280 px wide) and the plate
   crop. Turn off **Save photos with each read** to keep neither.
-- `data/uploads/`: an uploaded video while it is read. It is deleted when the job ends.
+- `data/uploads/`: an uploaded video while it is read. It is deleted when the job ends, or at
+  the next start if platescan stopped first.
 - `data/tls/`: the HTTPS certificate and key, and the key that signs sign-in cookies.
 - `data/plates.csv`: your plate list (`id`, `plate`, `special_code`). `data/sightings.csv` is
   the old version's log; the app no longer writes it.
@@ -365,6 +366,9 @@ The model downloads on first use are the only other network traffic.
   site gets a 403, going by its `Sec-Fetch-Site` and `Origin` headers, and JSON bodies must be
   sent as `application/json`. Requests without those headers, like curl, pass. A reverse proxy
   that rewrites the Host header will see browser writes refused.
+- **No framing.** Every response carries `X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`, so another site can't show platescan in
+  a frame and trick clicks out of you.
 
 ## Tests
 
@@ -372,9 +376,10 @@ The model downloads on first use are the only other network traffic.
 uv run pytest -q
 ```
 
-360 tests, in under a minute once the models are cached. `tests/test_engine_integration.py`,
-`tests/test_tiled.py`, and `tests/test_attrs_integration.py` run the real models on
-`samples/car1.png` and `samples/ten_cars.jpg`. The rest use a fake reader, and anything that
+380 tests, in under a minute once the models are cached. `tests/test_engine_integration.py`,
+`tests/test_tiled.py`, `tests/test_attrs_integration.py`, and two checks in
+`tests/test_engine_logging.py` run the real models (on `samples/car1.png` and
+`samples/ten_cars.jpg`). The rest use a fake reader, and anything that
 saves uses a temporary data folder; only `data/plates.csv` is read, by the list-matching tests.
 
 ## Layout
