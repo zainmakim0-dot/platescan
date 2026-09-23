@@ -164,3 +164,25 @@ def test_validation_messages_name_settings_as_people_see_them():
         with pytest.raises(ValueError) as e:
             validate_settings(bad)
         assert next(iter(bad)) not in str(e.value), str(e.value)
+
+
+class WarmSpy:
+    """A vehicle model that records being asked to load in the background."""
+    ready = False
+
+    def __init__(self):
+        self.warmed = 0
+
+    def warm(self):
+        self.warmed += 1
+
+
+@pytest.mark.parametrize("attrs_on", [True, False])
+def test_start_warms_the_vehicle_model_only_when_attributes_are_on(tmp_path, attrs_on):
+    spy = WarmSpy()
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=spy, notifiers=[],
+                 start_threads=True)
+    s.update_settings({"vehicle_attrs": attrs_on})
+    s.start()
+    s.stop()
+    assert spy.warmed == (1 if attrs_on else 0)

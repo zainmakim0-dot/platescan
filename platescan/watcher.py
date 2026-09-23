@@ -501,8 +501,11 @@ class Watcher:
             return
         evidence = t.best_frame if t.best_frame is not None else frame
         box = t.best.box if t.best is not None else voted.box
-        dets = self.recognizer.vehicle_detections(evidence)
-        t.result = self.recognizer.resolve(replace(voted, box=box), evidence, dets, attrs=True)
+        # Never wait on the vehicle model's first load (a 115 MB download) here, under self._lock:
+        # state(), and so the camera pages, would hang on it. This plate goes without attributes.
+        attrs = not self.recognizer.detector_loading()
+        dets = self.recognizer.vehicle_detections(evidence) if attrs else []
+        t.result = self.recognizer.resolve(replace(voted, box=box), evidence, dets, attrs=attrs)
         t.best_frame = None
         t.last_sync = now
         if self.on_confirm:

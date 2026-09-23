@@ -1,10 +1,12 @@
 import random
 import string
+import threading
 import time
 
 import cv2
 import numpy as np
 
+from platescan.attrs import VehicleDetector
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer
 from platescan.registry import MockRegistry
@@ -676,3 +678,52 @@ def test_a_depot_gate_queue_of_one_edit_apart_plates_never_confirms_the_previous
         wrong += any(k != _plate_key(b_plate) for _, k in b_keys)
         b_on_time += any(k == _plate_key(b_plate) and t <= t_b + 30 for t, k in b_keys)
     assert wrong == 0 and b_on_time >= 90, (wrong, b_on_time)
+
+
+# -- final review ---------------------------------------------------------------------------
+
+class _NoVehicles:
+    def predict(self, image):
+        return []
+
+
+class SlowVehicleModel(VehicleDetector):
+    """A VehicleDetector whose first load is a download that lasts until the test says so."""
+    def __init__(self):
+        super().__init__()
+        self.building, self.release = threading.Event(), threading.Event()
+
+    def _build(self):
+        self.building.set()
+        self.release.wait(10)
+        return _NoVehicles()
+
+
+def test_a_confirm_never_waits_on_the_vehicle_model_download():
+    """The first run downloads the vehicle model (115 MB). A camera confirming a plate meanwhile
+    skips attributes and starts the load in the background: it never holds the watcher lock on
+    the download, so state() (the camera pages) keeps answering."""
+    model = SlowVehicleModel()
+    rec = Recognizer(ScriptedReader([[r("ABC1234")]], repeat_last=True), MockRegistry(), model)
+    confirmed = []
+    w = Watcher("test", rec, gate=False, min_frames=3, on_confirm=lambda t, res, f, now: confirmed.append(res) or 1)
+    run = threading.Thread(target=lambda: [w.process_frame(frame(), now=float(i)) for i in range(6)], daemon=True)
+    waits = []
+    try:
+        run.start()
+        while run.is_alive():
+            t0 = time.perf_counter()
+            w.state()
+            waits.append(time.perf_counter() - t0)
+            time.sleep(0.005)
+        run.join(2)
+        assert not run.is_alive() and max(waits) < 0.5, max(waits)
+        assert model.building.wait(2) and not model.ready        # loading, in the background
+        assert [res.key for res in confirmed] == ["ABC1234"] and confirmed[0].vehicle is None
+        assert w.state()["in_view"][0]["confirmed"] is True
+    finally:
+        model.release.set()
+    deadline = time.time() + 5
+    while not model.ready and time.time() < deadline:
+        time.sleep(0.01)
+    assert model.ready and not rec.detector_loading()           # later confirms get attributes

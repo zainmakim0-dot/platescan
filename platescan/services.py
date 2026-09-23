@@ -189,6 +189,8 @@ class Services:
                 return
             self._started = True
             self.jobs.recover_stale()
+            if self.vehicles is not None and self.settings().get("vehicle_attrs") and hasattr(self.vehicles, "warm"):
+                self.vehicles.warm()  # its first run downloads 115 MB: now, in the background
             self.cameras.start_all()
             for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
                 t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)

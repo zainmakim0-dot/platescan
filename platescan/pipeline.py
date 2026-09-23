@@ -71,6 +71,17 @@ class Recognizer:
         dets = self.vehicle_detections(image) if attrs and reads else []
         return [self.resolve(r, image, dets, attrs) for r in reads]
 
+    def detector_loading(self) -> bool:
+        """True while the vehicle model is not loaded yet (its first run downloads 115 MB), and
+        starts loading it in the background. A caller that must not wait on it skips attributes."""
+        v = self.vehicles
+        if v is None or self._vehicles_broken or not self.settings()["vehicle_attrs"] or getattr(v, "ready", True):
+            return False
+        warm = getattr(v, "warm", None)
+        if warm is not None:
+            warm()
+        return True
+
     def vehicle_detections(self, image: np.ndarray) -> list:
         if self.vehicles is None or self._vehicles_broken or not self.settings()["vehicle_attrs"]:
             return []

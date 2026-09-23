@@ -8,6 +8,7 @@ vote. It is shown as an estimate.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -15,6 +16,7 @@ from dataclasses import asdict, dataclass
 import cv2
 import numpy as np
 
+log = logging.getLogger("platescan")
 KINDS = {"car": "car", "truck": "truck", "bus": "bus", "motorcycle": "motorcycle", "bicycle": "bicycle"}
 
 
@@ -40,6 +42,28 @@ class VehicleDetector:
         self.model, self.threads, self.min_score = model, threads, min_score
         self._det = None
         self._lock = threading.Lock()
+        self._warming: threading.Thread | None = None
+        self._warming_lock = threading.Lock()
+
+    @property
+    def ready(self) -> bool:
+        """Loaded: detect() won't wait on the model (its first run downloads 115 MB)."""
+        return self._det is not None
+
+    def warm(self) -> None:
+        """Load the model in a background thread, once. Callers that must not wait (a camera
+        confirming a plate) skip attributes until `ready`."""
+        with self._warming_lock:
+            if self._det is not None or self._warming is not None:
+                return
+            self._warming = threading.Thread(target=self._warm, name="platescan-vehicle-model", daemon=True)
+        self._warming.start()
+
+    def _warm(self) -> None:
+        try:
+            self.load()
+        except Exception as e:  # no network on the first run, say: photos still get plates
+            log.warning("vehicle detector unavailable: %s", e)
 
     def load(self) -> None:
         # Double-checked locking: the cheap unlocked check keeps the common case (already
@@ -50,13 +74,18 @@ class VehicleDetector:
         if self._det is None:
             with self._lock:
                 if self._det is None:
-                    import onnxruntime as ort
-                    from open_image_models import create_detector
-                    opts = ort.SessionOptions()
-                    if self.threads:
-                        opts.intra_op_num_threads = self.threads
-                    self._det = create_detector(self.model, conf_thresh=self.min_score,
-                                                providers=["CPUExecutionProvider"], sess_options=opts)
+                    self._det = self._build()
+
+    def _build(self):
+        from .engine import _quiet_onnx
+        _quiet_onnx()
+        import onnxruntime as ort
+        from open_image_models import create_detector
+        opts = ort.SessionOptions()
+        if self.threads:
+            opts.intra_op_num_threads = self.threads
+        return create_detector(self.model, conf_thresh=self.min_score, providers=["CPUExecutionProvider"],
+                               sess_options=opts)
 
     def detect(self, image: np.ndarray) -> list[tuple[str, float, tuple[int, int, int, int]]]:
         self.load()
