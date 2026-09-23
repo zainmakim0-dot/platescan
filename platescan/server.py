@@ -92,6 +92,7 @@ class NoFraming:
 
         async def send_no_framing(message) -> None:
             if message["type"] == "http.response.start":
+                message.setdefault("headers", [])  # optional in ASGI
                 headers = MutableHeaders(scope=message)
                 headers["X-Frame-Options"] = "DENY"
                 csp = headers.get("Content-Security-Policy")
