@@ -641,12 +641,16 @@ def test_stats_endpoint_counts_into_aligned_buckets(app_svc, local_tz):
     c, s = app_svc
     local_tz("America/Toronto")
     now = time.time()
-    s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=now - 60)
+    seen = now - 60
+    s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=seen)
     s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=now - 40 * 86400)
     for rng, n in (("24h", 24), ("7d", 28), ("30d", 30)):
         st = c.get("/api/stats", params={"range": rng}).json()
         assert len(st["series"]) == n and st["total"] == 1 and sum(b["n"] for b in st["series"]) == 1
-        assert st["series"][-1]["n"] == 1 and st["until"] > now and st["since"] == st["series"][0]["t"]
+        starts = [b["t"] for b in st["series"]]
+        [hit] = [i for i, t in enumerate(starts) if t <= seen < (starts[i + 1] if i + 1 < n else st["until"])]
+        assert st["series"][hit]["n"] == 1 and hit >= n - 2         # counted in its own bucket, at the end
+        assert st["until"] > now and st["since"] == starts[0]
         assert set(st) >= {"since", "until", "total", "unique", "listed", "alerts", "open_alerts", "series",
                            "by_source", "top"}
 
