@@ -1,0 +1,58 @@
+"""Run the web app on its own port with its own data folder, for UI work and screenshots.
+
+usage: uv run python scripts/dev_server.py --port 8801 --data /tmp/ps-8801 [--camera samples/lot.mp4 --loop]
+                                           [--seed]
+
+The data folder gets a copy of data/plates.csv so the plate list works. --seed scans the
+sample photos once (saved to history) so views have something to show. Nothing touches the
+real data/ folder.
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+import cv2
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+def main() -> None:
+    import uvicorn
+
+    from platescan.server import create_app
+    from platescan.services import Paths, default_services
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--data", required=True, help="a scratch folder (created if missing)")
+    ap.add_argument("--camera", help="add a camera with this source (index, URL, or video file)")
+    ap.add_argument("--loop", action="store_true")
+    ap.add_argument("--seed", action="store_true", help="scan the sample photos into history once")
+    args = ap.parse_args()
+
+    data = Path(args.data).resolve()
+    if data == (ROOT / "data").resolve():
+        sys.exit("refusing to use the real data/ folder; pick a scratch folder")
+    data.mkdir(parents=True, exist_ok=True)
+    if not (data / "plates.csv").exists() and (ROOT / "data" / "plates.csv").exists():
+        shutil.copy(ROOT / "data" / "plates.csv", data / "plates.csv")
+
+    svc = default_services(Paths(data))
+    if args.camera and not any(c["source"] == args.camera for c in svc.store.list_cameras()):
+        svc.store.add_camera(Path(args.camera).stem or "Camera", args.camera, loop=args.loop)
+    if args.seed and svc.store.search(limit=1)[1] == 0:
+        for name in ("ten_cars.jpg", "car1.png"):
+            img = cv2.imread(str(ROOT / "samples" / name))
+            results = svc.photo.analyze(img, "photo")
+            svc.photo.save(svc.store, results, img, "photo")
+    app = create_app(svc, start=True)
+    print(f"dev server on http://127.0.0.1:{args.port} (data: {data})", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
