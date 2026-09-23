@@ -188,6 +188,7 @@ class Services:
             if self._started:
                 return
             self._started = True
+            self.jobs.recover_stale()
             self.cameras.start_all()
             for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
                 t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)

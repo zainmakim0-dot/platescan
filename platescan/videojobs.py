@@ -119,16 +119,24 @@ class VideoJobs:
         self._cancel: set[int] = set()
         self._done: dict[int, threading.Event] = {}
         self._stop = threading.Event()
-        self._recover_stale_jobs()
         self._thread = threading.Thread(target=self._worker, name="platescan-videojobs", daemon=True)
         self._thread.start()
 
-    def _recover_stale_jobs(self) -> None:
-        # A process restart drops anything mid-flight: the worker thread that would have advanced
-        # these is gone, so a "queued" or "running" row would otherwise sit stalled forever. The
-        # upload's on-disk path isn't persisted anywhere (a job row only remembers a display
-        # name), so there is no way to re-queue it cleanly; fail it instead so the UI stops
-        # showing a progress bar that will never move.
+    def recover_stale(self) -> None:
+        """Fail any job left "queued"/"running" by a previous process's crash or restart.
+
+        This must NOT run from __init__: every Services instance builds a VideoJobs, including
+        one for each one-shot CLI command, so recovering here would mark a job the *running* web
+        server is actively processing as failed the moment someone runs an unrelated CLI command
+        against the same data dir. Callers that actually own the worker loop (the web server, via
+        Services.start()) call this once, explicitly, before anything can be queued.
+
+        A process restart drops anything mid-flight: the worker thread that would have advanced
+        these rows is gone, so a "queued" or "running" row would otherwise sit stalled forever.
+        The upload's on-disk path isn't persisted anywhere (a job row only remembers a display
+        name), so there is no way to re-queue it cleanly; fail it instead so the UI stops showing
+        a progress bar that will never move.
+        """
         for job in self.store.list_jobs(limit=500):
             if job["status"] in ("queued", "running"):
                 self.store.update_job(job["id"], status="failed", error=RESTART_ERROR, finished_at=time.time())

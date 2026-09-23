@@ -148,6 +148,12 @@ def test_stale_jobs_from_a_previous_process_are_marked_failed(tmp_path):
     s = dict(DEFAULT_SETTINGS)
     jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
                      AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    # Constructing VideoJobs alone must NOT recover stale jobs: every Services instance builds
+    # one, including a one-shot CLI command, so recovering here would fail a job the *running*
+    # web server is actively processing whenever someone runs an unrelated CLI command.
+    assert st.get_job(queued_id)["status"] == "queued"
+    assert st.get_job(running_id)["status"] == "running"
+    jobs.recover_stale()  # only the owner of the worker loop (Services.start()) calls this
     queued_job, running_job = st.get_job(queued_id), st.get_job(running_id)
     assert queued_job["status"] == "failed" and queued_job["error"] == RESTART_ERROR
     assert running_job["status"] == "failed" and running_job["error"] == RESTART_ERROR

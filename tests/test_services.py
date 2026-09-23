@@ -139,6 +139,20 @@ def test_start_stop_idempotent(tmp_path):
     s.stop()  # must not raise
 
 
+def test_second_services_instance_does_not_fail_a_running_video_job(tmp_path):
+    # Regression: VideoJobs used to recover stale "queued"/"running" jobs from its __init__, but
+    # every Services() builds a VideoJobs -- including a one-shot CLI command (start_threads=
+    # False, .start() never called). Opening a second Services on the same data dir (e.g. running
+    # `platescan search ...` while the web server has a video job actively running) must not
+    # touch that job at all; only Services.start() (the server path) recovers stale jobs.
+    s1 = svc(tmp_path)
+    jid = s1.store.add_job("clip.mp4")
+    s1.store.update_job(jid, status="running", progress=0.4)
+    s2 = svc(tmp_path)  # a second, independent Services over the same data dir
+    assert s2.store.get_job(jid)["status"] == "running"
+    assert s1.store.get_job(jid)["status"] == "running"
+
+
 def test_validation_messages_name_settings_as_people_see_them():
     with pytest.raises(ValueError, match=r"^Visit gap must be between 10 seconds and 24 hours\.$"):
         validate_settings({"revisit_gap_s": 5})
