@@ -34,6 +34,7 @@ PARKED_AFTER_S = 30.0      # in view this long without moving: parked
 HISTORY_MAX = 240          # 30 s of reads at 8 fps
 _ENDS = 5                  # samples per end (and per chunk) for the medians direction compares
 _GARBLED = object()        # _match: a weak read that contradicts a confirmed plate at its box; drop it
+_URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
 
 
 def _medians(samples) -> tuple[float, float, float]:
@@ -189,7 +190,16 @@ class Watcher:
         src = self.source
         if isinstance(src, str) and src.isdigit():
             src = int(src)
-        cap = cv2.VideoCapture(src)
+        if isinstance(src, str) and not self._is_file():
+            try:  # a URL (rtsp/http/...) source: don't let a bad reconnect hang forever
+                cap = cv2.VideoCapture(src, cv2.CAP_ANY, [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, _URL_OPEN_TIMEOUT_MS,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, _URL_OPEN_TIMEOUT_MS,
+                ])
+            except TypeError:  # this OpenCV build's VideoCapture doesn't take timeout params
+                cap = cv2.VideoCapture(src)
+        else:
+            cap = cv2.VideoCapture(src)
         return cap if cap.isOpened() else None
 
     def _is_file(self) -> bool:

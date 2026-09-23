@@ -263,6 +263,51 @@ def test_a_source_that_opens_but_gives_no_frames_backs_off(monkeypatch, tmp_path
     assert all(1 <= DeadCapture.reads.get(w.source, 0) <= 3 for w in ws), DeadCapture.reads
 
 
+def test_open_asks_opencv_for_timeouts_on_a_url_source(monkeypatch):
+    # A bad RTSP/HTTP reconnect must not hang forever: _open() asks OpenCV itself to give up.
+    calls = []
+
+    class FakeCap:
+        def isOpened(self):
+            return True
+
+    def fake_video_capture(*args, **kwargs):
+        calls.append(args)
+        return FakeCap()
+
+    monkeypatch.setattr(cv2, "VideoCapture", fake_video_capture)
+    rec = Recognizer(ScriptedReader([]), MockRegistry())
+    w = Watcher("rtsp://camera.invalid/stream", rec)
+    assert w._open() is not None
+    [args] = calls
+    assert args[0] == "rtsp://camera.invalid/stream" and args[1] == cv2.CAP_ANY
+    assert cv2.CAP_PROP_OPEN_TIMEOUT_MSEC in args[2] and cv2.CAP_PROP_READ_TIMEOUT_MSEC in args[2]
+
+
+def test_open_skips_timeout_props_for_a_local_file_or_device_index(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeCap:
+        def isOpened(self):
+            return True
+
+    def fake_video_capture(*args, **kwargs):
+        calls.append(args)
+        return FakeCap()
+
+    monkeypatch.setattr(cv2, "VideoCapture", fake_video_capture)
+    rec = Recognizer(ScriptedReader([]), MockRegistry())
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"\x00")
+
+    Watcher(str(video), rec)._open()
+    assert calls == [(str(video),)]                      # an existing local file: no timeout props
+
+    calls.clear()
+    Watcher("0", rec)._open()
+    assert calls == [(0,)]                                # a webcam index: no timeout props
+
+
 def test_a_parked_car_that_stops_being_read_expires_after_missed_reverifies():
     # The car leaves without the gate noticing (identical frames): the re-verify reads come back
     # empty, and after two missed re-verifies stillness stops vouching for it.

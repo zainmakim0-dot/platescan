@@ -1,16 +1,18 @@
+import threading
 import time
 
 import cv2
 import numpy as np
 import pytest
 
+import platescan.cameras as cameras_module
 from platescan.alerts import AlertService
 from platescan.cameras import CameraManager, LiveSessions, VisitRecorder, probe_source
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer
 from platescan.registry import CsvRegistry
 from platescan.store import DEFAULT_SETTINGS, Store
-from platescan.watcher import Watcher
+from platescan.watcher import Track, Watcher
 
 
 class LoopReader:
@@ -132,3 +134,128 @@ def test_live_sessions(env):
     assert [e["plate"] for e in new] == ["AXJL595"] and new[0]["source"] == "live"
     assert out["in_view"][0]["confirmed"] is True
     assert ls.expire(now=200.0) == 1
+
+
+# -- fix round 1 -------------------------------------------------------------------------
+
+
+def test_visit_recorder_revisit_merge_preserves_running_frame_total(env):
+    # confirm() merges a revisit's frames onto the earlier event's total (prev["frames"] +
+    # track.frames), but update()/leave() must keep adding to that same running total instead of
+    # overwriting it with just the current track's own frame count.
+    st, alerts, settings, make = env
+    rec = make()
+    vr = VisitRecorder(st, rec, alerts, lambda: settings, source="camera", camera_id=1)
+    result = rec.resolve(rd(), img())
+
+    a = Track(id=9001, box=(100, 150, 180, 175), first_seen=1000.0, last_seen=1000.0)
+    a.frames = 3
+    eid = vr.confirm(a, result, img(), 1000.0)
+    a.event_id = eid
+    assert st.get_event(eid)["frames"] == 3
+    a.last_seen = 1002.0
+    vr.leave(a, 1002.0)
+    assert st.get_event(eid)["frames"] == 3                       # visit 1 ends at 3 frames
+
+    b = Track(id=9002, box=(100, 150, 180, 175), first_seen=1100.0, last_seen=1100.0)
+    b.frames = 2
+    eid2 = vr.confirm(b, result, img(), 1100.0)                   # within the 600 s gap: merges
+    b.event_id = eid2
+    assert eid2 == eid and st.get_event(eid)["frames"] == 5       # 3 + 2
+
+    b.frames, b.last_seen = 4, 1101.0                             # a periodic on_update mid-revisit
+    vr.update(b, 1101.0)
+    assert st.get_event(eid)["frames"] == 7                       # 3 + 4, not just 4
+
+    b.frames, b.last_seen = 5, 1102.0
+    vr.leave(b, 1102.0)
+    assert st.get_event(eid)["frames"] == 8                       # 3 + 5, not just 5
+
+
+def test_probe_source_guards_against_concurrent_pileup(monkeypatch):
+    # A hanging source must not let a second probe of it pile up its own thread and capture.
+    gate = threading.Event()
+
+    class SlowCap:
+        def isOpened(self):
+            gate.wait(5)
+            return True
+        def read(self):
+            return True, img()
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cameras_module.cv2, "VideoCapture", lambda *a, **k: SlowCap())
+    t = threading.Thread(target=probe_source, args=("slow-source",), kwargs={"timeout": 5.0})
+    t.start()
+    time.sleep(0.2)                                # let the first probe register as in flight
+    t0 = time.time()
+    second = probe_source("slow-source", timeout=5.0)
+    elapsed = time.time() - t0
+    assert not second["ok"] and "try again" in second["error"]
+    assert elapsed < 1.0                            # failed fast, didn't wait on the slow source
+    gate.set()
+    t.join(5)
+
+
+def test_camera_manager_start_is_race_safe(env, monkeypatch):
+    # Five threads racing CameraManager.start() on the same camera must never leave more than one
+    # Watcher running, and every superseded one must have been stopped (no orphan).
+    st, alerts, settings, make = env
+    instances = []
+
+    class FakeWatcher:
+        def __init__(self, *a, **kw):
+            self.started = self.stopped = False
+            instances.append(self)
+        def start(self):
+            time.sleep(0.02)                        # widen the window a real race would need
+            self.started = True
+            return self
+        def stop(self):
+            self.stopped = True
+        def state(self):
+            return {"running": self.started and not self.stopped}
+
+    monkeypatch.setattr(cameras_module, "Watcher", FakeWatcher)
+    cm = CameraManager(st, make, alerts, lambda: settings)
+    cam_id = st.add_camera("Gate", "x", loop=False, enabled=True, config=None)
+
+    threads = [threading.Thread(target=cm.start, args=(cam_id,)) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+
+    assert len(instances) == 5
+    running = [w for w in instances if w.started and not w.stopped]
+    assert len(running) == 1
+    assert cm.watcher(cam_id) is running[0]
+    assert sum(1 for w in instances if w.started and w.stopped) == 4
+
+
+class RecordingBus:
+    def __init__(self):
+        self.events = []
+    def publish(self, kind, data):
+        self.events.append((kind, data))
+
+
+def test_live_sessions_expire_flushes_confirmed_tracks(env):
+    st, _alerts, settings, make = env
+    bus = RecordingBus()
+    alerts = AlertService(st, bus, [], lambda: settings)
+    ls = LiveSessions(make, st, alerts, lambda: settings, ttl=10.0)
+    new = []
+    last_now = 100.0
+    for i in range(4):
+        last_now = 100.0 + i * 0.2
+        out = ls.frame("tab1", img(), now=last_now)
+        new += out["new_events"]
+    assert new and new[0]["plate"] == "AXJL595"
+    eid = new[0]["id"]
+
+    assert ls.expire(now=200.0) == 1                 # past the ttl: the session is flushed and dropped
+    e = st.get_event(eid)
+    assert e["last_seen"] == last_now                # last_seen = the session's own last frame time
+    assert any(kind == "event.update" for kind, _ in bus.events)

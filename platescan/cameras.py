@@ -22,6 +22,10 @@ class VisitRecorder:
         self.store, self.recognizer, self.alerts, self.settings = store, recognizer, alerts, settings
         self.source, self.camera_id, self.job_id, self.time_base = source, camera_id, job_id, time_base
         self.created: list[int] = []
+        # Per-track frame count established at confirm time (0 for a brand-new visit, the merged
+        # event's prior total for a revisit). update()/leave() add the *current* track.frames on
+        # top of this instead of overwriting the event's total with just the current track's count.
+        self._base: dict[int, int] = {}
 
     def _t(self, now: float) -> float:
         return self.time_base + now if self.time_base is not None else now
@@ -32,6 +36,7 @@ class VisitRecorder:
         gap = float(self.settings().get("revisit_gap_s", 600))
         prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
         if prev is not None and self.source != "video":
+            self._base[track.id] = prev["frames"]
             self.store.update_event(prev["id"], last_seen=when, frames=prev["frames"] + track.frames)
             ev = self.store.get_event(prev["id"])
             self.alerts.event(ev, "update")
@@ -39,6 +44,7 @@ class VisitRecorder:
         video_ts = track.first_seen if self.time_base is not None else None
         [eid] = self.recognizer.save(self.store, [result], frame, self.source, when=first,
                                      camera_id=self.camera_id, job_id=self.job_id, video_ts=video_ts)
+        self._base[track.id] = 0
         self.store.update_event(eid, last_seen=when, frames=track.frames,
                                 direction=track.direction(frame.shape[1]))
         self.created.append(eid)
@@ -52,35 +58,67 @@ class VisitRecorder:
         # (on_leave fires forget_after seconds later, and stop() fires on wall-clock time).
         if track.event_id is None:
             return
-        self.store.update_event(track.event_id, last_seen=self._t(track.last_seen), frames=track.frames,
+        base = self._base.get(track.id, 0)
+        self.store.update_event(track.event_id, last_seen=self._t(track.last_seen), frames=base + track.frames,
                                 direction=track.direction(track.frame_w or 1))
 
     def leave(self, track, now) -> None:
         if track.event_id is None:
             return
         self.update(track, track.last_seen)
+        self._base.pop(track.id, None)
         ev = self.store.get_event(track.event_id)
         if ev:
             self.alerts.event(ev, "update")
 
 
+# Sources with a probe thread currently in flight. A worker that never returns (a build of
+# OpenCV that ignores the timeout properties below) still holds its capture and its slot here
+# until it does, so a second probe of the same source fails fast instead of piling up its own
+# hung thread and capture on top.
+_probing: set[str] = set()
+_probing_lock = threading.Lock()
+
+
+def _probe_capture(source, timeout: float):
+    src = int(source) if str(source).isdigit() else source
+    if isinstance(src, str):
+        try:  # ask OpenCV itself to give up on a hanging open/read, when this build supports it
+            return cv2.VideoCapture(src, cv2.CAP_ANY, [
+                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, int(timeout * 1000),
+                cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(timeout * 1000),
+            ])
+        except TypeError:
+            pass
+    return cv2.VideoCapture(src)
+
+
 def probe_source(source: str, timeout: float = 5.0) -> dict:
+    key = str(source)
+    with _probing_lock:
+        if key in _probing:
+            return {"ok": False, "width": 0, "height": 0,
+                    "error": "still testing the previous attempt; try again in a few seconds"}
+        _probing.add(key)
     out = {"ok": False, "width": 0, "height": 0, "error": "timed out"}
 
     def run():
-        src = int(source) if str(source).isdigit() else source
-        cap = cv2.VideoCapture(src)
         try:
-            if not cap.isOpened():
-                out["error"] = f"cannot open {source!r}"
-                return
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                out["error"] = "opened, but no frame arrived"
-                return
-            out.update(ok=True, width=int(frame.shape[1]), height=int(frame.shape[0]), error=None)
+            cap = _probe_capture(source, timeout)
+            try:
+                if not cap.isOpened():
+                    out["error"] = f"cannot open {source!r}"
+                    return
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    out["error"] = "opened, but no frame arrived"
+                    return
+                out.update(ok=True, width=int(frame.shape[1]), height=int(frame.shape[0]), error=None)
+            finally:
+                cap.release()
         finally:
-            cap.release()
+            with _probing_lock:
+                _probing.discard(key)
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
@@ -92,7 +130,11 @@ class CameraManager:
     def __init__(self, store, make_recognizer, alerts, settings) -> None:
         self.store, self.make_recognizer, self.alerts, self.settings = store, make_recognizer, alerts, settings
         self._watchers: dict[int, Watcher] = {}
-        self._lock = threading.Lock()
+        # One re-entrant lock serializes every lifecycle transition (start/stop/restart/update/
+        # remove/start_all/shutdown) *and* guards `_watchers`, so a stop-old -> build -> insert ->
+        # start sequence for one camera can never interleave with another such sequence for the
+        # same camera_id and orphan a running Watcher that nothing in `_watchers` points to.
+        self._lock = threading.RLock()
 
     def _build(self, cam: dict) -> Watcher:
         cfg = cam.get("config") or {}
@@ -104,35 +146,48 @@ class CameraManager:
                        on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
 
     def start(self, camera_id: int) -> None:
-        cam = self.store.get_camera(camera_id)
-        if cam is None:
-            return
-        self.stop(camera_id)
-        w = self._build(cam)
         with self._lock:
+            cam = self.store.get_camera(camera_id)
+            if cam is None:
+                return
+            self._stop_locked(camera_id)
+            w = self._build(cam)
             self._watchers[camera_id] = w
-        w.start()
+            w.start()
 
-    def stop(self, camera_id: int) -> None:
-        with self._lock:
-            w = self._watchers.pop(camera_id, None)
+    def _stop_locked(self, camera_id: int) -> None:
+        w = self._watchers.pop(camera_id, None)
         if w is not None:
             w.stop()
 
+    def stop(self, camera_id: int) -> None:
+        with self._lock:
+            self._stop_locked(camera_id)
+
     def restart(self, camera_id: int) -> None:
-        self.start(camera_id)
+        with self._lock:
+            self.start(camera_id)
 
     def start_all(self) -> None:
-        for cam in self.store.list_cameras():
-            if cam["enabled"]:
-                try:
-                    self.start(cam["id"])
-                except Exception:
-                    log.exception("camera %s failed to start", cam["name"])
+        with self._lock:
+            for cam in self.store.list_cameras():
+                if cam["enabled"]:
+                    try:
+                        self.start(cam["id"])
+                    except Exception:
+                        log.exception("camera %s failed to start", cam["name"])
 
     def shutdown(self) -> None:
-        for cid in list(self._watchers):
-            self.stop(cid)
+        with self._lock:
+            watchers = list(self._watchers.values())
+            self._watchers.clear()
+        # Signal every watcher to stop and join them concurrently, so the total wait is bounded by
+        # Watcher.stop()'s own ~5 s join once, not 5 s per camera.
+        stoppers = [threading.Thread(target=w.stop, daemon=True) for w in watchers]
+        for t in stoppers:
+            t.start()
+        for t in stoppers:
+            t.join(6.0)
 
     def add(self, name: str, source: str, loop: bool = False, enabled: bool = True, config=None) -> dict:
         cid = self.store.add_camera(name, source, loop=loop, enabled=enabled, config=config)
@@ -141,19 +196,21 @@ class CameraManager:
         return self.store.get_camera(cid)
 
     def update(self, camera_id: int, **fields) -> dict | None:
-        self.store.update_camera(camera_id, **fields)
-        cam = self.store.get_camera(camera_id)
-        if cam is None:
-            return None
-        if cam["enabled"]:
-            self.restart(camera_id)
-        else:
-            self.stop(camera_id)
-        return cam
+        with self._lock:
+            self.store.update_camera(camera_id, **fields)
+            cam = self.store.get_camera(camera_id)
+            if cam is None:
+                return None
+            if cam["enabled"]:
+                self.restart(camera_id)
+            else:
+                self.stop(camera_id)
+            return cam
 
     def remove(self, camera_id: int) -> bool:
-        self.stop(camera_id)
-        return self.store.delete_camera(camera_id)
+        with self._lock:
+            self.stop(camera_id)
+            return self.store.delete_camera(camera_id)
 
     def watcher(self, camera_id: int) -> Watcher | None:
         with self._lock:
@@ -207,6 +264,7 @@ class LiveSessions:
         now = time.time() if now is None else now
         with self._lock:
             dead = [k for k, (_, _, seen, _) in self._sessions.items() if now - seen[0] > self.ttl]
-            for k in dead:
-                self._sessions.pop(k)
+            removed = [self._sessions.pop(k) for k in dead]
+        for w, _vr, _seen, _lock in removed:
+            w.stop()  # flush on_leave (last_seen = the session's own last frame time) for any confirmed track
         return len(dead)
