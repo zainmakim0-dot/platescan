@@ -3,6 +3,9 @@
 A browser tab on this Mac is always trusted. Anyone else must enter the access code once;
 the browser then holds a signed, expiring cookie. The code (in settings) and the signing
 secret (data/tls/session.key) stay in data/. Changing the code signs every device out.
+
+Without LAN mode the server only listens on loopback, and LoopbackHostOnly refuses any
+request addressed to another name (a web page that DNS-rebinds its name to 127.0.0.1).
 """
 from __future__ import annotations
 
@@ -26,12 +29,16 @@ ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: easy to read off 
 COOKIE = "ps_auth"
 LIFETIME = 30 * 86400
 ATTEMPTS, WINDOW = 10, 300  # wrong-or-right login tries per address per five minutes
+GLOBAL_ATTEMPTS = 100  # ... and from everyone together, so many addresses don't multiply the guesses
+MAX_ADDRESSES = 4096  # distinct addresses tracked at once; a new one beyond this waits
+PRUNE_EVERY = 30.0  # seconds between sweeps of quiet addresses (1 s while the table is full)
 MAX_LOGIN_BODY = 4096
 OPEN_PATHS = {"/login", "/favicon.ico"}
 OPEN_PREFIXES = ("/static/",)  # the login page's icon and fonts; nothing in it is private
 # A request carrying one of these came through a proxy, so its TCP peer says nothing about
 # who sent it: a loopback peer then gets no exemption.
-FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
+FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+                      "via", "cf-connecting-ip", "true-client-ip")
 LOOPBACK_NAMES = {"localhost"}
 OPENSSL = "openssl"
 CERT_DAYS = 825  # the longest validity Apple platforms accept for a TLS server certificate
@@ -51,11 +58,23 @@ def format_code(code: str) -> str:
     return f"{c[:4]}-{c[4:]}" if len(c) == 8 else c
 
 
+def canonical_code(code) -> str | None:
+    """The stored form of an access code ("abcd-2345" -> "ABCD2345"), or None if it is not
+    8 characters from ALPHABET once dashes and spaces are removed."""
+    if not isinstance(code, str):
+        return None
+    c = code.upper().replace("-", "").replace(" ", "")
+    return c if len(c) == 8 and all(ch in ALPHABET for ch in c) else None
+
+
 def load_secret(path: Path) -> bytes:
-    """The cookie-signing key, made on first use and readable only by this user."""
-    if path.exists() and len(key := path.read_bytes()) >= 32:
-        return key
+    """The cookie-signing key, made on first use. Every load makes the key file 0600 and its
+    folder 0700 again, in case either was loosened (a copy, a restore, an unzip)."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    if path.exists() and len(key := path.read_bytes()) >= 32:
+        path.chmod(0o600)
+        return key
     key = secrets.token_bytes(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as f:
@@ -99,10 +118,55 @@ def from_this_mac(conn: HTTPConnection) -> bool:
     return _loopback_name(conn.headers.get("host", ""))
 
 
+WRONG_HOST = "platescan only answers at localhost or 127.0.0.1 on the Mac running it."
+
+
+class LoopbackHostOnly:
+    """Without LAN mode: refuse every request whose Host is not a loopback name.
+
+    The server only listens on loopback then, so the peer is always this Mac, but a web page
+    can DNS-rebind its own name to 127.0.0.1 and then read and write as a same-origin page.
+    Its requests still carry its own name in Host, and that is what this refuses. Pure ASGI.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket") or _loopback_name(HTTPConnection(scope).headers.get("host", "")):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["path"].startswith("/api/"):
+            response = JSONResponse({"detail": WRONG_HOST}, status_code=403)
+        else:
+            response = HTMLResponse(f"<!doctype html><title>Wrong address</title><p>{WRONG_HOST}</p>",
+                                    status_code=403)
+        await response(scope, receive, send)
+
+
+def _limit_key(ip: str) -> str:
+    """Rate-limit bucket: the address, or its /64 for IPv6 (one device can hold a whole /64)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(a, ipaddress.IPv6Address):
+        if a.ipv4_mapped is not None:
+            return str(a.ipv4_mapped)
+        return str(ipaddress.IPv6Network((a, 64), strict=False))
+    return str(a)
+
+
 class Guard:
     def __init__(self, secret: bytes, code_getter, https: bool = False) -> None:
         self.secret, self.code_getter, self.https = secret, code_getter, https
-        self._attempts: dict[str, deque] = {}
+        self._attempts: dict[str, deque] = {}  # rate-limit bucket -> times of recent tries
+        self._everyone: deque = deque()  # times of recent tries from any address
+        self._swept = float("-inf")
+        self.max_attempts, self.global_attempts, self.max_addresses = ATTEMPTS, GLOBAL_ATTEMPTS, MAX_ADDRESSES
 
     def _code(self) -> str:
         return normalize_code(self.code_getter() or "")
@@ -131,16 +195,40 @@ class Guard:
         return bool(expected) and hmac.compare_digest(normalize_code(code or "").encode(), expected.encode())
 
     def allow_attempt(self, ip: str, now: float | None = None) -> bool:
+        """Count one sign-in try; False (answer 429) when it is over a limit: per address
+        (IPv6 per /64), for everyone together, or for how many addresses are tracked."""
         now = time.time() if now is None else now
-        for key in [k for k, q in self._attempts.items() if not q or now - q[-1] > WINDOW]:
-            del self._attempts[key]  # forget quiet addresses so the table can't grow without end
-        q = self._attempts.setdefault(ip, deque())
+        self._maybe_sweep(now)
+        while self._everyone and now - self._everyone[0] > WINDOW:
+            self._everyone.popleft()
+        if len(self._everyone) >= self.global_attempts:
+            return False
+        key = _limit_key(ip)
+        q = self._attempts.get(key)
+        if q is None:
+            if len(self._attempts) >= self.max_addresses:
+                return False
+            q = self._attempts[key] = deque()
         while q and now - q[0] > WINDOW:
             q.popleft()
-        if len(q) >= ATTEMPTS:
+        if len(q) >= self.max_attempts:
             return False
         q.append(now)
+        self._everyone.append(now)
         return True
+
+    def _maybe_sweep(self, now: float) -> None:
+        # A sweep walks the whole table, so it runs every PRUNE_EVERY seconds (every second
+        # while the table is full), never on every try.
+        full = len(self._attempts) >= self.max_addresses
+        if now - self._swept < (1.0 if full else PRUNE_EVERY):
+            return
+        self._swept = now
+        self._sweep(now)
+
+    def _sweep(self, now: float) -> None:
+        for key in [k for k, q in self._attempts.items() if not q or now - q[-1] > WINDOW]:
+            del self._attempts[key]
 
 
 def safe_next(target: str) -> str:

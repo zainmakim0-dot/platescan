@@ -14,6 +14,10 @@ from platescan.engine import PlateRead
 from platescan.server import create_app
 from platescan.services import Paths, Services
 
+# A browser on this Mac addresses the app by a loopback name; TestClient's default Host is
+# refused like any other name (the DNS-rebinding guard, see tests/test_security.py).
+LOCAL = "http://localhost"
+
 
 class R:
     def __init__(self, text="AXJL595", conf=0.95):
@@ -37,7 +41,7 @@ def app_svc(tmp_path):
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                  start_threads=False)
     app = create_app(s, static_dir=static)
-    with TestClient(app) as c:
+    with TestClient(app, base_url=LOCAL) as c:
         yield c, s
     s.stop()
 
@@ -55,7 +59,7 @@ def test_real_static_shell_is_served(tmp_path):
     assert (STATIC / "index.html").is_file()                        # the default static_dir is the real shell
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                  start_threads=False)
-    with TestClient(create_app(s)) as c:
+    with TestClient(create_app(s), base_url=LOCAL) as c:
         html = c.get("/cameras").text
         assert '<script type="module" src="/static/js/app.js"' in html
         for path in ("/static/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js"):
@@ -387,13 +391,13 @@ def test_cross_site_writes_are_refused(app_svc):
     assert c.post("/api/list", files={"file": ("p.csv", LIST_CSV, "text/csv")},
                   headers={"Origin": "https://evil.example"}).status_code == 403
     assert c.post("/api/list", files={"file": ("p.csv", LIST_CSV, "text/csv")},
-                  headers={"Origin": "http://testserver:8080"}).status_code == 403     # another port is another origin
+                  headers={"Origin": "http://localhost:8080"}).status_code == 403     # another port is another origin
     assert c.delete("/api/data", headers={"Sec-Fetch-Site": "same-site"}).status_code == 403
     assert c.post("/api/alerts/ack", json={}, headers={"Origin": "null"}).status_code == 403
     assert c.get("/api/list").json()["count"] == 1 and c.get("/api/watchlist").json() == []
     # reads are never blocked, same-origin browser writes work, and so do plain clients (curl, scripts)
     assert c.get("/api/list", headers=cross).status_code == 200
-    same = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+    same = {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"}
     assert c.post("/api/watchlist", json={"pattern": "AXJL*"}, headers=same).status_code == 200
     assert c.post("/api/list", files={"file": ("p.csv", LIST_CSV, "text/csv")}, headers=same).json()["count"] == 1
     assert c.patch("/api/settings", json={"retention_days": 7}, headers={"Sec-Fetch-Site": "none"}).status_code == 200

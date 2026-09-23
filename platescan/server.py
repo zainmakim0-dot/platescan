@@ -13,7 +13,7 @@ from starlette.datastructures import Headers
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
-from .security import AccessMiddleware, Guard, install_login_routes, load_secret
+from .security import AccessMiddleware, Guard, LoopbackHostOnly, install_login_routes, load_secret
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
@@ -70,7 +70,8 @@ class SameOriginWrites:
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
                https: bool = False) -> FastAPI:
     """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
-    code (see security.py). `https`: the server runs with TLS (sign-in cookies get Secure)."""
+    code (see security.py); otherwise only requests addressed to a loopback name are answered.
+    `https`: the server runs with TLS (sign-in cookies get Secure)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if start:
@@ -90,6 +91,8 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
                       lambda: services.settings().get("access_code"), https)
         install_login_routes(app, guard)
         app.add_middleware(AccessMiddleware, guard=guard)  # outermost: runs before the CSRF check
+    else:
+        app.add_middleware(LoopbackHostOnly)  # outermost: DNS rebinding never reaches a route
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 
@@ -121,8 +124,8 @@ def main() -> None:
 
     import uvicorn
 
-    from .security import ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, new_access_code, \
-        normalize_code
+    from .security import canonical_code, ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, \
+        new_access_code
     from .services import default_services
 
     ap = argparse.ArgumentParser(prog="platescan-web", description="Run the plate scanner web app.")
@@ -132,6 +135,8 @@ def main() -> None:
     ap.add_argument("--loop", action="store_true", help="loop a video file camera (demo)")
     ap.add_argument("--https", action="store_true",
                     help="serve HTTPS with a self-signed certificate (phone cameras need it)")
+    ap.add_argument("--new-code", action="store_true",
+                    help="make a new access code for phones and other computers (signs them all out)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     # Any address but loopback lets other devices connect: they must then sign in.
@@ -144,8 +149,10 @@ def main() -> None:
         except RuntimeError as e:
             raise SystemExit(f"platescan: {e}") from None
         tls = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
-    if lan and not normalize_code(svc.settings().get("access_code") or ""):
+    if args.new_code or (lan and canonical_code(svc.settings().get("access_code")) is None):
         svc.update_settings({"access_code": new_access_code()})
+        if args.new_code:
+            print(f"New access code: {format_code(svc.settings()['access_code'])}")
     if args.camera:
         existing = next((c for c in svc.store.list_cameras() if c["source"] == args.camera), None)
         if existing:

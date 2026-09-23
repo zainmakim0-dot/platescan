@@ -21,6 +21,9 @@ from .deps import bool_field, json_body, read_limited, services, str_field
 router = APIRouter()
 LIST_COLUMNS = {"id", "plate", "special_code"}
 STORAGE_TTL = 30.0  # seconds: walking the media folder on every settings read is wasteful
+# Not in /api/settings: the access code is shown by /api/lan (only in LAN mode) and changed
+# only with `platescan-web --new-code`, so a settings read or write never leaks or resets it.
+PRIVATE_SETTINGS = ("access_code",)
 
 
 @router.get("/api/watchlist")
@@ -135,7 +138,8 @@ def _forget_storage(svc) -> None:
 
 
 def _settings_payload(svc) -> dict:
-    return {"settings": svc.settings(), "regions": region_choices(),
+    shown = {k: v for k, v in svc.settings().items() if k not in PRIVATE_SETTINGS}
+    return {"settings": shown, "regions": region_choices(),
             "vehicle_lookup": {"provider": type(svc.vehicle_lookup).__name__ if svc.vehicle_lookup else None},
             "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
 
@@ -149,6 +153,8 @@ def get_settings(request: Request):
 async def patch_settings(request: Request):
     svc = services(request)
     patch = await json_body(request)
+    if "access_code" in patch:
+        raise HTTPException(400, "The access code can't be changed here. Restart with platescan-web --new-code.")
 
     def apply():
         try:

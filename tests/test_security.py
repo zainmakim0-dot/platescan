@@ -1,13 +1,17 @@
+import os
 import socket
 import subprocess
+import sys
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from platescan import security
-from platescan.security import Guard, ensure_cert, is_loopback, lan_addresses, new_access_code
+from platescan.security import (FORWARDING_HEADERS, Guard, canonical_code, ensure_cert, is_loopback,
+                                 lan_addresses, load_secret, new_access_code)
 from platescan.server import create_app
-from platescan.services import Paths, Services
+from platescan.services import Paths, Services, validate_settings
 
 REMOTE = ("192.168.1.50", 5000)
 LOCAL = ("127.0.0.1", 5000)
@@ -139,7 +143,8 @@ def test_loopback_is_exempt_and_default_has_no_guard(svc):
     assert v6.get("/api/health", headers={"Host": "[::1]:8765"}).status_code == 200
     assert TestClient(app, client=("127.0.0.1", 1), base_url="http://localhost:8765") \
         .get("/api/health").status_code == 200
-    assert TestClient(create_app(svc("b")), client=REMOTE).get("/api/health").status_code == 200
+    default = TestClient(create_app(svc("b")), client=REMOTE, base_url=LOCAL_URL)  # no sign-in without LAN mode
+    assert default.get("/api/health").status_code == 200
 
 
 def test_loopback_exemption_is_not_spoofable(svc):
@@ -209,7 +214,7 @@ def test_lan_endpoint_urls_and_qr(svc, monkeypatch):
     d = TestClient(app, client=LOCAL, base_url=LOCAL_URL).get("/api/lan").json()
     assert d["urls"] == ["http://192.168.1.121:8765", "http://10.0.0.4:8765"]
     assert d["qr_svg"].startswith("<svg") and "#1f3b8f" in d["qr_svg"]
-    off = TestClient(create_app(svc("b")), client=LOCAL).get("/api/lan").json()
+    off = TestClient(create_app(svc("b")), client=LOCAL, base_url=LOCAL_URL).get("/api/lan").json()
     assert off == {"lan": False, "https": False, "urls": [], "access_code": None, "qr_svg": None}
 
 
@@ -243,3 +248,156 @@ def test_ensure_cert_reports_a_missing_openssl(tmp_path, monkeypatch):
     monkeypatch.setattr(security, "OPENSSL", "definitely-not-openssl")
     with pytest.raises(RuntimeError, match="openssl"):
         ensure_cert(tmp_path / "tls", ["192.168.1.121"])
+
+
+# -- fix round 1 --------------------------------------------------------------------------
+def test_default_mode_refuses_dns_rebinding(svc):
+    s = svc()
+    s.update_settings({"webhook_url": "https://hooks.example/ok"})
+    s.store.add_watch("AB*", "keep")
+    app = create_app(s)  # no LAN mode: loopback only, no sign-in
+    evil = TestClient(app, client=LOCAL, base_url="http://evil.example:8765")
+    r = evil.get("/api/events")
+    assert r.status_code == 403 and "localhost or 127.0.0.1" in r.json()["detail"]
+    assert evil.get("/api/settings").status_code == 403
+    assert evil.patch("/api/settings", json={"webhook_url": "https://evil.example/x"},
+                      headers={"Origin": "http://evil.example:8765", "Sec-Fetch-Site": "same-origin"}).status_code == 403
+    assert evil.delete("/api/data").status_code == 403
+    page = evil.get("/", follow_redirects=False)
+    assert page.status_code == 403 and page.headers["content-type"].startswith("text/html")
+    assert evil.get("/media/x.jpg").status_code == 403 and evil.get("/static/favicon.svg").status_code == 403
+    for host in ("127.0.0.1.evil.example", "localhost.evil.example", "192.168.1.121:8765", "evil.example"):
+        assert TestClient(app, client=LOCAL, base_url=LOCAL_URL).get(
+            "/api/health", headers={"Host": host}).status_code == 403, host
+    assert s.settings()["webhook_url"] == "https://hooks.example/ok" and len(s.store.list_watch()) == 1
+    # a browser tab on this Mac, by any loopback name and port, is served
+    for host in ("127.0.0.1:8765", "localhost:8765", "LOCALHOST", "[::1]:8765", "127.0.0.1"):
+        assert TestClient(app, client=LOCAL, base_url=LOCAL_URL).get(
+            "/api/health", headers={"Host": host}).status_code == 200, host
+
+
+def test_access_code_is_not_a_setting(svc):
+    for lan in (False, True):
+        s = svc(f"l{lan}")
+        c = TestClient(create_app(s, lan=lan), client=LOCAL, base_url=LOCAL_URL)
+        g = c.get("/api/settings").json()
+        assert "access_code" not in g["settings"] and "retention_days" in g["settings"]
+        r = c.patch("/api/settings", json={"access_code": "WXYZ6789", "retention_days": 3})
+        assert r.status_code == 400 and "can't be changed here" in r.json()["detail"]
+        assert s.settings()["access_code"] == "ABCD2345" and s.settings()["retention_days"] != 3
+        ok = c.patch("/api/settings", json={"retention_days": 3}).json()
+        assert "access_code" not in ok["settings"]
+
+
+def test_validate_settings_access_code():
+    assert validate_settings({"access_code": "abcd-2345"})["access_code"] == "ABCD2345"
+    assert validate_settings({"access_code": " ABCD 2345 "})["access_code"] == "ABCD2345"
+    for bad in ("", "ABCD234", "ABCD23456", "ABCD2340", "ABCDO345", "ABCD1345", "ABCDL345", "ABCD!345",
+                "ÄBCD2345", "ABCD_2345", 12345678, None):
+        with pytest.raises(ValueError):
+            validate_settings({"access_code": bad})
+    assert canonical_code(new_access_code()) is not None
+
+
+def test_rate_limit_is_also_global():
+    g = Guard(b"k" * 32, lambda: "ABCD2345")
+    assert all(g.allow_attempt(f"10.0.{i // 250}.{i % 250}", now=1000.0) for i in range(100))
+    assert not g.allow_attempt("10.9.9.9", now=1000.0)          # a new address, but 100 tries already
+    assert g.allow_attempt("10.9.9.9", now=1000.0 + 301)         # the window moves on
+
+
+def test_rate_limit_groups_ipv6_by_64():
+    g = Guard(b"k" * 32, lambda: "ABCD2345")
+    for i in range(10):
+        assert g.allow_attempt(f"2001:db8:0:1::{i + 1:x}", now=1000.0)  # ten addresses, one /64
+    assert not g.allow_attempt("2001:db8:0:1:ffff::1", now=1000.0)
+    assert g.allow_attempt("2001:db8:0:2::1", now=1000.0)              # the next /64 is its own
+    for _ in range(9):
+        assert g.allow_attempt("192.0.2.7", now=1000.0)
+    assert g.allow_attempt("::ffff:192.0.2.7", now=1000.0)             # the IPv4-mapped form: the 10th try...
+    assert not g.allow_attempt("192.0.2.7", now=1000.0)                # ...in the same bucket
+
+
+def test_rate_limit_table_is_capped_and_sweeps_are_rare(monkeypatch):
+    g = Guard(b"k" * 32, lambda: "ABCD2345")
+    g.global_attempts = 10 ** 9  # isolate the address cap
+    sweeps = []
+    real = g._sweep
+    monkeypatch.setattr(g, "_sweep", lambda now: (sweeps.append(now), real(now)))
+    t0, now = time.perf_counter(), 1000.0
+    results = []
+    for i in range(5000):
+        now += 0.001
+        results.append(g.allow_attempt(f"10.{i // 65536}.{i // 256 % 256}.{i % 256}", now=now))
+    elapsed = time.perf_counter() - t0
+    assert results[:4096] == [True] * 4096 and not any(results[4096:])   # new addresses wait once full
+    assert len(g._attempts) == 4096 and len(sweeps) <= 3 and elapsed < 1.0, (len(sweeps), elapsed)
+    later = now + 301
+    assert g.allow_attempt("10.200.0.1", now=later)                       # quiet addresses were swept
+    assert len(g._attempts) == 1
+
+
+def test_login_answers_429_at_the_global_cap(svc):
+    app = create_app(svc(), lan=True)
+    for i in range(10):
+        c = TestClient(app, client=(f"192.168.2.{i}", 5000))
+        assert [c.post("/login", data={"code": "NOPE9999"}).status_code for _ in range(10)] == [200] * 10
+    fresh = TestClient(app, client=("192.168.3.1", 5000))
+    assert fresh.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).status_code == 429
+    assert TestClient(app, client=LOCAL, base_url=LOCAL_URL).get("/api/health").status_code == 200
+
+
+def test_load_secret_tightens_permissions_every_time(tmp_path):
+    key = tmp_path / "tls" / "session.key"
+    first = load_secret(key)
+    os.chmod(key, 0o644)
+    os.chmod(key.parent, 0o755)
+    assert load_secret(key) == first
+    assert key.stat().st_mode & 0o777 == 0o600 and key.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("header", FORWARDING_HEADERS)
+def test_every_forwarding_header_removes_the_loopback_exemption(svc, header):
+    assert {"forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via", "cf-connecting-ip",
+            "true-client-ip"} <= set(FORWARDING_HEADERS)
+    app = create_app(svc(), lan=True)
+    c = TestClient(app, client=LOCAL, base_url=LOCAL_URL)
+    assert c.get("/api/health").status_code == 200
+    assert c.get("/api/health", headers={header: "203.0.113.9"}).status_code == 401
+
+
+class _Reader:
+    def load(self):
+        pass
+
+
+def _run_main(monkeypatch, tmp_path, *argv):
+    """server.main() with a test Services and uvicorn.run captured instead of serving."""
+    import uvicorn
+
+    import platescan.services as services_mod
+    s = Services(Paths(tmp_path), photo_reader=_Reader(), frame_reader_factory=None, vehicles=None,
+                 notifiers=[], start_threads=False)
+    ran = {}
+    monkeypatch.setattr(services_mod, "default_services", lambda paths=None: s)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(app=app, **kw))
+    monkeypatch.setattr(sys, "argv", ["platescan-web", *argv])
+    from platescan.server import main
+    main()
+    s.stop()
+    return s, ran
+
+
+def test_main_lan_https_and_new_code(monkeypatch, tmp_path, capsys):
+    s, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--https", "--port", "8831")
+    code = s.settings()["access_code"]
+    out = capsys.readouterr().out
+    assert canonical_code(code) == code and f"Access code: {code[:4]}-{code[4:]}" in out
+    assert ran["app"].state.lan is True and ran["app"].state.https is True and ran["proxy_headers"] is False
+    assert ran["ssl_certfile"].endswith("cert.pem") and ran["ssl_keyfile"].endswith("key.pem")
+    s2, _ = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0")
+    assert s2.settings()["access_code"] == code                          # kept across restarts
+    s3, ran3 = _run_main(monkeypatch, tmp_path, "--new-code")
+    new = s3.settings()["access_code"]
+    assert new != code and canonical_code(new) == new and f"New access code: {new[:4]}-{new[4:]}" in capsys.readouterr().out
+    assert ran3["app"].state.lan is False and "ssl_certfile" not in ran3

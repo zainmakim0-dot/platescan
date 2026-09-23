@@ -14,6 +14,7 @@ from .cameras import CameraManager, LiveSessions
 from .formats import REGIONS
 from .pipeline import Recognizer
 from .registry import CsvRegistry
+from .security import ALPHABET, canonical_code
 from .store import Store
 from .videojobs import VideoJobs
 
@@ -94,8 +95,13 @@ def validate_settings(patch: dict) -> dict:
             raise ValueError("webhook URL must start with http:// or https://")
     if "webhook_events" in p and p["webhook_events"] not in ("alerts", "all"):
         raise ValueError("webhook_events must be 'alerts' or 'all'")
-    if "access_code" in p and not isinstance(p["access_code"], str):
-        raise ValueError("access_code must be a string")
+    if "access_code" in p:
+        if not isinstance(p["access_code"], str):
+            raise ValueError("access_code must be a string")
+        code = canonical_code(p["access_code"])
+        if code is None:
+            raise ValueError(f"access_code must be 8 characters from {ALPHABET}")
+        p["access_code"] = code
     for k in BOOL_KEYS:
         if k in p and not isinstance(p[k], bool):
             raise ValueError(f"{k} must be true or false")
