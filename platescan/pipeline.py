@@ -99,7 +99,10 @@ class Recognizer:
             cands.append({"plate": c.key, "display": c.display, "score": c.score, "listed": listed})
         vehicle = None
         if attrs and image is not None and s["vehicle_attrs"]:
-            vehicle = describe(image, read.box, detections)
+            try:
+                vehicle = describe(image, read.box, detections)
+            except Exception as e:  # a bad crop or model hiccup must not break plate reading
+                log.warning("vehicle attributes unavailable: %s", e)
         crop = crop_plate(image, read.box) if image is not None else None
         region = res.region if res.key == key or m is None else formats.resolve(key, (), regions).region
         region_name = formats.REGIONS[region].name if region else None

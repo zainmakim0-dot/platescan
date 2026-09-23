@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 
 from platescan.engine import PlateRead
@@ -56,6 +58,7 @@ def test_near_match_uses_list_plate_and_keeps_read(tmp_path):
     [res] = Recognizer(FakeReader([rd]), reg(tmp_path)).analyze(img(), "photo")
     assert res.key == "AXJL595" and res.display == "AXJL-595" and res.match.kind in ("corrected", "near")
     assert res.to_dict()["text"] == "AXJL5S5"
+    assert res.region == "CA-ON" and res.region_name == "Ontario"
 
 
 def test_frame_mode_skips_attributes_and_filters_low_confidence(tmp_path):
@@ -98,3 +101,68 @@ def test_save_writes_events_and_media(tmp_path):
 def test_crop_plate_pads_and_clips():
     c = crop_plate(img(), (0, 0, 40, 20))
     assert c.shape[0] >= 20 and c.shape[1] >= 40
+
+
+class RaisingVehicles:
+    def __init__(self):
+        self.n = 0
+    def detect(self, image):
+        self.n += 1
+        raise RuntimeError("boom")
+
+
+def test_vehicle_detector_raises_logs_and_disables_after_first_failure(tmp_path, caplog):
+    v = RaisingVehicles()
+    r = Recognizer(FakeReader([read("AXJL595")]), reg(tmp_path), v)
+    with caplog.at_level(logging.WARNING, logger="platescan"):
+        [res] = r.analyze(img(), "photo")
+    assert res.key == "AXJL595"
+    assert v.n == 1
+    assert any("vehicle detector unavailable" in m for m in caplog.messages)
+    r.analyze(img(), "photo")
+    assert v.n == 1  # broken detector is not retried
+
+
+def test_save_media_raising_still_creates_event(tmp_path, monkeypatch):
+    st = Store(tmp_path / "db.sqlite")
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(st, "save_media", boom)
+    r = Recognizer(FakeReader([read("AXJL595")]), reg(tmp_path), FakeVehicles())
+    res = r.analyze(img(), "photo")
+    ids = r.save(st, res, img(), "photo", when=1000.0)
+    e = st.get_event(ids[0])
+    assert e is not None and e["plate"] == "AXJL595"
+    assert res[0].event_id == ids[0]
+
+
+def test_candidates_exclude_final_registry_matched_key(tmp_path):
+    chars = (0.99, 0.99, 0.99, 0.99, 0.6, 0.99, 0.99)
+    # explicit alts: only slot 5 has more than one option, so candidates() yields exactly
+    # "AXJL595" (the plate the registry near-match snaps to) and "AXJL545" (a genuine
+    # alternative reading that stays on the list of candidates).
+    alts = (
+        (("A", 0.99),), (("X", 0.99),), (("J", 0.99),), (("L", 0.99),), (("5", 0.99),),
+        (("9", 0.9), ("4", 0.08)),
+        (("5", 0.99),),
+    )
+    rd = PlateRead("AXJL5S5", 0.6, (100, 150, 180, 175), chars, alts=alts)
+    [res] = Recognizer(FakeReader([rd]), reg(tmp_path)).analyze(img(), "photo")
+    assert res.key == "AXJL595"
+    plates = {c["plate"] for c in res.to_dict()["candidates"]}
+    assert "AXJL595" not in plates
+    assert "AXJL545" in plates
+
+
+def test_describe_raising_leaves_vehicle_none(tmp_path, monkeypatch, caplog):
+    def boom(*a, **kw):
+        raise RuntimeError("bad crop")
+
+    monkeypatch.setattr("platescan.pipeline.describe", boom)
+    r = Recognizer(FakeReader([read("AXJL595")]), reg(tmp_path), FakeVehicles())
+    with caplog.at_level(logging.WARNING, logger="platescan"):
+        [res] = r.analyze(img(), "photo")
+    assert res.vehicle is None
+    assert any("vehicle attributes unavailable" in m for m in caplog.messages)
