@@ -5,15 +5,20 @@ import csv
 import io
 import os
 import tempfile
+import threading
 import time
+import weakref
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from ..formats import region_choices
 from ..registry import CsvRegistry
-from .deps import json_body, read_limited, services
+from .deps import bool_field, json_body, read_limited, services, str_field
 
 router = APIRouter()
+LIST_COLUMNS = {"id", "plate", "special_code"}
+STORAGE_TTL = 30.0  # seconds: walking the media folder on every settings read is wasteful
 
 
 @router.get("/api/watchlist")
@@ -25,19 +30,38 @@ def watchlist(request: Request):
 async def add_watch(request: Request):
     svc = services(request)
     body = await json_body(request)
-    pattern = "".join(ch for ch in str(body.get("pattern", "")).upper() if ch.isalnum() or ch in "*?")
+    raw = body.get("pattern", "")
+    if not isinstance(raw, str):
+        raise HTTPException(400, "pattern must be text.")
+    pattern = "".join(ch for ch in raw.upper() if ch.isalnum() or ch in "*?")
     if not pattern or pattern.strip("*?") == "":
         raise HTTPException(400, "Enter a plate or a pattern with at least one letter or digit.")
-    wid = svc.store.add_watch(pattern, str(body.get("label", ""))[:80], bool(body.get("fuzzy", True)))
-    return next(w for w in svc.store.list_watch() if w["id"] == wid)
+    label = str_field(body, "label", "", max_len=80)
+    fuzzy = bool_field(body, "fuzzy", True)
+
+    def add():
+        wid = svc.store.add_watch(pattern, label, fuzzy)
+        return next(w for w in svc.store.list_watch() if w["id"] == wid)
+
+    return await run_in_threadpool(add)
 
 
 @router.patch("/api/watchlist/{watch_id}")
 async def patch_watch(request: Request, watch_id: int):
     svc = services(request)
     body = await json_body(request)
-    svc.store.update_watch(watch_id, **{k: body[k] for k in ("label", "fuzzy", "active") if k in body})
-    w = next((w for w in svc.store.list_watch() if w["id"] == watch_id), None)
+    fields = {}
+    if "label" in body:
+        fields["label"] = str_field(body, "label", max_len=80)
+    for k in ("fuzzy", "active"):
+        if k in body:
+            fields[k] = bool_field(body, k)
+
+    def patch():
+        svc.store.update_watch(watch_id, **fields)
+        return next((w for w in svc.store.list_watch() if w["id"] == watch_id), None)
+
+    w = await run_in_threadpool(patch)
     if w is None:
         raise HTTPException(404, "No such rule.")
     return w
@@ -52,17 +76,23 @@ def delete_watch(request: Request, watch_id: int):
 
 @router.get("/api/alerts")
 def alerts(request: Request, open: bool = False, limit: int = 100):
-    return services(request).store.list_alerts(unacked_only=open, limit=min(500, limit))
+    return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)))
 
 
 @router.post("/api/alerts/ack")
 async def ack(request: Request):
+    """{"id": n} acknowledges one alert; an empty body or {} acknowledges them all."""
+    svc = services(request)
     body = await json_body(request) if await request.body() else {}
-    n = services(request).store.ack_alert(body.get("id"))
-    services(request).bus.publish("alerts.ack", {"id": body.get("id")})
+    alert_id = body.get("id")
+    if alert_id is not None and (isinstance(alert_id, bool) or not isinstance(alert_id, int)):
+        raise HTTPException(400, "id must be an alert number.")
+    n = await run_in_threadpool(svc.store.ack_alert, alert_id)
+    svc.bus.publish("alerts.ack", {"id": alert_id})
     return {"acked": n}
 
 
+# -- settings ---------------------------------------------------------------------
 def _dir_bytes(path) -> int:
     total = 0
     for root, _, files in os.walk(path):
@@ -74,13 +104,38 @@ def _dir_bytes(path) -> int:
     return total
 
 
-def _settings_payload(svc) -> dict:
+_storage: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # Services -> (monotonic time, sizes)
+_storage_lock = threading.Lock()
+
+
+def _storage_sizes(svc) -> dict:
+    now = time.monotonic()
+    with _storage_lock:
+        hit = _storage.get(svc)
+    if hit is not None and now - hit[0] < STORAGE_TTL:
+        return hit[1]
     db = svc.store.path
-    db_bytes = sum(p.stat().st_size for p in db.parent.glob(db.name + "*") if p.exists())
+    db_bytes = 0
+    for p in db.parent.glob(db.name + "*"):  # the database plus its -wal and -shm files
+        try:
+            db_bytes += p.stat().st_size
+        except OSError:
+            pass
+    sizes = {"db_bytes": db_bytes, "media_bytes": _dir_bytes(svc.store.media_dir)}
+    with _storage_lock:
+        _storage[svc] = (now, sizes)
+    return sizes
+
+
+def _forget_storage(svc) -> None:
+    with _storage_lock:
+        _storage.pop(svc, None)
+
+
+def _settings_payload(svc) -> dict:
     return {"settings": svc.settings(), "regions": region_choices(),
             "vehicle_lookup": {"provider": type(svc.vehicle_lookup).__name__ if svc.vehicle_lookup else None},
-            "storage": {"db_bytes": db_bytes, "media_bytes": _dir_bytes(svc.store.media_dir),
-                        "events": svc.store.search(limit=1)[1]}}
+            "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
 
 
 @router.get("/api/settings")
@@ -91,42 +146,58 @@ def get_settings(request: Request):
 @router.patch("/api/settings")
 async def patch_settings(request: Request):
     svc = services(request)
-    try:
-        svc.update_settings(await json_body(request))
-    except (ValueError, TypeError) as e:
-        raise HTTPException(400, str(e))
-    svc.bus.publish("settings", {})
-    return _settings_payload(svc)
+    patch = await json_body(request)
+
+    def apply():
+        try:
+            svc.update_settings(patch)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e))
+        svc.bus.publish("settings", {})
+        return _settings_payload(svc)
+
+    return await run_in_threadpool(apply)
 
 
 @router.delete("/api/data")
 def delete_data(request: Request):
     svc = services(request)
-    svc.store.delete_all()
-    svc.paths.media.mkdir(parents=True, exist_ok=True)  # /media is served from it
-    svc.bus.publish("data.cleared", {})
+    try:
+        svc.store.delete_all()
+    finally:
+        svc.paths.media.mkdir(parents=True, exist_ok=True)  # /media is served from it
+        _forget_storage(svc)
+        svc.bus.publish("data.cleared", {})
     return {"ok": True}
 
 
-@router.get("/api/list")
-def plate_list(request: Request):
-    reg = services(request).registry
+# -- the plate list -------------------------------------------------------------------
+def _list_payload(reg) -> dict:
     if reg is None:
         return {"count": 0, "sample": []}
     return {"count": len(reg), "sample": [r.to_dict() for r in list(reg.records())[:5]]}
 
 
-@router.post("/api/list")
-async def replace_list(request: Request, file: UploadFile = File(...)):
-    svc = services(request)
-    data = await read_limited(file, 20 * 1024 * 1024)
+@router.get("/api/list")
+def plate_list(request: Request):
+    return _list_payload(services(request).registry)
+
+
+def _replace_list(svc, data: bytes) -> dict:
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise HTTPException(400, "The list must be a UTF-8 CSV file.")
-    rows = list(csv.DictReader(io.StringIO(text)))
-    if not rows or not {"id", "plate", "special_code"} <= set(rows[0].keys()):
+    try:
+        reader = csv.DictReader(io.StringIO(text))
+        columns = set(reader.fieldnames or [])
+        first = next(reader, None) if LIST_COLUMNS <= columns else None
+    except csv.Error:
+        raise HTTPException(400, "That file is not a readable CSV.")
+    if not LIST_COLUMNS <= columns:
         raise HTTPException(400, "The CSV needs the columns id, plate, special_code.")
+    if first is None:
+        raise HTTPException(400, "The CSV has the right columns but no plates.")
     target = svc.paths.plates_csv
     fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".csv")
     try:
@@ -135,14 +206,21 @@ async def replace_list(request: Request, file: UploadFile = File(...)):
         # Load it before it replaces the old list: a file the registry can't read would
         # otherwise also stop the next startup.
         CsvRegistry(tmp)
-    except Exception as e:
+    except Exception:
         os.unlink(tmp)
-        raise HTTPException(400, f"Could not read the list: every row needs an id, a plate and a "
-                                 f"special_code ({type(e).__name__}).")
+        raise HTTPException(400, "Could not read the list: every row needs an id, a plate and a special_code.")
     os.replace(tmp, target)
     svc.reload_registry()
-    svc.bus.publish("list", {"count": len(svc.registry)})
-    return {"count": len(svc.registry), "sample": [r.to_dict() for r in list(svc.registry.records())[:5]]}
+    out = _list_payload(svc.registry)
+    svc.bus.publish("list", {"count": out["count"]})
+    return out
+
+
+@router.post("/api/list")
+async def replace_list(request: Request, file: UploadFile = File(...)):
+    svc = services(request)
+    data = await read_limited(file, 20 * 1024 * 1024)
+    return await run_in_threadpool(_replace_list, svc, data)
 
 
 @router.post("/api/notify/test")

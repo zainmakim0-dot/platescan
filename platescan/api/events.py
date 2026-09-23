@@ -8,6 +8,7 @@ import time
 import zipfile
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, Response
 
 from .. import formats
@@ -20,6 +21,8 @@ EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "countr
                "first_seen", "last_seen", "dwell", "frames", "direction", "match_kind", "record_id", "special_code",
                "vehicle_type", "vehicle_color", "corrected", "original", "note", "crop_url", "frame_url"]
 RANGES = {"24h": (86400, 24), "7d": (7 * 86400, 28), "30d": (30 * 86400, 30)}
+MAX_OFFSET = 10**9
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _filters(request: Request) -> dict:
@@ -40,8 +43,17 @@ def _filters(request: Request) -> dict:
 @router.get("/api/events")
 def list_events(request: Request, limit: int = 50, offset: int = 0):
     items, total = services(request).store.search(**_filters(request), limit=min(500, max(1, limit)),
-                                                  offset=max(0, offset))
+                                                  offset=min(MAX_OFFSET, max(0, offset)))
     return {"items": items, "total": total}
+
+
+def _csv_cell(v):
+    """Blank for None; text that a spreadsheet would run as a formula gets a leading quote."""
+    if v is None:
+        return ""
+    if isinstance(v, str) and v.startswith(FORMULA_START):
+        return "'" + v
+    return v
 
 
 @router.get("/api/events.csv", response_class=PlainTextResponse)
@@ -51,7 +63,7 @@ def export_csv(request: Request):
     w = csv.writer(buf)
     w.writerow(EXPORT_COLS)
     for e in items:
-        w.writerow(["" if e.get(k) is None else e.get(k) for k in EXPORT_COLS])
+        w.writerow([_csv_cell(e.get(k)) for k in EXPORT_COLS])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="platescan-events.csv"'})
 
@@ -75,15 +87,21 @@ def get_event(request: Request, event_id: int):
 @router.patch("/api/events/{event_id}")
 async def patch_event(request: Request, event_id: int):
     svc = services(request)
+    body = await json_body(request)
+    if body.get("plate") is not None and not isinstance(body["plate"], str):
+        raise HTTPException(400, "plate must be text.")
+    return await run_in_threadpool(_patch_event, svc, event_id, body)
+
+
+def _patch_event(svc, event_id: int, body: dict) -> dict:
     e = svc.store.get_event(event_id)
     if e is None:
         raise HTTPException(404, "No such event.")
-    body = await json_body(request)
     fields: dict = {}
     if "note" in body:
-        fields["note"] = str(body["note"])[:2000]
+        fields["note"] = "" if body["note"] is None else str(body["note"])[:2000]
     if body.get("plate"):
-        key = clean_plate(str(body["plate"]))
+        key = clean_plate(body["plate"])
         if not key or len(key) > 10:
             raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
         if key != e["plate"]:
@@ -115,9 +133,10 @@ def plate(request: Request, plate: str):
     rec = svc.registry.lookup(key) if svc.registry is not None else None
     if summary is None and rec is None:
         raise HTTPException(404, "Never seen, and not on your list.")
-    if summary is None:
-        summary = {"plate": key, "display": rec.plate, "visits": 0, "events": [], "first_seen": None,
-                   "last_seen": None, "avg_dwell": None, "cameras": [], "alerts": 0}
+    if summary is None:  # on the list, never seen: the same keys as store.plate_summary
+        summary = {"plate": key, "display": rec.plate, "visits": 0, "first_seen": None, "last_seen": None,
+                   "avg_dwell": None, "cameras": [], "record_id": rec.record_id, "special_code": rec.special_code,
+                   "vehicle_type": None, "vehicle_color": None, "alerts": 0, "events": []}
     summary["record"] = rec.to_dict() if rec else None
     summary["watch"] = [w for w in svc.store.list_watch() if w["active"] and pattern_matches(w["pattern"], key)]
     return summary

@@ -4,16 +4,66 @@ from __future__ import annotations
 import contextlib
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+DEFAULT_PORTS = {"http": 80, "https": 443}
+CROSS_SITE = "Another website can't change platescan's data. Open platescan itself and try there."
+
+
+def _host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
+    try:
+        u = urlsplit("//" + netloc)
+        return (u.hostname or "").lower(), u.port or DEFAULT_PORTS.get(scheme)
+    except ValueError:
+        return None
+
+
+class SameOriginWrites:
+    """Refuse a state-changing request that a browser sent on another site's behalf (CSRF).
+
+    A browser labels a request's origin: `Sec-Fetch-Site` (modern browsers) and `Origin` (every
+    cross-origin POST). Either one naming another site gets a 403. Requests with neither header,
+    such as curl, scripts and the CLI, are not browsers acting for a web page and pass.
+    Pure ASGI, so streaming responses (SSE, MJPEG) are not wrapped.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["method"] in UNSAFE_METHODS and self.cross_site(scope):
+            await JSONResponse({"detail": CROSS_SITE}, status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def cross_site(scope) -> bool:
+        headers = Headers(scope=scope)
+        site = headers.get("sec-fetch-site")
+        if site is not None and site.strip().lower() not in ("same-origin", "none"):
+            return True
+        origin = headers.get("origin")
+        if origin is None:
+            return False
+        try:
+            o = urlsplit(origin.strip())
+        except ValueError:
+            return True
+        if not o.scheme or not o.netloc:  # "null" (sandboxed frames, file://) and other opaque origins
+            return True
+        mine = _host_port(headers.get("host", ""), scope.get("scheme", "http"))
+        return mine is None or _host_port(o.netloc, o.scheme.lower()) != mine
 
 
 def create_app(services, static_dir: Path = STATIC, start: bool = False) -> FastAPI:
@@ -29,6 +79,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False) -> Fast
 
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
+    app.add_middleware(SameOriginWrites)
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 

@@ -39,20 +39,20 @@ def _scan(svc, img, save: bool) -> dict:
 @router.post("/api/scan")
 async def scan(request: Request, image: UploadFile = File(...), save: bool = False):
     svc = services(request)
-    img = decode_image(await read_limited(image, MAX_IMAGE))
-    return await run_in_threadpool(_scan, svc, img, save)
+    data = await read_limited(image, MAX_IMAGE)
+    return await run_in_threadpool(lambda: _scan(svc, decode_image(data), save))
 
 
 @router.post("/scan")
 async def scan_compat(request: Request, image: UploadFile = File(...)):
     """Old endpoint kept for scripts: same as /api/scan without saving."""
     svc = services(request)
-    img = decode_image(await read_limited(image, MAX_IMAGE))
-    return await run_in_threadpool(_scan, svc, img, False)
+    data = await read_limited(image, MAX_IMAGE)
+    return await run_in_threadpool(lambda: _scan(svc, decode_image(data), False))
 
 
 @router.post("/api/live/{session}")
 async def live(request: Request, session: str, image: UploadFile = File(...)):
     svc = services(request)
-    img = decode_image(await read_limited(image, MAX_IMAGE))
-    return await run_in_threadpool(svc.live.frame, session[:64], img)
+    data = await read_limited(image, MAX_IMAGE)
+    return await run_in_threadpool(lambda: svc.live.frame(session[:64], decode_image(data)))

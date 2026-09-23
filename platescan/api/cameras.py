@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import re
+import shutil
 import time
+import uuid
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 
 from ..cameras import probe_source
-from .deps import MAX_VIDEO, json_body, services
+from .deps import MAX_VIDEO, bool_field, json_body, services, str_field
 
 router = APIRouter()
+RESTART_GRACE_S = 15.0  # how long an MJPEG stream waits for a restarting camera's new watcher
+TOO_BIG = "Videos are limited to 500 MB."
 
 
 ZONE_ERROR = "zone must be [x1, y1, x2, y2] fractions with x1<x2 and y1<y2."
@@ -45,16 +51,23 @@ def cameras(request: Request):
     return services(request).cameras.states()
 
 
+def _source(body: dict, default=None):
+    src = body.get("source", default)
+    if isinstance(src, int) and not isinstance(src, bool):  # a USB camera index sent as a number
+        body = {**body, "source": str(src)}
+    return str_field(body, "source", default, max_len=4096)
+
+
 @router.post("/api/cameras")
 async def add_camera(request: Request):
     svc = services(request)
     body = await json_body(request)
-    name, source = str(body.get("name", "")).strip(), str(body.get("source", "")).strip()
+    name, source = str_field(body, "name", "", max_len=60), _source(body, "")
     if not name or not source:
         raise HTTPException(400, "A camera needs a name and a source.")
-    cam = await run_in_threadpool(svc.cameras.add, name[:60], source, bool(body.get("loop")),
-                                  bool(body.get("enabled", True)), _clean_config(body.get("config")))
-    return cam
+    loop, enabled = bool_field(body, "loop", False), bool_field(body, "enabled", True)
+    config = _clean_config(body.get("config"))
+    return await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
 
 
 @router.get("/api/cameras/{camera_id}")
@@ -69,7 +82,18 @@ def get_camera(request: Request, camera_id: int):
 async def patch_camera(request: Request, camera_id: int):
     svc = services(request)
     body = await json_body(request)
-    fields = {k: body[k] for k in ("name", "source", "enabled", "loop") if k in body}
+    fields = {}
+    if "name" in body:
+        fields["name"] = str_field(body, "name", max_len=60)
+        if not fields["name"]:
+            raise HTTPException(400, "A camera needs a name.")
+    if "source" in body:
+        fields["source"] = _source(body)
+        if not fields["source"]:
+            raise HTTPException(400, "A camera needs a source.")
+    for k in ("enabled", "loop"):
+        if k in body:
+            fields[k] = bool_field(body, k)
     if "config" in body:
         fields["config"] = _clean_config(body["config"])
     cam = await run_in_threadpool(lambda: svc.cameras.update(camera_id, **fields))
@@ -105,15 +129,27 @@ def frame(request: Request, camera_id: int):
 @router.get("/api/cameras/{camera_id}/stream.mjpg")
 async def mjpeg(request: Request, camera_id: int):
     svc = services(request)
-    if svc.cameras.watcher(camera_id) is None:
+    # Every lookup runs off the event loop: nothing here may wait on a camera being restarted.
+    if await run_in_threadpool(svc.cameras.watcher, camera_id) is None:
         raise HTTPException(404, "Camera is not running.")
 
     async def gen():
-        seq = 0
+        seq, current, missing_since = 0, None, None
         while not await request.is_disconnected():
-            w = svc.cameras.watcher(camera_id)
+            w = await run_in_threadpool(svc.cameras.watcher, camera_id)
             if w is None:
-                break
+                # A settings change restarts the camera: wait for its new watcher rather than end
+                # the stream, unless the camera was removed or turned off.
+                cam = await run_in_threadpool(svc.store.get_camera, camera_id)
+                now = time.monotonic()
+                missing_since = missing_since or now
+                if cam is None or not cam["enabled"] or now - missing_since > RESTART_GRACE_S:
+                    break
+                await asyncio.sleep(0.2)
+                continue
+            missing_since = None
+            if w is not current:  # a new watcher counts its frames from zero
+                current, seq = w, 0
             seq, jpg = await run_in_threadpool(w.wait_frame, seq, 1.0)
             if jpg:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode() + \
@@ -129,23 +165,46 @@ def videos(request: Request):
     return services(request).store.list_jobs(limit=50)
 
 
+def _display_name(filename: str | None) -> str:
+    base = re.split(r"[\\/]", filename or "")[-1]
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
+    return base[:120] or "video"
+
+
+def _safe_ext(filename: str | None) -> str:
+    ext = os.path.splitext(_display_name(filename))[1].lower()
+    return ext if re.fullmatch(r"\.[a-z0-9]{1,8}", ext) else ".bin"
+
+
+def _save_upload(src, dest, known_size: int | None) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src.seek(0)
+    try:
+        with dest.open("wb") as f:
+            if known_size is not None:  # already checked against MAX_VIDEO
+                shutil.copyfileobj(src, f, 1024 * 1024)
+                return
+            total = 0
+            while chunk := src.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_VIDEO:
+                    raise HTTPException(413, TOO_BIG)
+                f.write(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
 @router.post("/api/videos")
 async def upload_video(request: Request, video: UploadFile = File(...)):
     svc = services(request)
-    svc.paths.uploads.mkdir(parents=True, exist_ok=True)
-    name = (video.filename or "video").replace("/", "_")[:120]
-    dest = svc.paths.uploads / f"{int(time.time() * 1000)}-{name}"
-    size = 0
-    with dest.open("wb") as f:
-        while chunk := await video.read(1024 * 1024):
-            size += len(chunk)
-            if size > MAX_VIDEO:
-                f.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(413, "Videos are limited to 500 MB.")
-            f.write(chunk)
-    jid = svc.jobs.submit(dest, name)
-    return svc.store.get_job(jid)
+    if video.size is not None and video.size > MAX_VIDEO:
+        raise HTTPException(413, TOO_BIG)
+    name = _display_name(video.filename)  # shown to people; never part of a path
+    dest = svc.paths.uploads / f"{int(time.time() * 1000)}-{uuid.uuid4().hex}{_safe_ext(video.filename)}"
+    await run_in_threadpool(_save_upload, video.file, dest, video.size)
+    jid = await run_in_threadpool(svc.jobs.submit, dest, name)
+    return await run_in_threadpool(svc.store.get_job, jid)
 
 
 @router.get("/api/videos/{job_id}")
@@ -154,11 +213,12 @@ def get_video(request: Request, job_id: int):
     job = svc.store.get_job(job_id)
     if job is None:
         raise HTTPException(404, "No such video job.")
-    events = [e for e in svc.store.search(source="video", limit=500)[0] if e["job_id"] == job_id]
-    events.sort(key=lambda e: e["video_ts"] or 0)
-    return {**job, "events": events}
+    return {**job, "events": svc.store.events_for_job(job_id)}
 
 
 @router.delete("/api/videos/{job_id}")
 def cancel_video(request: Request, job_id: int):
-    return {"ok": services(request).jobs.cancel(job_id)}
+    svc = services(request)
+    if svc.store.get_job(job_id) is None:
+        raise HTTPException(404, "No such video job.")
+    return {"ok": svc.jobs.cancel(job_id)}

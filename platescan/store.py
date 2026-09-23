@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS ev_plate ON events(plate);
 CREATE INDEX IF NOT EXISTS ev_first ON events(first_seen);
 CREATE INDEX IF NOT EXISTS ev_visit ON events(plate, source, camera_id, last_seen);
+CREATE INDEX IF NOT EXISTS ev_job ON events(job_id);
 CREATE TABLE IF NOT EXISTS cameras (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
@@ -170,6 +171,12 @@ class Store:
         rows = self._q("SELECT * FROM events WHERE id=?", (event_id,))
         return self._event(rows[0] if rows else None)
 
+    def events_for_job(self, job_id: int, limit: int = 10_000) -> list[dict]:
+        """A video job's events in clip order."""
+        rows = self._q("SELECT * FROM events WHERE job_id=? ORDER BY video_ts IS NULL, video_ts, id LIMIT ?",
+                       (job_id, int(limit)))
+        return [self._event(r) for r in rows]
+
     def recent_visit(self, plate: str, source: str, camera_id: int | None, since: float) -> dict | None:
         rows = self._q("SELECT * FROM events WHERE plate=? AND source=? AND camera_id IS ? AND last_seen>=? "
                        "ORDER BY last_seen DESC LIMIT 1", (plate, source, camera_id, since))
@@ -276,8 +283,10 @@ class Store:
             self._db.execute("DELETE FROM alerts")
             self._db.execute("DELETE FROM events")
             self._db.execute("DELETE FROM jobs")
-        if self.media_dir.exists():
-            shutil.rmtree(self.media_dir)
+        # A file another process holds open must not make "delete everything" fail half-way:
+        # the rows are already gone, so remove what can be removed and keep the folder.
+        shutil.rmtree(self.media_dir, ignore_errors=True)
+        self.media_dir.mkdir(parents=True, exist_ok=True)
 
     # -- media ---------------------------------------------------------------
     def save_media(self, event_id: int, frame: np.ndarray | None = None, crop: np.ndarray | None = None,

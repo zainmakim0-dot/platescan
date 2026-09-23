@@ -213,8 +213,9 @@ class CameraManager:
             return self.store.delete_camera(camera_id)
 
     def watcher(self, camera_id: int) -> Watcher | None:
-        with self._lock:
-            return self._watchers.get(camera_id)
+        # Lock-free on purpose: update/remove hold _lock across Watcher.stop() (seconds), and
+        # readers (stills, MJPEG, states) must not wait on that. A dict read is atomic under the GIL.
+        return self._watchers.get(camera_id)
 
     def states(self) -> list[dict]:
         out = []
