@@ -109,8 +109,12 @@ class Recognizer:
         return PlateResult(read, key, display, region, region_name, res.corrected, cands, m, vehicle, crop)
 
     def event_fields(self, r: PlateResult, source: str, when: float, camera_id=None, job_id=None,
-                     video_ts=None) -> dict:
+                     video_ts=None, image: np.ndarray | None = None) -> dict:
+        """The event row for a result. `image` is the picture the read came from: its size is
+        the coordinate space of `box` (the saved frame may be scaled down), so a viewer can
+        scale the box onto whatever copy it shows."""
         rec = r.match.record if r.match else None
+        h, w = image.shape[:2] if image is not None else (None, None)
         return dict(
             plate=r.key, display=r.display, read=r.read.text, confidence=r.read.confidence,
             chars=list(r.read.chars), region=r.region, country=r.read.country, source=source,
@@ -119,7 +123,8 @@ class Recognizer:
             record_id=rec.record_id if rec else None, special_code=rec.special_code if rec else None,
             vehicle_type=r.vehicle.kind if r.vehicle else None,
             vehicle_color=r.vehicle.color if r.vehicle else None,
-            box=list(r.read.box),
+            vehicle_rgb=list(r.vehicle.rgb) if r.vehicle and r.vehicle.rgb else None,
+            box=list(r.read.box), image_w=w, image_h=h,
         )
 
     def save(self, store, results: list[PlateResult], image: np.ndarray | None, source: str,
@@ -128,7 +133,7 @@ class Recognizer:
         save_images = self.settings()["save_images"]
         ids = []
         for r in results:
-            eid = store.add_event(**self.event_fields(r, source, when, camera_id, job_id, video_ts))
+            eid = store.add_event(**self.event_fields(r, source, when, camera_id, job_id, video_ts, image))
             if save_images:
                 try:
                     store.save_media(eid, frame=image, crop=r.crop, when=when)

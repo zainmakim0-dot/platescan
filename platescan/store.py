@@ -6,6 +6,7 @@ so this is simpler than a pool and safe across the camera threads.
 """
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import shutil
@@ -18,9 +19,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .formats import lookalike_class
+from .formats import REGIONS, lookalike_class
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -33,14 +34,15 @@ CREATE TABLE IF NOT EXISTS events (
   match_kind TEXT, record_id TEXT, special_code TEXT,
   vehicle_type TEXT, vehicle_color TEXT, make TEXT, model TEXT, direction TEXT,
   box TEXT, frame_path TEXT, crop_path TEXT,
-  corrected INTEGER NOT NULL DEFAULT 0, original TEXT, note TEXT NOT NULL DEFAULT ''
+  corrected INTEGER NOT NULL DEFAULT 0, original TEXT, note TEXT NOT NULL DEFAULT '',
+  image_w INTEGER, image_h INTEGER, vehicle_rgb TEXT
 );
 CREATE INDEX IF NOT EXISTS ev_plate ON events(plate);
 CREATE INDEX IF NOT EXISTS ev_first ON events(first_seen);
 CREATE INDEX IF NOT EXISTS ev_visit ON events(plate, source, camera_id, last_seen);
 CREATE INDEX IF NOT EXISTS ev_job ON events(job_id);
 CREATE TABLE IF NOT EXISTS cameras (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
   config TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
 );
@@ -80,8 +82,22 @@ DEFAULT_SETTINGS: dict = {
 EVENT_COLS = {"plate", "display", "read", "confidence", "chars", "region", "country", "source",
               "camera_id", "job_id", "video_ts", "first_seen", "last_seen", "frames", "match_kind",
               "record_id", "special_code", "vehicle_type", "vehicle_color", "make", "model",
-              "direction", "box", "frame_path", "crop_path", "corrected", "original", "note"}
-JSON_COLS = {"chars", "box"}
+              "direction", "box", "frame_path", "crop_path", "corrected", "original", "note",
+              "image_w", "image_h", "vehicle_rgb"}
+JSON_COLS = {"chars", "box", "vehicle_rgb"}
+# Columns schema v2 added to events (v1 databases get them, NULL for existing rows).
+V2_EVENT_COLS = (("image_w", "INTEGER"), ("image_h", "INTEGER"), ("vehicle_rgb", "TEXT"))
+CAMERAS_V2 = """CREATE TABLE cameras_v2 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
+  config TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
+)"""
+# Every event read carries its alerts: one correlated aggregate per row, answered from the
+# al_event index inside the same query (no query per event, no scan of every alert). The
+# reasons come back joined by \x1f; _event turns them into alert_count and alert_reasons.
+ALERT_SEP = "\x1f"
+EVENT_SELECT = ("SELECT events.*, (SELECT GROUP_CONCAT(a.reason, char(31)) FROM alerts a "
+                "WHERE a.event_id = events.id) AS alert_reasons FROM events")
 
 
 def plate_glob(q: str, lookalike: bool = False) -> str:
@@ -112,7 +128,42 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
-        self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring a v1 database to v2. Idempotent: each step checks the schema itself, and the
+        whole upgrade is one transaction, so a crash half-way leaves the v1 database as it was.
+
+        v2: events gain image_w/image_h (the box's coordinate space) and vehicle_rgb; cameras
+        get AUTOINCREMENT ids, so a new camera never takes a deleted one's id (and its visits)."""
+        with self._lock:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                have = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
+                for col, kind in V2_EVENT_COLS:
+                    if col not in have:
+                        db.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
+                sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cameras'").fetchone()[0]
+                if "AUTOINCREMENT" not in sql.upper():
+                    db.execute("DROP TABLE IF EXISTS cameras_v2")
+                    db.execute(CAMERAS_V2)
+                    db.execute("INSERT INTO cameras_v2 (id, name, source, enabled, loop, config, created_at) "
+                               "SELECT id, name, source, enabled, loop, config, created_at FROM cameras")
+                    db.execute("DROP TABLE cameras")
+                    db.execute("ALTER TABLE cameras_v2 RENAME TO cameras")
+                    # v1 may already have reused or dropped ids: never hand out one that a
+                    # stored visit still points at.
+                    top = db.execute("SELECT MAX(m) FROM (SELECT MAX(id) AS m FROM cameras "
+                                     "UNION ALL SELECT MAX(camera_id) FROM events)").fetchone()[0] or 0
+                    db.execute("DELETE FROM sqlite_sequence WHERE name='cameras'")
+                    db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('cameras', ?)", (top,))
+                if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
 
     def close(self) -> None:
         with self._lock:
@@ -137,6 +188,10 @@ class Store:
         d["frame_url"] = f"/media/{d['frame_path']}" if d.get("frame_path") else None
         d["crop_url"] = f"/media/{d['crop_path']}" if d.get("crop_path") else None
         d["dwell"] = round(d["last_seen"] - d["first_seen"], 1)
+        region = REGIONS.get(d.get("region") or "")
+        d["region_name"] = region.name if region else None
+        reasons = d["alert_reasons"].split(ALERT_SEP) if d.get("alert_reasons") else []
+        d["alert_count"], d["alert_reasons"] = len(reasons), sorted(set(reasons))
         return d
 
     @staticmethod
@@ -168,17 +223,17 @@ class Store:
         self._x(f"UPDATE events SET {sets} WHERE id=?", (*f.values(), event_id))
 
     def get_event(self, event_id: int) -> dict | None:
-        rows = self._q("SELECT * FROM events WHERE id=?", (event_id,))
+        rows = self._q(f"{EVENT_SELECT} WHERE events.id=?", (event_id,))
         return self._event(rows[0] if rows else None)
 
     def events_for_job(self, job_id: int, limit: int = 10_000) -> list[dict]:
         """A video job's events in clip order."""
-        rows = self._q("SELECT * FROM events WHERE job_id=? ORDER BY video_ts IS NULL, video_ts, id LIMIT ?",
+        rows = self._q(f"{EVENT_SELECT} WHERE job_id=? ORDER BY video_ts IS NULL, video_ts, events.id LIMIT ?",
                        (job_id, int(limit)))
         return [self._event(r) for r in rows]
 
     def recent_visit(self, plate: str, source: str, camera_id: int | None, since: float) -> dict | None:
-        rows = self._q("SELECT * FROM events WHERE plate=? AND source=? AND camera_id IS ? AND last_seen>=? "
+        rows = self._q(f"{EVENT_SELECT} WHERE plate=? AND source=? AND camera_id IS ? AND last_seen>=? "
                        "ORDER BY last_seen DESC LIMIT 1", (plate, source, camera_id, since))
         return self._event(rows[0] if rows else None)
 
@@ -209,12 +264,12 @@ class Store:
                camera_id=None, listed=None, alerts_only=False, limit: int = 50, offset: int = 0):
         where, args = self._where(q, lookalike, since, until, source, camera_id, listed, alerts_only)
         total = self._q(f"SELECT COUNT(*) FROM events{where}", args)[0][0]
-        rows = self._q(f"SELECT * FROM events{where} ORDER BY first_seen DESC, id DESC LIMIT ? OFFSET ?",
+        rows = self._q(f"{EVENT_SELECT}{where} ORDER BY first_seen DESC, events.id DESC LIMIT ? OFFSET ?",
                        (*args, int(limit), int(offset)))
         return [self._event(r) for r in rows], total
 
     def plate_summary(self, plate: str) -> dict | None:
-        rows = self._q("SELECT * FROM events WHERE plate=? ORDER BY first_seen DESC", (plate,))
+        rows = self._q(f"{EVENT_SELECT} WHERE plate=? ORDER BY first_seen DESC", (plate,))
         if not rows:
             return None
         events = [self._event(r) for r in rows]
@@ -234,17 +289,27 @@ class Store:
             "events": events,
         }
 
-    def stats(self, since: float, until: float | None = None, buckets: int = 24) -> dict:
-        until = time.time() if until is None else until
+    def stats(self, since: float | None = None, until: float | None = None, buckets: int = 24,
+              edges: list[float] | None = None) -> dict:
+        """Totals for [since, until) and a series of counts per bucket: `buckets` equal slices,
+        or, with `edges` (ascending bucket boundaries), [edges[i], edges[i+1]) each, so the
+        caller can align them to the clock. `edges` sets since and until."""
+        if edges is not None:
+            if len(edges) < 2:
+                raise ValueError("stats needs at least two bucket edges")
+            since, until = edges[0], edges[-1]
+        else:
+            until = time.time() if until is None else until
+            width = (until - since) / max(1, buckets)
+            edges = [since + i * width for i in range(max(1, buckets))] + [until]
         where, args = self._where(since=since, until=until)
         one = lambda sql, a=args: self._q(sql, a)[0][0]
         total = one(f"SELECT COUNT(*) FROM events{where}")
         unique = one(f"SELECT COUNT(DISTINCT plate) FROM events{where}")
         listed = one(f"SELECT COUNT(*) FROM events{where}{' AND' if where else ' WHERE'} record_id IS NOT NULL")
-        width = (until - since) / max(1, buckets)
-        series = [{"t": since + i * width, "n": 0} for i in range(buckets)]
+        series = [{"t": t, "n": 0} for t in edges[:-1]]
         for (t,) in self._q(f"SELECT first_seen FROM events{where}", args):
-            i = min(buckets - 1, int((t - since) / width)) if width > 0 else 0
+            i = min(len(series) - 1, max(0, bisect.bisect_right(edges, t) - 1))
             series[i]["n"] += 1
         by_source = {r[0]: r[1] for r in self._q(f"SELECT source, COUNT(*) FROM events{where} GROUP BY source ORDER BY source", args)}
         top = [{"plate": r[0], "display": r[1], "n": r[2]} for r in self._q(
@@ -343,11 +408,11 @@ class Store:
 
     def list_alerts(self, unacked_only: bool = False, limit: int = 100) -> list[dict]:
         rows = self._q(f"""SELECT a.*, e.plate, e.display, e.crop_path, e.camera_id, e.source, e.first_seen,
-                                  w.label, w.pattern
+                                  e.chars, w.label, w.pattern
                            FROM alerts a JOIN events e ON e.id=a.event_id LEFT JOIN watchlist w ON w.id=a.watch_id
                            {'WHERE a.acked=0' if unacked_only else ''}
                            ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (limit,))
-        return [{**dict(r), "acked": bool(r["acked"]),
+        return [{**dict(r), "acked": bool(r["acked"]), "chars": json.loads(r["chars"]) if r["chars"] else [],
                  "crop_url": f"/media/{r['crop_path']}" if r["crop_path"] else None} for r in rows]
 
     def ack_alert(self, alert_id: int | None = None) -> int:

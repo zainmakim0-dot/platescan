@@ -128,3 +128,178 @@ def test_delete_all(st):
     st.save_media(i, crop=np.zeros((10, 30, 3), np.uint8), when=1000.0)
     st.delete_all()
     assert st.search()[1] == 0 and not any(st.media_dir.rglob("*.jpg"))
+
+
+# -- server batch (schema v2) -------------------------------------------------------------
+
+# The schema exactly as v1 shipped it (SCHEMA_VERSION = 1): the migration test builds a real v1
+# database from it rather than trusting today's SCHEMA to describe the past.
+V1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY,
+  plate TEXT NOT NULL, display TEXT NOT NULL, read TEXT NOT NULL DEFAULT '',
+  confidence REAL NOT NULL DEFAULT 0, chars TEXT NOT NULL DEFAULT '[]',
+  region TEXT, country TEXT,
+  source TEXT NOT NULL, camera_id INTEGER, job_id INTEGER, video_ts REAL,
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL, frames INTEGER NOT NULL DEFAULT 1,
+  match_kind TEXT, record_id TEXT, special_code TEXT,
+  vehicle_type TEXT, vehicle_color TEXT, make TEXT, model TEXT, direction TEXT,
+  box TEXT, frame_path TEXT, crop_path TEXT,
+  corrected INTEGER NOT NULL DEFAULT 0, original TEXT, note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ev_plate ON events(plate);
+CREATE INDEX IF NOT EXISTS ev_first ON events(first_seen);
+CREATE INDEX IF NOT EXISTS ev_visit ON events(plate, source, camera_id, last_seen);
+CREATE INDEX IF NOT EXISTS ev_job ON events(job_id);
+CREATE TABLE IF NOT EXISTS cameras (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
+  config TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchlist (
+  id INTEGER PRIMARY KEY, pattern TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+  fuzzy INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, watch_id INTEGER, reason TEXT NOT NULL,
+  created_at REAL NOT NULL, acked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS al_event ON alerts(event_id);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+  progress REAL NOT NULL DEFAULT 0, error TEXT, plates INTEGER NOT NULL DEFAULT 0,
+  duration REAL, created_at REAL NOT NULL, finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def _v1_db(path):
+    import sqlite3
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(V1_SCHEMA)
+    db.execute("PRAGMA user_version=1")
+    db.execute("INSERT INTO cameras (id, name, source, enabled, loop, config, created_at) VALUES "
+               "(1, 'Gate', 'rtsp://gate', 1, 0, '{\"zone\": [0, 0, 1, 1]}', 10.0), "
+               "(2, 'Drive', '0', 0, 1, '{}', 11.0)")
+    # camera 3 was deleted in v1; its visit is still stored and must never move to a new camera
+    db.execute("INSERT INTO events (id, plate, display, chars, source, camera_id, first_seen, last_seen, box, "
+               "frame_path, note) VALUES (7, 'AXJL595', 'AXJL-595', '[0.9, 0.8]', 'camera', 3, 100.0, 160.0, "
+               "'[1, 2, 3, 4]', '1970-01-01/7-frame.jpg', 'kept')")
+    db.execute("INSERT INTO events (id, plate, display, source, camera_id, first_seen, last_seen) VALUES "
+               "(8, 'RCKW386', 'RCKW-386', 'camera', 1, 200.0, 200.0)")
+    db.execute("INSERT INTO alerts (id, event_id, watch_id, reason, created_at) VALUES (1, 7, 1, 'watchlist', 101.0)")
+    db.execute("INSERT INTO watchlist (id, pattern, label, created_at) VALUES (1, 'AXJL*', 'Stolen', 5.0)")
+    db.execute("INSERT INTO jobs (id, name, created_at) VALUES (1, 'clip.mp4', 50.0)")
+    db.execute("INSERT INTO settings (key, value) VALUES ('retention_days', '7')")
+    db.close()
+
+
+def test_migration_from_v1_keeps_data_and_adds_v2_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / "v1.db"
+    _v1_db(path)
+    st = Store(path)
+    try:
+        assert st._q("PRAGMA user_version")[0][0] == 2
+        cols = {r["name"] for r in st._q("PRAGMA table_info(events)")}
+        assert {"image_w", "image_h", "vehicle_rgb"} <= cols
+        cams = st.list_cameras()
+        assert [(c["id"], c["name"], c["source"], c["enabled"], c["loop"]) for c in cams] == \
+            [(1, "Gate", "rtsp://gate", True, False), (2, "Drive", "0", False, True)]
+        assert cams[0]["config"] == {"zone": [0, 0, 1, 1]} and cams[0]["created_at"] == 10.0
+        e = st.get_event(7)
+        assert e["plate"] == "AXJL595" and e["chars"] == [0.9, 0.8] and e["box"] == [1, 2, 3, 4]
+        assert e["note"] == "kept" and e["dwell"] == 60.0 and e["frame_url"] == "/media/1970-01-01/7-frame.jpg"
+        assert e["image_w"] is None and e["image_h"] is None and e["vehicle_rgb"] is None
+        assert e["alert_count"] == 1 and e["alert_reasons"] == ["watchlist"]
+        assert st.list_watch()[0]["hits"] == 1 and st.get_job(1)["name"] == "clip.mp4"
+        assert st.settings()["retention_days"] == 7
+        # AUTOINCREMENT, seeded past every id a stored visit uses (the deleted camera 3 too)
+        assert "AUTOINCREMENT" in st._q("SELECT sql FROM sqlite_master WHERE name='cameras'")[0][0].upper()
+        assert st.add_camera("New", "rtsp://new") == 4
+        assert st.search(camera_id=4)[1] == 0
+    finally:
+        st.close()
+    again = Store(path)                                   # idempotent: a second open changes nothing
+    try:
+        assert again._q("PRAGMA user_version")[0][0] == 2
+        assert [c["id"] for c in again.list_cameras()] == [1, 2, 4] and again.search()[1] == 2
+        assert again.add_camera("Newer", "1") == 5
+    finally:
+        again.close()
+    raw = sqlite3.connect(str(path))
+    assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='cameras_v2'").fetchone()[0] == 0
+    raw.close()
+
+
+def test_migration_failure_leaves_v1_untouched(tmp_path, monkeypatch):
+    import sqlite3
+
+    from platescan import store as storemod
+    path = tmp_path / "v1.db"
+    _v1_db(path)
+    monkeypatch.setattr(storemod, "CAMERAS_V2", "CREATE TABLE cameras_v2 (this is not sql")
+    with pytest.raises(sqlite3.OperationalError):
+        Store(path)
+    raw = sqlite3.connect(str(path))
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert "image_w" not in {r[1] for r in raw.execute("PRAGMA table_info(events)")}
+    assert raw.execute("SELECT COUNT(*) FROM cameras").fetchone()[0] == 2
+    raw.close()
+
+
+def test_camera_ids_are_never_reused(st):
+    a = st.add_camera("A", "0")
+    b = st.add_camera("B", "1")
+    assert st.delete_camera(b)
+    assert st.add_camera("C", "2") == b + 1               # not b again: b's visits stay b's
+    assert st.delete_camera(a) and st._q("PRAGMA user_version")[0][0] == 2
+
+
+def test_events_carry_image_size_rgb_region_name_and_alerts(st):
+    i = ev(st, region="CA-ON", image_w=1920, image_h=1080, vehicle_rgb=(200, 30, 40), chars=[0.9, 0.5])
+    j = ev(st, "ZZZZ999", t=2000.0, region="XX-NONE")
+    w = st.add_watch("AXJL*", "Stolen")
+    st.add_alert(i, w, "watchlist")
+    st.add_alert(i, None, "unlisted")
+    st.add_alert(i, w + 1, "watchlist")
+    e = st.get_event(i)
+    assert e["image_w"] == 1920 and e["image_h"] == 1080 and e["vehicle_rgb"] == [200, 30, 40]
+    assert e["region_name"] == "Ontario" and st.get_event(j)["region_name"] is None
+    assert e["alert_count"] == 3 and e["alert_reasons"] == ["unlisted", "watchlist"]
+    other = st.get_event(j)
+    assert other["alert_count"] == 0 and other["alert_reasons"] == []
+    rows = {r["id"]: r for r in st.search()[0]}
+    assert rows[i]["alert_count"] == 3 and rows[j]["alert_count"] == 0
+    assert st.search(alerts_only=True)[0][0]["alert_reasons"] == ["unlisted", "watchlist"]
+    s = st.plate_summary("AXJL595")
+    assert s["alerts"] == 3 and s["events"][0]["alert_count"] == 3
+    assert st.recent_visit("AXJL595", "photo", None, since=0)["alert_count"] == 3
+    al = st.list_alerts()
+    assert all(a["chars"] == [0.9, 0.5] for a in al) and len(al) == 3
+
+
+def test_event_reads_are_one_query_each(st, monkeypatch):
+    for n in range(20):
+        i = ev(st, f"AB{n:03d}CD", t=1000.0 + n)
+        st.add_alert(i, None, "unlisted")
+    calls = []
+    real = st._q
+    monkeypatch.setattr(st, "_q", lambda sql, args=(): calls.append(sql) or real(sql, args))
+    rows, total = st.search(limit=50)
+    assert total == 20 and all(r["alert_count"] == 1 for r in rows)
+    assert len(calls) == 2                                # the count and the page, not one per event
+    calls.clear()
+    st.plate_summary("AB001CD")
+    assert len(calls) == 2                                # the events and the plate's alert total
+
+
+def test_stats_with_clock_aligned_edges(st):
+    for t in (100.0, 159.9, 160.0, 299.0, 300.0, 50.0):
+        ev(st, t=t)
+    s = st.stats(edges=[100.0, 160.0, 220.0, 300.0])
+    assert s["since"] == 100.0 and s["until"] == 300.0 and s["total"] == 4
+    assert [(b["t"], b["n"]) for b in s["series"]] == [(100.0, 2), (160.0, 1), (220.0, 1)]
+    assert len(st.stats(since=0.0, until=600.0, buckets=6)["series"]) == 6   # equal slices still work

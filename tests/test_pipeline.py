@@ -166,3 +166,20 @@ def test_describe_raising_leaves_vehicle_none(tmp_path, monkeypatch, caplog):
         [res] = r.analyze(img(), "photo")
     assert res.vehicle is None
     assert any("vehicle attributes unavailable" in m for m in caplog.messages)
+
+
+def test_saved_event_records_image_size_and_vehicle_rgb(tmp_path):
+    st = Store(tmp_path / "db.sqlite")
+    r = Recognizer(FakeReader([read("AXJL595")]), reg(tmp_path), FakeVehicles())
+    big = np.full((1500, 2000, 3), (40, 40, 200), np.uint8)
+    big[150:175, 100:180] = 250
+    res = r.analyze(big, "photo")
+    [eid] = r.save(st, res, big, "photo", when=1000.0)
+    e = st.get_event(eid)
+    assert (e["image_w"], e["image_h"]) == (2000, 1500)          # the box's space, not the saved frame's
+    import cv2
+    assert cv2.imread(str(st.media_dir / e["frame_path"])).shape[1] == 1280
+    assert e["box"] == [100, 150, 180, 175]
+    assert e["vehicle_color"] == "red" and e["vehicle_rgb"] == list(res[0].vehicle.rgb)
+    assert len(e["vehicle_rgb"]) == 3 and all(isinstance(v, int) for v in e["vehicle_rgb"])
+    assert r.event_fields(res[0], "photo", 1.0)["image_w"] is None   # no image given: unknown
