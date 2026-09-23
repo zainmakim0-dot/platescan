@@ -521,3 +521,15 @@ def test_a_plate_one_agreeing_read_short_gets_extra_settle_passes():
     for i in range(40):                               # no emerging agreement: settles as before
         w2.process_frame(f, now=i * 0.1)
     assert w2.reads_run == w2.settle_reads
+
+
+def test_a_recurring_strong_misread_in_a_confirmed_plates_box_does_not_build_up_across_expiries():
+    # the demo lot's MXR113 (0.91) over a confirmed MXHR133: it expires between sightings, and
+    # carried reads would let it reach min_frames agreement and confirm as a second plate
+    seen = []
+    cycle = [[r("ABC1234"), r("XBC1Z94")]] + [[r("ABC1234")]] * 3
+    w = watcher([[r("ABC1234")]] * 3 + cycle * 4, min_frames=3, forget_after=1.5,
+                on_confirm=lambda t, res, f, now: seen.append(res.key) or 1)
+    for i in range(3 + 4 * len(cycle)):
+        w.process_frame(frame(), now=float(i))
+    assert seen == ["ABC1234"]

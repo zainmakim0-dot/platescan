@@ -376,7 +376,14 @@ class Watcher:
     def _carry(self, r: PlateRead) -> list[PlateRead]:
         """Reads of a recently expired unconfirmed track at this read's box, if the texts are
         compatible (within one edit). A plate the detector finds only now and then expires
-        between sightings; its agreement then continues instead of starting over."""
+        between sightings; its agreement then continues instead of starting over.
+
+        Not in a confirmed plate's box: a read there that contradicts it (see _match) is
+        usually a misread of it, e.g. the demo lot's MXR113 over MXHR133, and must not build
+        up agreement across expiries."""
+        if any(t.confirmed and (_iou(r.box, t.box) > 0.3 or _overlap_of_smaller(r.box, t.box) > 0.6)
+               for t in self._tracks):
+            return []
         text = clean_plate(r.text)
         for i in range(len(self._carried) - 1, -1, -1):
             _, box, reads = self._carried[i]
