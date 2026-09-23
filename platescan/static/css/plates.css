@@ -1,1 +1,360 @@
-/* plates view: styles owned by static/js/views/plates.js. Shared components live in app.css. */
+/* plates view (/plates) and plate detail (/plates/:plate): styles owned by
+   static/js/views/plates.js and plate.js. Shared components live in app.css. */
+
+/* ---- shared by both views ---- */
+.v-plates .ps-vehicle, .v-plate .ps-vehicle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ================================================================== */
+/* /plates: filters                                                    */
+/* ================================================================== */
+.v-plates { display: grid; gap: 24px; max-width: 1240px; }
+
+.pl-filters {
+  display: grid;
+  gap: 20px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--road-2);
+}
+
+.pl-search {
+  display: grid;
+  grid-template-columns: minmax(0, 720px) auto;
+  justify-content: start;
+  align-items: start;
+  gap: 12px 28px;
+}
+.pl-q-box { position: relative; }
+.pl-q-box > .icon {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  width: 22px;
+  height: 22px;
+  transform: translateY(-50%);
+  color: var(--fog);
+  pointer-events: none;
+}
+.v-plates .pl-q-input {
+  min-height: 52px;
+  padding-left: 46px;
+  font: 600 22px/1 var(--font-display);
+  letter-spacing: .05em;
+  font-variant-numeric: tabular-nums;
+}
+.v-plates .pl-q-input:not(:placeholder-shown) { text-transform: uppercase; }
+.v-plates .pl-q-input::placeholder { font: 400 17px/1 var(--font-body); letter-spacing: 0; }
+/* The switch sits level with the input, under the field's label. */
+.pl-lookalike { margin-top: 33px; }
+
+.pl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 32px;
+}
+.pl-when { min-width: 0; margin: 0; padding: 0; border: 0; }
+.pl-when legend, .pl-mini > span {
+  padding: 0;
+  margin-bottom: 6px;
+  color: var(--fog);
+  font-size: 13px;
+}
+.pl-mini { display: grid; gap: 6px; min-width: 0; }
+.pl-mini > span { margin-bottom: 0; }
+
+/* time presets: one segmented control of radios */
+.pl-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--road);
+}
+.pl-seg-item { position: relative; display: flex; }
+.pl-seg-item input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.pl-seg-item span {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--fog);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pl-seg-item:hover span { color: var(--ink); }
+.pl-seg-item input:checked + span {
+  background: var(--road-3);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-seg-item input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 1px; }
+
+.pl-more { display: none; }
+
+.pl-custom { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.pl-custom input { width: 172px; }
+
+.pl-selects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+.pl-selects select { min-width: 150px; }
+.pl-alerts { align-self: flex-end; }
+
+/* ================================================================== */
+/* /plates: results                                                    */
+/* ================================================================== */
+.pl-results { display: grid; gap: 12px; min-width: 0; }
+.pl-body { min-width: 0; }
+.pl-results[aria-busy="true"] .pl-table-wrap { opacity: .6; }
+
+.pl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.pl-head-main, .pl-head-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.pl-count { font-size: 30px; font-variant-numeric: tabular-nums; }
+.pl-exports { display: flex; flex-wrap: wrap; gap: 4px; }
+.pl-pager { display: flex; align-items: center; gap: 8px; }
+.pl-range { margin-right: 4px; color: var(--fog); }
+.pl-pager .btn .icon { margin: 0 -4px; }
+
+/* positioned, so visually hidden text in off-screen cells stays inside the scroller */
+.pl-table-wrap { position: relative; }
+.pl-table td { padding-top: 10px; padding-bottom: 10px; }
+.pl-table th.c-crop, .pl-table td.c-crop { width: 88px; min-width: 76px; padding-right: 0; }
+.pl-crop {
+  display: block;
+  width: 64px;
+  max-width: none;
+  height: auto;
+  max-height: 40px;
+  border-radius: 4px;
+  background: var(--road-3);
+  object-fit: contain;
+}
+.pl-crop-none { height: 24px; border: 1.5px dashed var(--line); background: none; }
+.pl-hit { cursor: pointer; }
+.pl-hit:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.pl-hit:focus-visible td { background: var(--tint); }
+.pl-hit .c-when time { display: block; }
+.pl-ago { display: block; color: var(--fog); font-size: 13px; }
+
+/* ================================================================== */
+/* /plates/:plate                                                      */
+/* ================================================================== */
+.v-plate { display: grid; gap: 28px; max-width: 1240px; }
+
+.pd-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px 48px;
+}
+.pd-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 36px;
+  margin: 0;
+}
+.pd-facts > div { display: grid; gap: 2px; align-content: start; }
+.pd-facts dt { color: var(--fog); font-size: 13px; }
+.pd-facts dd {
+  margin: 0;
+  font: 600 22px/1.15 var(--font-display);
+  letter-spacing: .01em;
+  font-variant-numeric: tabular-nums;
+}
+.v-plate .pd-unread .tick { visibility: hidden; }
+.pd-ago { display: block; color: var(--fog); font: 400 13px/1.4 var(--font-body); letter-spacing: 0; }
+
+/* the plate's record, watch rules and vehicle: one band, three parts */
+.pd-about {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 12px;
+  background: var(--road-2);
+}
+.pd-side-part {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px 20px 20px;
+}
+.pd-side-part + .pd-side-part { border-left: 1px solid var(--line); }
+.pd-side-part h2 { font-size: 17px; }
+.pd-side-part .hint { color: var(--fog); font-size: 13px; }
+.pd-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.pd-rules { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.pd-rules li { display: grid; gap: 8px; }
+.pd-watched { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); }
+.pd-watched .icon { width: 20px; height: 20px; margin-top: 1px; color: var(--amber); }
+.pd-watched strong { font-weight: 500; }
+
+/* timeline */
+.pd-timeline { display: grid; gap: 8px; min-width: 0; }
+.pd-timeline-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.pd-timeline-head h2:focus { outline: none; }
+.pd-timeline-head h2:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.pd-none { padding: 4px 0; }
+.pd-day { display: grid; gap: 8px; }
+.pd-day-label { margin-top: 12px; color: var(--fog); font-size: 17px; }
+.pd-entries { display: grid; margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--road-2); overflow: hidden; }
+.pd-entry {
+  display: grid;
+  grid-template-columns: 96px 208px minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  padding: 16px 20px;
+}
+.pd-entry + .pd-entry { border-top: 1px solid var(--line); }
+.pd-when time {
+  display: block;
+  font: 600 22px/1.1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.pd-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--road-3);
+  cursor: zoom-in;
+}
+.pd-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pd-frame:hover img { opacity: .88; }
+.pd-frame-none {
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--line);
+  background: none;
+  color: var(--fog);
+  font-size: 13px;
+  cursor: default;
+}
+.pd-entry-body { display: grid; gap: 10px; min-width: 0; }
+.pd-read { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.pd-crop {
+  display: block;
+  width: auto;
+  height: 40px;
+  max-width: 160px;
+  border-radius: 6px;
+  background: var(--road-3);
+}
+.pd-corrected {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fog);
+  font-size: 13px;
+}
+.pd-corrected .icon { width: 16px; height: 16px; }
+.pd-note {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--tint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pd-note-label { margin-right: 8px; color: var(--fog); font-size: 13px; }
+.pd-actions { margin-top: 2px; }
+
+/* the full-size frame, with the plate box drawn over it */
+.dialog.pd-frame-dialog { width: min(1120px, calc(100vw - 32px)); }
+.pd-frame-stage { text-align: center; line-height: 0; }
+/* As wide as the dialog allows, but never taller than the screen leaves room for. */
+.pd-frame-fit {
+  --ar: 1.7778;
+  position: relative;
+  display: inline-block;
+  width: min(100%, calc((100dvh - 240px) * var(--ar)));
+}
+.pd-frame-fit img {
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  border-radius: 8px;
+}
+.pd-frame-box { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.pd-frame-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.pd-frame-dialog dl.pairs dt { color: var(--fog-raised); }
+
+.dialog .pd-plate-input {
+  font: 600 22px/1 var(--font-display);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.pd-missing-body { display: grid; gap: 8px; }
+.pd-missing-body > p:not(.pd-watched) { color: var(--fog); }
+
+/* ---- narrower screens ---- */
+@media (max-width: 1099px) {
+  .pd-entry { grid-template-columns: 88px 168px minmax(0, 1fr); gap: 16px; }
+}
+@media (max-width: 899px) {
+  .pd-about { grid-template-columns: minmax(0, 1fr); }
+  .pd-side-part + .pd-side-part { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 599px) {
+  .v-plates { gap: 20px; }
+  .pl-filters { gap: 16px; padding: 16px; }
+  .pl-search { grid-template-columns: minmax(0, 1fr); }
+  .pl-lookalike { margin-top: -4px; }
+  .pl-more { display: inline-flex; justify-self: start; }
+  .pl-filters:not(.is-open) .pl-row { display: none; }
+  .pl-row { display: grid; gap: 16px; }
+  .pl-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pl-seg-item span { min-height: 36px; padding: 0 6px; }
+  .pl-custom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pl-custom input { width: 100%; }
+  .pl-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pl-selects select { min-width: 0; }
+  .pl-alerts { grid-column: 1 / -1; }
+  .pl-count { font-size: 22px; }
+  .pl-head-side, .pl-pager { width: 100%; }
+  .pl-range { margin-right: auto; }
+
+  .v-plate { gap: 24px; }
+  .pd-head { gap: 16px; }
+  .pd-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; width: 100%; }
+  .pd-facts dd { font-size: 17px; }
+  .pd-side-part { padding: 14px 16px 16px; }
+  .pd-entry { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 14px 16px; }
+  .pd-when { display: flex; align-items: baseline; gap: 10px; }
+  .pd-when time { font-size: 20px; }
+  .pd-when .pd-ago { display: inline; }
+}
