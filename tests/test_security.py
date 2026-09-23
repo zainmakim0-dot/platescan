@@ -16,10 +16,13 @@ from platescan.services import Paths, Services, validate_settings
 REMOTE = ("192.168.1.50", 5000)
 LOCAL = ("127.0.0.1", 5000)
 LOCAL_URL = "http://127.0.0.1:8765"  # the Host a browser on this Mac sends
+LAN_IP = "192.168.1.121"             # this Mac's LAN address in these tests
+REMOTE_URL = f"http://{LAN_IP}:8765"  # the Host a phone on the LAN sends
 
 
 @pytest.fixture
-def svc(tmp_path):
+def svc(tmp_path, monkeypatch):
+    monkeypatch.setattr(security, "lan_addresses", lambda: [LAN_IP])
     made = []
 
     def make(sub="a", code="ABCD2345"):
@@ -76,7 +79,7 @@ def test_check_code_forgives_dash_space_case_and_rejects_non_ascii():
 
 def test_lan_mode_requires_login_for_remote_clients(svc):
     app = create_app(svc(), lan=True)
-    remote = TestClient(app, client=REMOTE)
+    remote = TestClient(app, client=REMOTE, base_url=REMOTE_URL)
     r = remote.get("/api/health", follow_redirects=False)
     assert r.status_code == 401
     assert remote.get("/plates", follow_redirects=False).headers["location"].startswith("/login")
@@ -90,14 +93,14 @@ def test_lan_mode_requires_login_for_remote_clients(svc):
 
 def test_login_cookie_flags(svc):
     for https in (False, True):
-        remote = TestClient(create_app(svc(f"h{https}"), lan=True, https=https), client=REMOTE)
+        remote = TestClient(create_app(svc(f"h{https}"), lan=True, https=https), client=REMOTE, base_url=REMOTE_URL)
         cookie = remote.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).headers["set-cookie"]
         assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=2592000" in cookie
         assert ("Secure" in cookie) is https
 
 
 def test_guarded_responses_by_kind(svc):
-    remote = TestClient(create_app(svc(), lan=True), client=REMOTE)
+    remote = TestClient(create_app(svc(), lan=True), client=REMOTE, base_url=REMOTE_URL)
     assert remote.get("/media/x.jpg").status_code == 401
     assert remote.post("/api/alerts/ack", json={}).status_code == 401
     assert remote.delete("/api/data").status_code == 401
@@ -110,7 +113,7 @@ def test_guarded_responses_by_kind(svc):
 
 
 def test_login_never_redirects_off_site(svc):
-    remote = TestClient(create_app(svc(), lan=True), client=REMOTE)
+    remote = TestClient(create_app(svc(), lan=True), client=REMOTE, base_url=REMOTE_URL)
     for nxt in ("//evil.example", "https://evil.example", "/\\evil.example", "/\t/evil.example", "evil", "/login"):
         r = remote.post("/login", data={"code": "ABCD2345", "next": nxt}, follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == "/", nxt
@@ -130,7 +133,7 @@ def test_login_form_post_under_the_csrf_check(svc):
 
 
 def test_login_body_is_capped(svc):
-    remote = TestClient(create_app(svc(), lan=True), client=REMOTE)
+    remote = TestClient(create_app(svc(), lan=True), client=REMOTE, base_url=REMOTE_URL)
     r = remote.post("/login", content=b"code=" + b"A" * 100_000,
                     headers={"Content-Type": "application/x-www-form-urlencoded"})
     assert r.status_code == 413
@@ -150,14 +153,14 @@ def test_loopback_is_exempt_and_default_has_no_guard(svc):
 def test_loopback_exemption_is_not_spoofable(svc):
     app = create_app(svc(), lan=True)
     # the default TestClient peer name is not an address, so it gets no exemption
-    assert TestClient(app).get("/api/health").status_code == 401
+    assert TestClient(app, base_url=REMOTE_URL).get("/api/health").status_code == 401
     # a forwarding header never grants loopback, and a proxied loopback request loses it
     spoof = TestClient(app, client=REMOTE, base_url=LOCAL_URL, headers={"X-Forwarded-For": "127.0.0.1"})
     assert spoof.get("/api/health").status_code == 401
     for h in ({"X-Forwarded-For": "203.0.113.9"}, {"Forwarded": "for=203.0.113.9"}, {"X-Real-IP": "203.0.113.9"}):
         assert TestClient(app, client=LOCAL, base_url=LOCAL_URL, headers=h).get("/api/health").status_code == 401
     # DNS rebinding: a page on another name that resolves to 127.0.0.1 is not this Mac's browser tab
-    assert TestClient(app, client=LOCAL, base_url="http://evil.example:8765").get("/api/health").status_code == 401
+    assert TestClient(app, client=LOCAL, base_url="http://evil.example:8765").get("/api/health").status_code == 403
 
 
 def test_is_loopback():
@@ -168,12 +171,12 @@ def test_is_loopback():
 
 
 def test_login_rate_limit(svc):
-    remote = TestClient(create_app(svc(), lan=True), client=("192.168.1.77", 5000))
+    remote = TestClient(create_app(svc(), lan=True), client=("192.168.1.77", 5000), base_url=REMOTE_URL)
     codes = [remote.post("/login", data={"code": "NOPE9999"}).status_code for _ in range(11)]
     assert codes[:10] == [200] * 10 and codes[10] == 429
     # even the right code waits, and another address is not affected
     assert remote.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).status_code == 429
-    other = TestClient(remote.app, client=("192.168.1.78", 5000))
+    other = TestClient(remote.app, client=("192.168.1.78", 5000), base_url=REMOTE_URL)
     assert other.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).status_code == 303
 
 
@@ -185,7 +188,7 @@ def test_rate_limit_window_expires():
 
 
 def test_no_access_code_means_no_remote_login(svc):
-    remote = TestClient(create_app(svc(code=None), lan=True), client=REMOTE)
+    remote = TestClient(create_app(svc(code=None), lan=True), client=REMOTE, base_url=REMOTE_URL)
     assert remote.post("/login", data={"code": ""}, follow_redirects=False).status_code == 200
     assert remote.get("/api/health").status_code == 401
 
@@ -340,9 +343,9 @@ def test_rate_limit_table_is_capped_and_sweeps_are_rare(monkeypatch):
 def test_login_answers_429_at_the_global_cap(svc):
     app = create_app(svc(), lan=True)
     for i in range(10):
-        c = TestClient(app, client=(f"192.168.2.{i}", 5000))
+        c = TestClient(app, client=(f"192.168.2.{i}", 5000), base_url=REMOTE_URL)
         assert [c.post("/login", data={"code": "NOPE9999"}).status_code for _ in range(10)] == [200] * 10
-    fresh = TestClient(app, client=("192.168.3.1", 5000))
+    fresh = TestClient(app, client=("192.168.3.1", 5000), base_url=REMOTE_URL)
     assert fresh.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).status_code == 429
     assert TestClient(app, client=LOCAL, base_url=LOCAL_URL).get("/api/health").status_code == 200
 
@@ -401,3 +404,125 @@ def test_main_lan_https_and_new_code(monkeypatch, tmp_path, capsys):
     new = s3.settings()["access_code"]
     assert new != code and canonical_code(new) == new and f"New access code: {new[:4]}-{new[4:]}" in capsys.readouterr().out
     assert ran3["app"].state.lan is False and "ssl_certfile" not in ran3
+
+
+# -- server batch: LAN Host allowlist ------------------------------------------------------
+
+def test_lan_mode_answers_only_at_its_own_names(svc, monkeypatch):
+    monkeypatch.setattr(security.socket, "gethostname", lambda: "Studio-Mac.home.arpa")
+    app = create_app(svc(), lan=True, allow_hosts=["platescan.example", "fd00::5"])
+    remote = TestClient(app, client=REMOTE, base_url=REMOTE_URL)
+    for host in (f"{LAN_IP}:8765", LAN_IP, "studio-mac.local:8765", "STUDIO-MAC.LOCAL", "localhost:8765",
+                 "127.0.0.1:8765", "[::1]:8765", "platescan.example:8765", "[fd00::5]:8765"):
+        assert remote.get("/api/health", headers={"Host": host}).status_code == 401, host   # past the Host check
+    for host in ("evil.example", "evil.example:8765", "192.168.1.122:8765", "studio-mac.local.evil.example",
+                 "studio-mac", "studio-mac.home.arpa", f"{LAN_IP}.nip.io", "10.0.0.4"):
+        r = remote.get("/api/health", headers={"Host": host})
+        assert r.status_code == 403 and "--allow-host" in r.json()["detail"], host
+    page = remote.get("/", headers={"Host": "evil.example"}, follow_redirects=False)
+    assert page.status_code == 403 and page.headers["content-type"].startswith("text/html")
+    assert remote.get("/login", headers={"Host": "evil.example"}).status_code == 403
+    # a browser tab on this Mac is still trusted at a loopback name, and only there
+    assert TestClient(app, client=LOCAL, base_url=LOCAL_URL).get("/api/health").status_code == 200
+    assert TestClient(app, client=LOCAL, base_url="http://studio-mac.local:8765").get("/api/health").status_code == 401
+
+
+def test_rebinding_page_cannot_spend_the_sign_in_limit(svc):
+    app = create_app(svc(), lan=True)
+    for i in range(12):                              # more than enough tries to hit the global cap of 100...
+        evil = TestClient(app, client=(f"192.168.4.{i}", 5000), base_url="http://evil.example:8765")
+        assert {evil.post("/login", data={"code": "NOPE9999"}).status_code for _ in range(10)} == {403}
+    phone = TestClient(app, client=REMOTE, base_url=REMOTE_URL)     # ...but none of them counted
+    assert phone.post("/login", data={"code": "ABCD2345"}, follow_redirects=False).status_code == 303
+
+
+def test_host_parser_is_strict():
+    from platescan.security import host_name
+    good = {"localhost": "localhost", "LOCALHOST:8765": "localhost", "127.0.0.1": "127.0.0.1",
+            "192.168.1.121:65535": "192.168.1.121", "[::1]:8765": "::1", "[0:0::1]": "::1",
+            "studio-mac.local": "studio-mac.local", "a.b-c.d": "a.b-c.d"}
+    for value, name in good.items():
+        assert host_name(value) == name, value
+    for bad in ("", None, "user@localhost", "user:pw@localhost:8765", "localhost/x", "localhost?x", "localhost#x",
+                "localhost, evil.example", "localhost,evil.example", "localhost:", "localhost:abc", "localhost:99999",
+                "localhost:8765:1", "::1", "[::1", "[::1]x", "[zz::1]", "[fe80::1%25en0]", " localhost", "localhost ",
+                "local host", "localhost\n", "-bad.example", "bad-.example", "a..b", "localhost.", "*.local",
+                "loc\x00alhost", "under_score.local", "127.0.0.1\\@evil.example"):
+        assert host_name(bad) is None, repr(bad)
+
+
+@pytest.mark.parametrize("lan", [False, True])
+def test_a_repeated_or_malformed_host_is_refused(svc, lan):
+    import asyncio
+
+    app = create_app(svc(f"d{lan}"), lan=lan)
+    mw = app.build_middleware_stack()                 # the outermost layer is the Host check
+
+    def status(headers):
+        scope = {"type": "http", "method": "GET", "path": "/api/health", "raw_path": b"/api/health",
+                 "query_string": b"", "headers": headers, "client": LOCAL, "server": ("127.0.0.1", 8765),
+                 "scheme": "http", "http_version": "1.1", "root_path": "", "app": app}
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        asyncio.run(mw(scope, receive, send))
+        return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+    assert status([(b"host", b"127.0.0.1:8765")]) == 200
+    assert status([(b"host", b"127.0.0.1:8765"), (b"host", b"evil.example")]) == 403
+    assert status([(b"host", b"127.0.0.1:8765"), (b"host", b"127.0.0.1:8765")]) == 403
+    assert status([]) == 403
+    assert status([(b"host", b"user@127.0.0.1:8765")]) == 403
+    assert status([(b"host", b"127.0.0.1:8765/x")]) == 403
+
+
+def test_default_mode_answers_extra_names_too(svc):
+    app = create_app(svc(), allow_hosts=["platescan.test"])
+    c = TestClient(app, client=LOCAL, base_url="http://platescan.test:8765")
+    assert c.get("/api/health").status_code == 200
+    assert TestClient(app, client=LOCAL, base_url="http://other.test:8765").get("/api/health").status_code == 403
+    with pytest.raises(ValueError):
+        create_app(svc("b"), allow_hosts=["not a/name"])
+
+
+def test_lan_names_follow_a_new_address_but_look_rarely(svc, monkeypatch):
+    app = create_app(svc(), lan=True)
+    c = TestClient(app, client=REMOTE, base_url="http://10.0.0.9:8765")
+    looks = []
+    monkeypatch.setattr(security, "lan_addresses", lambda: looks.append(1) or ["10.0.0.9"])
+    now = [1000.0]
+    monkeypatch.setattr(security.time, "monotonic", lambda: now[0])
+    assert c.get("/api/health").status_code == 401    # builds the middleware: the first look
+    assert looks == [1]
+    assert c.get("/api/health", headers={"Host": "10.0.0.9:8765"}).status_code == 401
+    now[0] += 1
+    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 403
+    monkeypatch.setattr(security, "lan_addresses", lambda: looks.append(1) or ["10.0.0.7"])
+    now[0] += 5
+    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 403   # looked < 30 s ago
+    assert len(looks) == 1
+    now[0] += security.HOSTS_REFRESH_S
+    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 401   # the Mac moved networks
+    assert len(looks) == 2 and c.get("/api/health", headers={"Host": "evil.example"}).status_code == 403
+    assert len(looks) == 2                              # no new look within the window
+
+
+def test_main_allow_host(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(security, "lan_addresses", lambda: [LAN_IP])
+    s, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--allow-host", "Platescan.Example",
+                       "--allow-host", "cam.lan:8765")
+    app = ran["app"]
+    for base in ("http://platescan.example:8765", "http://cam.lan:8765", REMOTE_URL):
+        assert TestClient(app, client=REMOTE, base_url=base).get("/api/health").status_code == 401, base
+    assert TestClient(app, client=REMOTE, base_url="http://other.example").get("/api/health").status_code == 403
+    s2, ran2 = _run_main(monkeypatch, tmp_path, "--host", "100.64.1.2")   # a specific address is answered at
+    assert TestClient(ran2["app"], client=REMOTE, base_url="http://100.64.1.2:8765").get(
+        "/api/health").status_code == 401
+    with pytest.raises(SystemExit):
+        _run_main(monkeypatch, tmp_path, "--allow-host", "evil.example/x")
+    assert "not a host name" in capsys.readouterr().err

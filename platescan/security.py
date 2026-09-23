@@ -4,8 +4,10 @@ A browser tab on this Mac is always trusted. Anyone else must enter the access c
 the browser then holds a signed, expiring cookie. The code (in settings) and the signing
 secret (data/tls/session.key) stay in data/. Changing the code signs every device out.
 
-Without LAN mode the server only listens on loopback, and LoopbackHostOnly refuses any
-request addressed to another name (a web page that DNS-rebinds its name to 127.0.0.1).
+Every request must also be addressed (its Host header) to a name platescan answers at, so a
+web page that DNS-rebinds its own name to this Mac never reaches a route: without LAN mode
+the server only listens on loopback and LoopbackHostOnly accepts loopback names; in LAN mode
+LanHostOnly also accepts this Mac's LAN addresses, <name>.local and --allow-host names.
 """
 from __future__ import annotations
 
@@ -14,14 +16,16 @@ import hmac
 import html
 import ipaddress
 import os
+import re
 import secrets
 import socket
 import subprocess
 import time
 from collections import deque
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote
 
+import anyio
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -40,6 +44,12 @@ OPEN_PREFIXES = ("/static/",)  # the login page's icon and fonts; nothing in it 
 FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
                       "via", "cf-connecting-ip", "true-client-ip")
 LOOPBACK_NAMES = {"localhost"}
+HOSTS_REFRESH_S = 30.0  # LAN mode: how often an unknown Host may trigger a new look at this Mac's addresses
+# A Host header is a name or a bracketed IPv6 address, then an optional port: nothing else
+# (no userinfo, path, list, or bare IPv6).
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+HOST_RE = re.compile(rf"(?:(?P<name>{_LABEL}(?:\.{_LABEL})*)|\[(?P<ip6>[0-9a-f:.]+)\])(?::(?P<port>[0-9]{{1,5}}))?",
+                     re.IGNORECASE)
 OPENSSL = "openssl"
 CERT_DAYS = 825  # the longest validity Apple platforms accept for a TLS server certificate
 
@@ -94,12 +104,50 @@ def is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
-def _loopback_name(host_header: str) -> bool:
+def host_name(value: str | None) -> str | None:
+    """The name a Host header addresses, lower case, without brackets or port. None unless the
+    header is exactly `name[:port]` or `[IPv6][:port]` with a port up to 65535."""
+    m = HOST_RE.fullmatch(value or "")
+    if m is None or (m["port"] and int(m["port"]) > 65535):
+        return None
+    if m["ip6"] is None:
+        return m["name"].lower()
     try:
-        name = (urlsplit("//" + host_header).hostname or "").lower()
+        return str(ipaddress.IPv6Address(m["ip6"]))
     except ValueError:
-        return False
-    return name in LOOPBACK_NAMES or is_loopback(name)
+        return None
+
+
+def request_host(scope) -> str | None:
+    """The request's Host name (see host_name); None when it is missing, malformed or sent twice."""
+    values = [v for k, v in scope.get("headers") or () if k.lower() == b"host"]
+    return host_name(values[0].decode("latin-1")) if len(values) == 1 else None
+
+
+def _loopback_name(name: str | None) -> bool:
+    return name is not None and (name in LOOPBACK_NAMES or is_loopback(name))
+
+
+def allowed_host(value: str) -> str:
+    """A name given with --allow-host (a bare IPv6 address too), as host_name has it;
+    ValueError if it is not a host name."""
+    value = value.strip()
+    try:
+        return str(ipaddress.IPv6Address(value))
+    except ValueError:
+        pass
+    name = host_name(value)
+    if name is None:
+        raise ValueError(f"{value!r} is not a host name")
+    return name
+
+
+def local_names() -> set[str]:
+    """Names this Mac is reached by from the LAN: its addresses and <short hostname>.local."""
+    names = set(lan_addresses())
+    if short := socket.gethostname().split(".")[0].lower():
+        names.add(f"{short}.local")
+    return names
 
 
 def from_this_mac(conn: HTTPConnection) -> bool:
@@ -115,36 +163,72 @@ def from_this_mac(conn: HTTPConnection) -> bool:
         return False
     if any(h in conn.headers for h in FORWARDING_HEADERS):
         return False
-    return _loopback_name(conn.headers.get("host", ""))
+    return _loopback_name(request_host(conn.scope))
 
 
 WRONG_HOST = "platescan only answers at localhost or 127.0.0.1 on the Mac running it."
+WRONG_LAN_HOST = ("platescan doesn't answer at this name. Use an address it shows on the Mac running it, "
+                  "or start it with --allow-host NAME.")
 
 
 class LoopbackHostOnly:
-    """Without LAN mode: refuse every request whose Host is not a loopback name.
+    """Without LAN mode: refuse every request whose Host is not a loopback name (or a name
+    given with --allow-host).
 
     The server only listens on loopback then, so the peer is always this Mac, but a web page
     can DNS-rebind its own name to 127.0.0.1 and then read and write as a same-origin page.
     Its requests still carry its own name in Host, and that is what this refuses. Pure ASGI.
     """
+    message = WRONG_HOST
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, allow_hosts=()) -> None:
         self.app = app
+        self.extra = frozenset(allowed_host(h) for h in allow_hosts)
+
+    async def allows(self, name: str | None) -> bool:
+        return name is not None and (_loopback_name(name) or name in self.extra)
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] not in ("http", "websocket") or _loopback_name(HTTPConnection(scope).headers.get("host", "")):
+        if scope["type"] not in ("http", "websocket") or await self.allows(request_host(scope)):
             await self.app(scope, receive, send)
             return
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return
         if scope["path"].startswith("/api/"):
-            response = JSONResponse({"detail": WRONG_HOST}, status_code=403)
+            response = JSONResponse({"detail": self.message}, status_code=403)
         else:
-            response = HTMLResponse(f"<!doctype html><title>Wrong address</title><p>{WRONG_HOST}</p>",
+            response = HTMLResponse(f"<!doctype html><title>Wrong address</title><p>{html.escape(self.message)}</p>",
                                     status_code=403)
         await response(scope, receive, send)
+
+
+class LanHostOnly(LoopbackHostOnly):
+    """LAN mode: answer only at loopback names, this Mac's LAN addresses, <short hostname>.local
+    and --allow-host names; everything else is a 403 before sign-in, so a page that DNS-rebinds
+    its name to this Mac can't reach the API or spend the sign-in limit everyone shares.
+
+    The addresses are looked up again (off the event loop, at most every HOSTS_REFRESH_S) when
+    an unknown name arrives, so a Mac that joins another network is reachable at its new address.
+    """
+    message = WRONG_LAN_HOST
+
+    def __init__(self, app, allow_hosts=()) -> None:
+        super().__init__(app, allow_hosts)
+        self.names = frozenset(local_names())
+        self._looked = time.monotonic()
+
+    async def allows(self, name: str | None) -> bool:
+        if name is None:
+            return False
+        if await super().allows(name) or name in self.names:
+            return True
+        now = time.monotonic()
+        if now - self._looked < HOSTS_REFRESH_S:
+            return False
+        self._looked = now
+        self.names = frozenset(await anyio.to_thread.run_sync(local_names))
+        return name in self.names
 
 
 def _limit_key(ip: str) -> str:

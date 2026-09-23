@@ -13,7 +13,8 @@ from starlette.datastructures import Headers
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
-from .security import AccessMiddleware, Guard, LoopbackHostOnly, install_login_routes, load_secret
+from .security import (AccessMiddleware, Guard, LanHostOnly, LoopbackHostOnly, allowed_host, install_login_routes,
+                       load_secret)
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
@@ -68,10 +69,11 @@ class SameOriginWrites:
 
 
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
-               https: bool = False) -> FastAPI:
+               https: bool = False, allow_hosts=()) -> FastAPI:
     """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
-    code (see security.py); otherwise only requests addressed to a loopback name are answered.
-    `https`: the server runs with TLS (sign-in cookies get Secure)."""
+    code, and only requests addressed to this Mac's own names are answered (see security.py);
+    otherwise only requests addressed to a loopback name are. `allow_hosts`: more names to
+    answer at (--allow-host). `https`: the server runs with TLS (sign-in cookies get Secure)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if start:
@@ -82,6 +84,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
             if start:
                 services.stop()
 
+    allow_hosts = [allowed_host(h) for h in allow_hosts]  # a bad name fails here, not on the first request
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
     app.state.lan, app.state.https = lan, https
@@ -90,9 +93,11 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
         guard = Guard(load_secret(services.paths.tls / "session.key"),
                       lambda: services.settings().get("access_code"), https)
         install_login_routes(app, guard)
-        app.add_middleware(AccessMiddleware, guard=guard)  # outermost: runs before the CSRF check
+        app.add_middleware(AccessMiddleware, guard=guard)  # runs before the CSRF check
+        # outermost: a DNS-rebinding page never reaches sign-in (or its shared attempt limit)
+        app.add_middleware(LanHostOnly, allow_hosts=allow_hosts)
     else:
-        app.add_middleware(LoopbackHostOnly)  # outermost: DNS rebinding never reaches a route
+        app.add_middleware(LoopbackHostOnly, allow_hosts=allow_hosts)  # outermost: DNS rebinding never reaches a route
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 
@@ -138,6 +143,16 @@ def main() -> None:
                     help="serve HTTPS with a self-signed certificate (phone cameras need it)")
     ap.add_argument("--new-code", action="store_true",
                     help="make a new access code for phones and other computers (signs them all out)")
+
+    def host_arg(value: str) -> str:
+        try:
+            return allowed_host(value)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME", type=host_arg,
+                    help="also answer requests addressed to NAME (repeatable); by default only this Mac's "
+                         "own names and addresses are answered")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     # Any address but loopback lets other devices connect: they must then sign in.
@@ -162,7 +177,13 @@ def main() -> None:
             svc.store.add_camera(Path(args.camera).name if not args.camera.isdigit() else f"Camera {args.camera}",
                                  args.camera, loop=args.loop)
     svc.photo.reader.load()  # load the photo models now, not on the first scan
-    app = create_app(svc, start=True, lan=lan, https=args.https)
+    extra = list(args.allow_host)
+    if lan and args.host not in ("0.0.0.0", "::"):  # a specific address people will type: answer at it too
+        try:
+            extra.append(allowed_host(args.host))
+        except ValueError as e:
+            raise SystemExit(f"platescan: --host {e}") from None
+    app = create_app(svc, start=True, lan=lan, https=args.https, allow_hosts=extra)
     scheme = "https" if args.https else "http"
     here = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"platescan running at {scheme}://{here}:{args.port}")
