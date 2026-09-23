@@ -1,7 +1,7 @@
 """Continuous plate watcher for a fixed camera, a dashcam, a video file, or browser frames.
 
 Per frame: a cheap motion check first. When nothing moved and every plate in view is settled
-(confirmed, or read settle_reads times without confirming, and read since the last motion),
+(confirmed and read since the last motion, or given settle_reads read passes without confirming),
 OCR is skipped and the parked cars just stay "in view", re-verified every reverify_s; a car
 missed by max_misses re-verifies in a row is let go. Otherwise plates are read, matched to
 tracks, voted across frames, and confirmed once enough frames agree. Confirmation, periodic
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import threading
 import time
 from collections import Counter, deque
@@ -32,8 +33,8 @@ _ids = itertools.count(1)
 DIRECTION_WINDOW_S = 30.0  # direction is judged on this much recent history
 PARKED_AFTER_S = 30.0      # in view this long without moving: parked
 HISTORY_MAX = 240          # 30 s of reads at 8 fps
-_ENDS = 5                  # samples per end (and per chunk) for the medians direction compares
-_GARBLED = object()        # _match: a weak read that contradicts a confirmed plate at its box; drop it
+_ENDS = 16                 # max samples per end (and per chunk) in the medians direction compares
+STILL_SIZE = 1.25          # an old track is still while its plate's linear size stays within this factor
 _URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
 
 
@@ -76,6 +77,7 @@ class Track:
     last_sync: float = 0.0
     frame_w: int = 0                 # width of the frames this track lives in (for direction)
     misses: int = 0                  # consecutive re-verify reads that did not see this plate
+    attempts: int = 0                # read passes run while this track was in view, seen or not
 
     @property
     def confirmed(self) -> bool:
@@ -107,21 +109,29 @@ class Track:
         xs, ys, areas = zip(*chunks)
         pw = max(1, self.box[2] - self.box[0])
         return (max(xs) - min(xs) < 0.5 * pw and max(ys) - min(ys) < 0.5 * pw
-                and max(areas) <= 1.25 * max(1.0, min(areas)))
+                and max(areas) <= STILL_SIZE ** 2 * max(1.0, min(areas)))
 
     def direction(self, frame_w: int) -> str | None:
         """Direction over the last DIRECTION_WINDOW_S of sightings. Compares medians of the first
-        and last few samples, so one jittery box can't flip a parked car to approaching."""
+        and last third of the window (2 to _ENDS samples each), so jittery boxes can't flip a
+        parked car to approaching.
+
+        A track in view PARKED_AFTER_S or longer is "parked" unless its plate clearly moved, and
+        its size is judged linearly (the square root of the area ratio): on a still scene its
+        window is mostly sparse re-verify reads, one per reverify_s, and a small plate's box
+        jitters a few px per edge, which on a 36x20 px plate is +-30% of its area."""
         h = self.history
-        if len(h) < 3:
-            return None
-        k = max(1, min(_ENDS, len(h) // 3))
-        old = h[-1][0] - self.first_seen >= PARKED_AFTER_S
+        old = self.last_seen - self.first_seen >= PARKED_AFTER_S
+        if len(h) < 3:  # e.g. a long-parked plate that its re-verify reads mostly miss
+            return "parked" if old else None
+        k = max(2, min(_ENDS, len(h) // 3))
         if old and self._still(k):
             return "parked"
         x0, _, a0 = _medians(h[:k])
         x1, _, a1 = _medians(h[-k:])
         ratio = a1 / max(1.0, a0)
+        if old:
+            ratio = math.sqrt(ratio)
         dx = (x1 - x0) / max(1, frame_w)
         if ratio >= 1.35:
             return "approaching"
@@ -280,7 +290,8 @@ class Watcher:
             self.frames_skipped += 1
             with self._lock:
                 for t in self._tracks:
-                    if t.misses < self.max_misses:  # stillness vouches for it until re-reads keep missing
+                    # stillness vouches for a plate read since the last motion until re-reads keep missing it
+                    if t.misses < self.max_misses and t.last_seen >= self._last_motion:
                         t.last_seen = now
                 self._expire(now)
                 self._sync(now)
@@ -307,33 +318,44 @@ class Watcher:
 
     def _settled(self, t: Track) -> bool:
         # A track not read since the last motion may have left while the scene was moving, so
-        # stillness can't vouch for it until it is read again. A plate that has had settle_reads
-        # reads without confirming (not on the list, poor angle) re-reads at the reverify pace.
-        return (t.confirmed or t.frames >= self.settle_reads) and t.last_seen >= self._last_motion
+        # stillness can't vouch for it (see process_frame). A confirmed one is read until it is
+        # seen again or expires, so its visit ends when the car really leaves. A plate that has
+        # had settle_reads read passes without confirming (not on the list, poor angle, a
+        # garble the detector finds now and then) re-reads at the reverify pace, and after motion
+        # simply expires unless a read sees it again: holding the scene at the full frame rate
+        # for it would cost forget_after seconds of robust reads per motion event. Passes, not
+        # sightings: a plate found only now and then would otherwise take far longer to settle.
+        if t.confirmed:
+            return t.last_seen >= self._last_motion
+        return t.attempts >= self.settle_reads
 
     @staticmethod
     def _same_plate(t: Track, text: str) -> bool:
         return min(_edit_distance(text, t.result.key), _edit_distance(text, t.agreement()[0])) <= 1
 
-    def _match(self, r: PlateRead):
-        """The track this read belongs to, None for a new plate, or _GARBLED to drop the read."""
-        text, contradicts = clean_plate(r.text), False
+    def _match(self, r: PlateRead) -> tuple[Track | None, bool]:
+        """(track, garbled): the track this read belongs to, or None for a new plate; garbled
+        means the read is dropped as a misread of that (confirmed) track."""
+        text, contradicted = clean_plate(r.text), None
         for t in self._tracks:
             if _iou(r.box, t.box) > 0.3 or _overlap_of_smaller(r.box, t.box) > 0.6:
                 if t.confirmed and not self._same_plate(t, text):
-                    contradicts = True  # another plate where a confirmed one sat (gate/barrier)...
+                    if contradicted is None:  # another plate where a confirmed one sat (gate/barrier)...
+                        contradicted = t
                     continue
-                return t
+                return t, False
         # a fast mover can jump further than its own width between frames: same text, nearby
         for t in self._tracks:
             if t.reads and t.reads[-1].text == r.text:
                 bw = max(1, t.box[2] - t.box[0])
                 if abs((r.box[0] + r.box[2]) / 2 - (t.box[0] + t.box[2]) / 2) < 3 * bw:
-                    return t
+                    return t, False
         # ...or, when the read is weak, a garbled read of the confirmed plate. As a new track it
         # would hold the motion gate open with robust reads until it expired. A real newcomer
         # read only weakly still gets its own track once the old one expires.
-        return _GARBLED if contradicts and r.confidence < self.min_conf else None
+        if contradicted is not None and r.confidence < self.min_conf:
+            return contradicted, True
+        return None, False
 
     def _expire(self, now: float) -> None:
         keep = []
@@ -348,11 +370,20 @@ class Watcher:
         self._expire(now)
         seen = set()
         for r in reads:
-            t = self._match(r)
-            if t is _GARBLED:
+            t, garbled = self._match(r)
+            if garbled:
+                # something plate-like is still in the confirmed plate's box: on a re-verify that
+                # is not a miss. last_seen is left alone, so a real newcomer read only weakly
+                # still gets its own track once the old one expires.
+                seen.add(t.id)
+                t.misses = 0
                 continue
             if t is None:
                 t = Track(next(_ids), r.box, now, now)
+                if reverify:
+                    # nothing has moved since the last full read, so this plate was there and
+                    # merely missed: min_frames passes to confirm, not the full settle_reads
+                    t.attempts = max(0, self.settle_reads - self.min_frames)
                 self._tracks.append(t)
             seen.add(t.id)
             t.reads = (t.reads + [r])[-40:]
@@ -363,10 +394,10 @@ class Watcher:
             if not t.confirmed and (t.best is None or r.confidence > t.best.confidence):
                 t.best, t.best_frame = r, frame.copy()
             self._maybe_confirm(t, frame, now)
-        if reverify:
-            for t in self._tracks:
-                if t.id not in seen:
-                    t.misses += 1
+        for t in self._tracks:
+            t.attempts += 1
+            if reverify and t.id not in seen:
+                t.misses += 1
         self._sync(now)
 
     def _maybe_confirm(self, t: Track, frame: np.ndarray, now: float) -> None:

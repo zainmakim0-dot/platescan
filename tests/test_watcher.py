@@ -7,7 +7,7 @@ import numpy as np
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer
 from platescan.registry import MockRegistry
-from platescan.watcher import MotionGate, Watcher
+from platescan.watcher import MotionGate, Track, Watcher
 
 
 class ScriptedReader:
@@ -326,3 +326,117 @@ def test_publish_false_never_encodes_a_jpeg():
     w = watcher([[r("ABC1234")]], min_frames=1, publish=False)
     w.process_frame(frame(), now=0.0)
     assert w.jpeg() is None and w.wait_frame(0, timeout=0.01) == (0, None)
+
+
+def _jittered_parked_track(seed: int, times: list[float]) -> Track:
+    # a 36x20 px plate, the size of the demo lot's plates, with every edge jittering +-3 px
+    rnd = random.Random(seed)
+    j = lambda: rnd.randint(-3, 3)
+    t = Track(1, (600, 300, 636, 320), times[0], times[0])
+    for now in times:
+        t.box = (600 + j(), 300 + j(), 636 + j(), 320 + j())
+        t.last_seen = now
+        t.observe(now, t.box)
+    return t
+
+
+def test_direction_of_a_jittery_parked_plate_is_parked_at_8fps_and_at_the_reverify_pace():
+    cadences = {
+        "8 fps for 40 s": [i / 8 for i in range(40 * 8 + 1)],
+        "one re-verify read per 5 s for 60 s": [i * 5.0 for i in range(13)],
+        "settle burst, then one per 5 s": [i / 8 for i in range(12)] + [1.5 + i * 5.0 for i in range(1, 12)],
+    }
+    for name, times in cadences.items():
+        parked = sum(_jittered_parked_track(seed, times).direction(1280) == "parked" for seed in range(1000))
+        assert parked >= 990, (name, parked)
+
+
+def test_direction_of_an_old_track_with_few_samples_in_its_window_is_parked():
+    # e.g. a parked car whose re-verify reads mostly miss or garble its plate: stillness kept it
+    # in view, but its direction window holds only a sample or two
+    t = Track(1, (600, 300, 636, 320), 0.0, 0.0)
+    t.observe(0.0, t.box)
+    t.observe(35.0, t.box)                            # drops the t=0 sample from the window
+    t.last_seen = 40.0
+    assert len(t.history) == 1 and t.direction(1280) == "parked"
+    young = Track(2, (600, 300, 636, 320), 0.0, 0.0)
+    young.observe(0.0, young.box)
+    young.last_seen = 10.0
+    assert young.direction(1280) is None
+
+
+def test_a_parked_car_still_drives_away_after_a_long_stay():
+    # the old-track (linear size) thresholds must still see a clear departure
+    t = _jittered_parked_track(0, [i * 5.0 for i in range(13)])
+    for i in range(1, 17):                            # pulls away over 2 s at 8 fps: shrinks and slides
+        now = 60.0 + i / 8
+        t.box = (600 + 20 * i, 300, 636 + 20 * i - i, 320 - i // 2)
+        t.last_seen = now
+        t.observe(now, t.box)
+    assert t.direction(1280) in ("leaving", "left-to-right")
+
+
+class FlakyReader:
+    """Finds the plate on a seeded fraction of reads: a detector that only now and then sees it."""
+    def __init__(self, rate, seed, text="QQQ9999", conf=0.4):
+        self.rnd, self.rate, self.text, self.conf, self.calls = random.Random(seed), rate, text, conf, []
+    def read(self, image, tiled=False, robust=False, video=False):
+        self.calls.append(robust)
+        return [r(self.text, self.conf)] if self.rnd.random() < self.rate else []
+
+
+def test_an_intermittently_detected_plate_that_never_confirms_settles_to_the_reverify_pace():
+    # Counting sightings, a plate found on half the reads needed ~24 reads to settle and churned:
+    # two missed re-verifies let it go, and each re-find restarted the full-rate robust reads.
+    f = np.zeros((360, 640, 3), np.uint8)             # small: this test is about read counts
+    for rate in (0.5, 0.25):
+        for seed in range(10):
+            rec = Recognizer(FlakyReader(rate, seed), registry=None)
+            w = Watcher("test", rec, reverify_s=5.0, publish=False, on_confirm=lambda *a: 1 / 0)
+            for i in range(60 * 8):                   # 60 s of a still scene at 8 fps
+                w.process_frame(f, now=i / 8)
+            assert w.reads_run <= 30, (rate, seed, w.reads_run)   # the re-verify pace alone is 12
+
+
+def test_a_plate_first_found_by_a_reverify_read_still_confirms_quickly():
+    # missed by the first read of a still scene, found 5 s later: it gets min_frames passes
+    seen = []
+    w = watcher([[]] + [[r("ABC1234")]] * 10, min_frames=3, gate=True, reverify_s=5.0,
+                on_confirm=lambda t, res, f, now: seen.append(now) or 1)
+    f = frame()
+    for i in range(60):
+        w.process_frame(f, now=i / 8)
+    assert len(seen) == 1 and seen[0] - 5.0 < 0.5
+
+
+def test_a_weak_garbled_read_on_a_reverify_does_not_count_as_a_miss():
+    # the parked plate's re-verify reads come back as a weak garble of it (the demo's JRMH958
+    # over RJRH958): the car is still there, so it must not be let go after two re-verifies
+    leaves = []
+    w = watcher([[r("ABC1234")]] * 3 + [[r("XBQ1Z99", 0.44)]], repeat_last=True, min_frames=3, gate=True,
+                reverify_s=5.0, forget_after=3.0, on_confirm=lambda *a: 1,
+                on_leave=lambda t, now: leaves.append(now))
+    f = frame()
+    for i in range(300):                              # 30 s of a still scene at 10 fps: ~6 re-verifies
+        w.process_frame(f, now=i * 0.1)
+    assert w.reads_run >= 8                           # precondition: the re-verifies did run
+    assert leaves == [] and [v["plate"] for v in w.state()["in_view"]] == ["ABC1234"]
+    assert w._tracks[0].misses == 0
+
+
+def test_a_settled_unconfirmed_plate_does_not_hold_the_scene_at_full_rate_after_motion():
+    # the demo lot's garbles (MXH113, 1LFW824) are found now and then and never confirm: after
+    # every bit of motion they held the scene at full rate, robust reads, until they expired
+    confirmed, ghost = r("ABC1234"), r("QQQ9999", 0.4, box=(400, 300, 480, 324))
+    rec = Recognizer(ScriptedReader([[confirmed, ghost]] * 12 + [[confirmed]], repeat_last=True), registry=None)
+    w = Watcher("test", rec, min_frames=3, reverify_s=5.0, forget_after=3.0, on_confirm=lambda *a: 1)
+    still, flash = frame(0), frame(60)
+    for i in range(30):                               # 3 s still: both settle, then no reads
+        w.process_frame(still, now=i * 0.1)
+    assert w.reads_run == 12 and [v["confirmed"] for v in w.state()["in_view"]] == [True, False]
+    w.process_frame(flash, now=3.0)                   # one moving frame: read; only ABC1234 is seen
+    runs = w.reads_run
+    for i in range(31, 61):                           # still again until 6 s
+        w.process_frame(still, now=i * 0.1)
+    assert w.reads_run == runs                        # no full-rate reads waiting on the garble
+    assert [v["confirmed"] for v in w.state()["in_view"]] == [True]    # the garble expired, unread
