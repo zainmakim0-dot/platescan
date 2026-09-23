@@ -135,11 +135,18 @@ class VideoJobs:
         these rows is gone, so a "queued" or "running" row would otherwise sit stalled forever.
         The upload's on-disk path isn't persisted anywhere (a job row only remembers a display
         name), so there is no way to re-queue it cleanly; fail it instead so the UI stops showing
-        a progress bar that will never move.
+        a progress bar that will never move. For the same reason nothing will ever read the
+        uploads those jobs left behind, so they are deleted.
         """
         for job in self.store.list_jobs(limit=500):
             if job["status"] in ("queued", "running"):
                 self.store.update_job(job["id"], status="failed", error=RESTART_ERROR, finished_at=time.time())
+        for f in self.upload_dir.iterdir():
+            try:
+                if f.is_file():
+                    f.unlink()
+            except OSError as e:
+                log.warning("could not delete a leftover upload %s: %s", f.name, e)
 
     def submit(self, path, name: str) -> int:
         jid = self.store.add_job(name)
@@ -216,10 +223,14 @@ class VideoJobs:
                 fields["progress"] = round(progress, 3)
             self.store.update_job(jid, status="running", **fields)
 
-        result = scan_video(path, rec, vr, on_progress=on_progress, cancelled=lambda: jid in self._cancel,
-                            on_open=on_open)
+        result = scan_video(path, rec, vr, on_progress=on_progress, on_open=on_open,
+                            cancelled=lambda: jid in self._cancel or self._stop.is_set())
         if result["cancelled"]:
-            self.store.update_job(jid, status="cancelled", finished_at=time.time(), plates=len(vr.created))
+            if jid in self._cancel:
+                self.store.update_job(jid, status="cancelled", finished_at=time.time(), plates=len(vr.created))
+            else:  # platescan is shutting down; the upload goes with it
+                self.store.update_job(jid, status="failed", error=RESTART_ERROR, finished_at=time.time(),
+                                      plates=len(vr.created))
             return
         self.store.update_job(jid, status="done", progress=1.0, plates=len(vr.created),
                               duration=result["duration"], finished_at=time.time())

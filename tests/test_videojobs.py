@@ -187,3 +187,48 @@ def test_running_status_set_before_frame_loop(tmp_path, monkeypatch):
     assert calls[0]["status"] == "running"
     assert calls[0]["duration"] > 0  # frame count is known for this synthetic clip
     jobs.shutdown()
+
+
+# -- final review ---------------------------------------------------------------------------
+
+def test_recovery_deletes_the_uploads_stale_jobs_left_behind(tmp_path):
+    st = Store(tmp_path / "v.db")
+    st.add_job("left.mp4")
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    for name in ("1700000000000-a.mp4", "1700000000001-b.mov"):
+        (uploads / name).write_bytes(b"\x00" * 16)
+    s = dict(DEFAULT_SETTINGS)
+    jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, uploads)
+    assert len(list(uploads.iterdir())) == 2                  # building VideoJobs alone touches nothing
+    jobs.recover_stale()
+    assert list(uploads.iterdir()) == []
+    jobs.shutdown()
+
+
+class SlowReader(FrameIndexReader):
+    def read(self, image, tiled=False, robust=False, video=False):
+        time.sleep(0.05)
+        return super().read(image, tiled, robust, video)
+
+
+def test_shutdown_stops_a_video_being_read_at_its_next_frame(tmp_path):
+    st = Store(tmp_path / "v.db")
+    s = dict(DEFAULT_SETTINGS)
+    jobs = VideoJobs(st, lambda: Recognizer(SlowReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    upload = tmp_path / "uploads" / "1700000000000-c.mp4"
+    clip(upload, n=200, fps=10)                                # 200 sampled frames: 10 s of reading
+    jid = jobs.submit(upload, "c.mp4")
+    deadline = time.time() + 10
+    while st.get_job(jid)["status"] != "running" and time.time() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.2)
+    t0 = time.perf_counter()
+    jobs.shutdown()
+    took = time.perf_counter() - t0
+    job = st.get_job(jid)
+    assert took < 1.0, took
+    assert job["status"] == "failed" and job["error"] == RESTART_ERROR and job["finished_at"]
+    assert not upload.exists()

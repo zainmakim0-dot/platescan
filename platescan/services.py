@@ -207,8 +207,8 @@ class Services:
             threads, self._threads = self._threads, []
         for t in threads:
             t.join(timeout=2.0)
+        self.jobs.shutdown()  # first: a video being read stops at its next frame
         self.cameras.shutdown()
-        self.jobs.shutdown()
 
 
 def default_services(paths: Paths | None = None) -> Services:
