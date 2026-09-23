@@ -214,9 +214,31 @@ export function pct(x) {
 
 // ---- small parts ---------------------------------------------------------------------
 
-/** A colour dot for a vehicle colour. The view writes the colour's name next to it. */
+// Paint tones for the vehicle colour names the server emits (platescan/attrs.py). They show
+// a car's colour, so they are data rather than interface colours: real, slightly muted paint,
+// never the interface's own red, amber or green.
+const PAINT = {
+  white: [238, 238, 234], silver: [180, 184, 190], gray: [118, 123, 131], black: [28, 30, 34],
+  red: [176, 44, 46], pink: [204, 128, 146], orange: [218, 120, 42], brown: [110, 74, 48],
+  beige: [214, 200, 164], yellow: [228, 194, 54], green: [54, 120, 74], blue: [44, 88, 162],
+  purple: [104, 66, 140],
+};
+PAINT.grey = PAINT.gray;
+
+/** paint('red') -> [r, g, b] for a vehicle colour name, or null for an unknown name. */
+export function paint(name) {
+  const rgb = PAINT[String(name ?? '').trim().toLowerCase()];
+  return rgb ? [...rgb] : null;
+}
+
+/** A colour dot for a vehicle colour. `rgb` is [r, g, b], a colour name from the server
+ *  ("red", through paint()) or any CSS colour; with no colour, the name is tried. The view
+ *  writes the colour's name next to it. */
 export function swatch(rgb, name) {
-  const color = Array.isArray(rgb) ? `rgb(${rgb.slice(0, 3).map(v => Math.round(Number(v) || 0)).join(' ')})` : String(rgb || 'transparent');
+  const value = rgb === undefined || rgb === null || rgb === '' ? name : rgb;
+  const tone = Array.isArray(value) ? value : paint(value);
+  const color = tone ? `rgb(${tone.slice(0, 3).map(v => Math.round(Number(v) || 0)).join(' ')})`
+    : String(rgb || 'transparent');
   return h('span', { class: 'swatch', style: { '--swatch': color }, title: name || null, 'aria-hidden': 'true' });
 }
 
@@ -248,23 +270,37 @@ export function emptyState({ title, body, action, icon: name } = {}) {
 let uidCounter = 0;
 export function uid(prefix = 'ps') { uidCounter += 1; return `${prefix}-${uidCounter}`; }
 
+// Every open dialog() (and anything else that registers), so a route change can close them.
+const openDialogs = new Set();
+
+/** Close every open dialog() without moving focus back to its opener: the router calls this
+ *  on a route change, where the opener is about to leave the page. Each onClose still runs. */
+export function closeDialogs() {
+  for (const quit of [...openDialogs]) {
+    try { quit(); } catch (err) { console.error('closing a dialog failed', err); }
+  }
+}
+
 /** A modal <dialog>. Each action is {label, kind, fn}; fn({el, close, button}) may return
  *  false (or a promise of false) to keep the dialog open. Escape and a click outside close
- *  it, and focus returns to what had it before. Returns {el, close}. */
+ *  it, and focus returns to what had it before. A route change closes it. Returns {el, close}. */
 export function dialog({ title, body, actions = [], className = '', onClose } = {}) {
   const opener = document.activeElement;
   const titleId = uid('dialog-title');
   let closed = false;
   let downOnBackdrop = false;
 
-  const close = () => {
+  const finish = restoreFocus => {
     if (closed) return;
     closed = true;
+    openDialogs.delete(quit);
     if (el.open) el.close();
     el.remove();
-    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+    if (restoreFocus && opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     if (onClose) onClose();
   };
+  const close = () => finish(true);
+  const quit = () => finish(false);
 
   const actionButtons = actions.map(a => {
     const b = h('button', {
@@ -310,6 +346,7 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
 
   document.body.append(el);
   el.showModal();
+  openDialogs.add(quit);
   const field = el.querySelector('.dialog-body input:not([type=hidden]), .dialog-body select, .dialog-body textarea');
   if (field) field.focus();
   return { el, close };

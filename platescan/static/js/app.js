@@ -3,7 +3,7 @@
 // mount(root, params) -> cleanup.
 import { get, send } from './api.js';
 import {
-  debounce, emptyState, fmtTime, h, icon, modKey, onKey, pairs, plateChip, timeAgo, toast,
+  closeDialogs, debounce, emptyState, fmtTime, h, icon, isMac, modKey, onKey, pairs, plateChip, timeAgo, toast,
 } from './ui.js';
 
 const $ = sel => document.querySelector(sel);
@@ -73,9 +73,55 @@ function match(pathname) {
 
 let unmount = null;
 let renderToken = 0;
-let rendered = null; // pathname + search of the mounted view; a #fragment alone never remounts
+// The address (pathname + search) of the current history entry, as the router last saw it.
+// popstate compares against it: a change of #fragment alone never remounts the view.
+let rendered = null;
 
 const currentPage = () => location.pathname + location.search;
+
+// A view that changes the query with history.replaceState (or pushState) directly, rather
+// than with replaceQuery(), would leave `rendered` behind, and the next #fragment change
+// would look like a new page. Keep it in step with every same-document URL change.
+for (const method of ['pushState', 'replaceState']) {
+  const native = history[method];
+  history[method] = function (...args) {
+    const result = native.apply(this, args);
+    rendered = currentPage();
+    return result;
+  };
+}
+
+function toSearch(query) {
+  let params;
+  if (query instanceof URLSearchParams) params = query;
+  else if (query === undefined || query === null || typeof query === 'string') params = new URLSearchParams(query || '');
+  else {
+    params = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      for (const x of [v].flat()) if (x !== undefined && x !== null && x !== '') params.append(k, String(x));
+    }
+  }
+  const s = params.toString();
+  return s ? `?${s}` : '';
+}
+
+/** Put `query` in the address bar for the current page without remounting the view or
+ *  adding a history entry: for views that keep filters or a range in the URL. `query` is a
+ *  URLSearchParams, a string ("range=7d" or "?range=7d") or an object (null, undefined and
+ *  '' values are left out; an array repeats its key). The #fragment and history.state are
+ *  kept. Returns false when the browser refused the change (Safari limits how often). */
+export function replaceQuery(query) {
+  const search = toSearch(query);
+  if (search !== location.search) {
+    try {
+      history.replaceState(history.state, '', location.pathname + search + location.hash);
+    } catch {
+      return false;
+    }
+  }
+  rendered = currentPage();
+  return true;
+}
 
 function markNav(name) {
   for (const a of document.querySelectorAll('[data-route]')) {
@@ -112,6 +158,10 @@ async function render({ focus = true } = {}) {
     unmount = null;
     try { fn(); } catch (err) { console.error('view cleanup failed', err); }
   }
+  // Nothing modal outlives the page it was opened on.
+  closeSheet();
+  if (search) search.close({ restoreFocus: false });
+  closeDialogs();
   viewEl.replaceChildren();
   viewEl.setAttribute('aria-busy', 'true');
   markNav(route.nav);
@@ -185,6 +235,7 @@ const CONN_LABELS = { connecting: 'Connecting…', live: 'Live', reconnecting: '
 let source = null;
 let retryTimer = null;
 let retryDelay = 2000;
+let probed = false; // one status probe per run of stream failures
 let online = null;
 
 function setConn(state) {
@@ -215,7 +266,7 @@ function connect() {
       bus.emit(type, data);
     });
   }
-  source.addEventListener('open', () => { retryDelay = 2000; setOnline(true); });
+  source.addEventListener('open', () => { retryDelay = 2000; probed = false; setOnline(true); });
   source.addEventListener('error', () => {
     setOnline(false);
     // The browser retries a dropped stream by itself; an HTTP error closes it for good,
@@ -223,6 +274,9 @@ function connect() {
     if (source && source.readyState === EventSource.CLOSED) {
       source.close();
       source = null;
+      // An EventSource hides the status. If it was a 401 (signed out on the LAN), an
+      // ordinary request sees it and api.js sends the browser to sign in.
+      if (!probed) { probed = true; loadSettings(); }
       retryTimer = setTimeout(connect, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30000);
     }
@@ -308,10 +362,11 @@ function renderBanner({ pulse = false } = {}) {
     return;
   }
   const ev = a.event || {};
-  const plate = ev.plate || '';
-  const display = ev.display || plate || 'Unknown plate';
+  // A test alert (from Settings) has no sighting behind it: no plate page, no place or time.
+  const test = Boolean(a.test);
+  const plate = test ? '' : ev.plate || '';
+  const display = ev.display || ev.plate || 'Unknown plate';
   const label = a.label || REASONS[a.reason] || 'Plate alert';
-  const [whereKey, where] = whereOf(ev);
   const seen = ev.last_seen || ev.first_seen || Date.now() / 1000;
   const more = alertQueue.length - 1;
 
@@ -322,14 +377,16 @@ function renderBanner({ pulse = false } = {}) {
         plateChip({ display, chars: ev.chars, size: 'sm' }),
         h('strong', { class: 'alert-label' }, label),
         a.reason === 'watchlist-possible' && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null,
-        a.test ? h('span', { class: 'badge fog' }, 'Test') : null),
-      pairs([[whereKey, where], ['Seen', fmtTime(seen)]])),
+        test ? h('span', { class: 'badge fog' }, 'Test') : null),
+      test ? h('p', { class: 'alert-note' }, 'Real alerts also show where and when the plate was seen.')
+        : pairs([whereOf(ev), ['Seen', fmtTime(seen)]])),
     h('div', { class: 'alert-actions' },
       plate ? h('a', {
         class: 'btn sm primary', href: `/plates/${encodeURIComponent(plate)}`, 'data-action': 'open', onClick: () => dropAlert(a),
       }, 'Open plate') : null,
       h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss'),
-      more > 0 ? h('a', { class: 'alert-more', href: '/watchlist' }, more === 1 ? '1 more alert' : `${more} more alerts`) : null),
+      more > 0 ? h('a', { class: 'alert-more', href: '/watchlist', 'data-action': 'more' },
+        more === 1 ? '1 more alert' : `${more} more alerts`) : null),
   );
   bannerEl.hidden = false;
   syncBannerSpace();
@@ -403,16 +460,14 @@ function notifyBrowser(a) {
   if (!settings.notify_browser || !('Notification' in window) || Notification.permission !== 'granted') return;
   const ev = a.event || {};
   const display = ev.display || ev.plate || '';
-  const title = (a.reason === 'watchlist-possible' ? 'Possible match: ' : 'Plate alert: ') + display;
-  const [whereKey, where] = whereOf(ev);
+  const title = (a.test ? 'Test alert: ' : a.reason === 'watchlist-possible' ? 'Possible match: ' : 'Plate alert: ') + display;
+  const label = a.label || REASONS[a.reason] || 'Plate alert';
+  const body = a.test ? 'Real alerts also show where and when the plate was seen.' : `${label}\n${whereOf(ev).join(': ')}`;
   try {
-    const n = new Notification(title, {
-      body: `${a.label || REASONS[a.reason] || 'Plate alert'}\n${whereKey}: ${where}`,
-      tag: `platescan-alert-${a.alert ?? 'test'}`,
-    });
+    const n = new Notification(title, { body, tag: `platescan-alert-${a.alert ?? 'test'}` });
     n.onclick = () => {
       window.focus();
-      if (ev.plate) navigate(`/plates/${encodeURIComponent(ev.plate)}`);
+      if (ev.plate && !a.test) navigate(`/plates/${encodeURIComponent(ev.plate)}`);
       n.close();
     };
   } catch { /* this browser only shows notifications from a service worker */ }
@@ -462,13 +517,14 @@ function openSearch() {
         h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Close search', onClick: () => close() }, icon('x'))),
       status, list));
 
-  function close() {
+  // Also the dialog's "close" listener, which passes the event: focus goes back by default.
+  function close({ restoreFocus = true } = {}) {
     if (!search) return;
     search = null;
     run.cancel();
     if (el.open) el.close();
     el.remove();
-    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
+    if (restoreFocus && opener && opener.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
   }
 
   function go(href) { close(); navigate(href); }
@@ -615,6 +671,7 @@ matchMedia('(min-width: 900px)').addEventListener('change', e => { if (e.matches
 
 for (const el of document.querySelectorAll('[data-icon]')) el.append(icon(el.dataset.icon));
 $('#search-kbd').textContent = `${modKey}${modKey.length > 1 ? ' ' : ''}K`;
+$('#search-btn').setAttribute('aria-keyshortcuts', `${isMac ? 'Meta' : 'Control'}+K /`);
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 applyTheme(storedTheme());
 setConn('connecting');

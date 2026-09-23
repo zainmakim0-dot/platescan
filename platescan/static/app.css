@@ -122,6 +122,10 @@ a:not([class]) {
 }
 a:not([class]):hover { text-decoration-color: var(--amber); }
 img, video, canvas { max-width: 100%; }
+/* In a table cell or a list row the column is sized by its content, so a percentage
+   max-width has nothing to resolve against and collapses a thumbnail to 0 px. Images there
+   keep their own size; the element-level specificity lets any class rule override it. */
+:where(.table, .row) :is(img, video, canvas) { max-width: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 kbd {
   display: inline-block;
@@ -627,6 +631,7 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 }
 
 .table-wrap {
+  position: relative; /* contains .sr-only text in off-screen cells, which would widen the page */
   max-width: 100%;
   max-height: calc(100dvh - 180px);
   overflow: auto;
@@ -777,6 +782,7 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .alert-label { font: 600 22px/1.1 var(--font-display); letter-spacing: .01em; }
 .alert-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .alert-more { margin-left: auto; font-size: 13px; }
+.alert-note { color: var(--fog-raised); font-size: 13px; }
 @media (min-width: 900px) {
   .alert-banner {
     top: 16px;
