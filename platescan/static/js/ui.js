@@ -109,6 +109,21 @@ export function icon(name) {
 }
 
 const SEPARATORS = new Set(['-', ' ']);
+const plateKeyOf = text => String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+/** The lane marking under one character of a plate: 'sure', 'maybe' or 'unsure'.
+ *  `g` is {conf, read, near} (see glyphsOf; plateChip passes just {conf}):
+ *  - a confidence of 0.95 or more is sure, 0.80 or more maybe (look again), less unsure;
+ *    a missing confidence counts as sure;
+ *  - a character the reader saw as something else (`read`) is 'maybe' when a format repair
+ *    or a lookalike correction changed it (O for 0), and 'unsure' when it was matched to a
+ *    different plate on your list (`near`); a read of another length leaves every
+ *    character 'maybe'. */
+export function tickKind({ conf = null, read = null, near = false } = {}) {
+  if (read) return read.length === 1 && near ? 'unsure' : 'maybe';
+  if (typeof conf !== 'number' || !Number.isFinite(conf)) return 'sure';
+  return conf >= 0.95 ? 'sure' : conf >= 0.8 ? 'maybe' : 'unsure';
+}
 
 /** The plate chip. `chars` are per-character confidences aligned to `display` with the
  *  separators ("-" and space) skipped. A missing confidence counts as sure. */
@@ -125,7 +140,7 @@ export function plateChip({ display, chars = [], size = 'md', href, title } = {}
     if (sep) return;
     const c = conf[k++];
     const known = typeof c === 'number' && Number.isFinite(c);
-    const kind = !known || c >= 0.95 ? 'sure' : c >= 0.8 ? 'maybe' : 'unsure';
+    const kind = tickKind({ conf: c });
     ticks.push(h('span', {
       class: `tick ${kind}`, title: known ? `${ch}: ${pct(c)} sure` : null, style: { gridColumn: String(i + 1) },
     }));
@@ -136,7 +151,85 @@ export function plateChip({ display, chars = [], size = 'md', href, title } = {}
   return href ? h('a', { ...attrs, href }, kids) : h('span', { ...attrs, role: 'img' }, kids);
 }
 
+// ---- how a plate was read --------------------------------------------------------------
+
+/** How each character of `display` was read, one {ch, conf, read, near} per character that
+ *  has a tick (plateChip skips "-" and spaces). `chars` are the confidences of `read`, the
+ *  text the reader saw, which can differ from the plate shown: a format repair, a lookalike
+ *  correction, or a match to a plate on your list (`match` 'near'). A character read as
+ *  something else gets `read` (what was seen there); a read of another length leaves every
+ *  character with `read` set to the whole read and no confidence. With no `read` at all,
+ *  `chars` are taken as the display's own when the lengths agree. */
+export function glyphsOf(display, read, chars, match = null) {
+  const shown = [...String(display ?? '')].filter(ch => !SEPARATORS.has(ch)).map(ch => ch.toUpperCase());
+  const got = read === undefined || read === null ? shown.join('') : plateKeyOf(read);
+  const conf = Array.isArray(chars) && chars.length === got.length ? chars : [];
+  const aligned = got.length === shown.length;
+  const near = match === 'near';
+  return shown.map((ch, i) => ({
+    ch,
+    conf: aligned && typeof conf[i] === 'number' && Number.isFinite(conf[i]) ? conf[i] : null,
+    read: !got || (aligned && got[i] === ch) ? null : aligned ? got[i] : got,
+    near,
+  }));
+}
+
+/** The read laid out like the display ("AXJL555" like "AXJL-595" gives "AXJL-555"). */
+export function likeDisplay(read, display) {
+  const got = plateKeyOf(read);
+  const text = String(display ?? '');
+  if (got.length !== [...text].filter(ch => !SEPARATORS.has(ch)).length) return got;
+  let i = 0;
+  return [...text].map(ch => (SEPARATORS.has(ch) ? ch : got[i++])).join('');
+}
+
+/** The reader saw something other than the plate shown. */
+export function readDiffers(display, read) {
+  return Boolean(read) && plateKeyOf(read) !== plateKeyOf(display);
+}
+
+/** A plate chip whose ticks come from the read behind it: plateChip's options plus `read`,
+ *  `match` (the list match kind) and `corrected`. A character read as something else says
+ *  what was read in its title ("9: read as 5"). A plate a person corrected has no reader's
+ *  marks: every tick is solid. */
+export function readChip({ display, read, chars, match = null, corrected = false, ...rest } = {}) {
+  if (corrected) return plateChip({ display, ...rest });
+  const glyphs = glyphsOf(display, read, chars, match);
+  const chip = plateChip({ display, chars: glyphs.map(g => g.conf), ...rest });
+  const ticks = chip.querySelectorAll('.tick');
+  glyphs.forEach((g, i) => {
+    if (!g.read || !ticks[i]) return;
+    ticks[i].className = `tick ${tickKind(g)}`;
+    ticks[i].title = g.read.length > 1 ? `Read as ${likeDisplay(read, display)}` : `${g.ch}: read as ${g.read}`;
+  });
+  return chip;
+}
+
+const ALERT_REASONS = {
+  watchlist: 'On your watchlist', 'watchlist-possible': 'A lookalike of a watched plate', unlisted: 'Not on your list',
+};
+
+/** A sighting's alert badge, or null when it raised none: "Possible match" (amber) when
+ *  every alert was a lookalike read of a watched plate, else "Alert" (red). The reasons are
+ *  in its title. */
+export function alertBadge(ev) {
+  const reasons = Array.isArray(ev && ev.alert_reasons) ? ev.alert_reasons : [];
+  if (!(Number(ev && ev.alert_count) > 0) && !reasons.length) return null;
+  const possible = reasons.length > 0 && reasons.every(r => r === 'watchlist-possible');
+  const why = reasons.map(r => ALERT_REASONS[r] || r).join(', ');
+  return h('span', { class: ['badge', possible ? 'amber' : 'stop', 'alert-badge'], title: why || null },
+    icon('bell'), possible ? 'Possible match' : 'Alert');
+}
+
 // ---- formatting ----------------------------------------------------------------------
+
+/** Server text as a sentence: capitalised, with one full stop at the end
+ *  ("webhook url must ..." -> "Webhook url must ....", never ".."). */
+export function sentence(text) {
+  const s = String(text ?? '').trim() || 'Something went wrong';
+  const t = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
 
 function toDate(ts) {
   if (ts === undefined || ts === null || ts === '') return null;
@@ -240,6 +333,27 @@ export function swatch(rgb, name) {
   const color = tone ? `rgb(${tone.slice(0, 3).map(v => Math.round(Number(v) || 0)).join(' ')})`
     : String(rgb || 'transparent');
   return h('span', { class: 'swatch', style: { '--swatch': color }, title: name || null, 'aria-hidden': 'true' });
+}
+
+/** Put text on the clipboard. Without the async clipboard (plain http on the network) it
+ *  selects the text in an off-screen field and copies that, then gives focus back. Throws
+ *  when the browser allows neither. */
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch { /* not allowed here: select and copy instead */ }
+  const back = document.activeElement;
+  const ta = h('textarea', { readonly: true, tabindex: '-1', class: 'copy-buffer' });
+  ta.value = text;
+  document.body.append(ta);
+  ta.focus({ preventScroll: true });
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
+  if (!ok) throw new Error('The browser did not allow copying. Select the text and copy it by hand.');
 }
 
 /** Labelled pairs: pairs([['First seen', 'Sep 21'], ['Visits', '4']]) -> <dl class="pairs">. */

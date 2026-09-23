@@ -163,9 +163,6 @@
 .pl-hit:focus-visible td { background: var(--tint); }
 .pl-hit .c-when time { display: block; }
 .pl-ago { display: block; color: var(--fog); font-size: 13px; }
-/* the list status, and a red alert badge when the sighting raised one */
-.pl-badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
-.ps-alert .icon { width: 14px; height: 14px; }
 
 /* ================================================================== */
 /* /plates/:plate                                                      */

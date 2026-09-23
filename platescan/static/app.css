@@ -678,6 +678,11 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .badge.stop { --tone: var(--stop); }
 .badge.amber { --tone: var(--amber); }
 .badge.fog { --tone: var(--fog); }
+/* a sighting's alert badge (ui.js alertBadge), and a row of badges that wraps */
+.alert-badge .icon { width: 14px; height: 14px; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
+/* the off-screen field copyText() selects when the async clipboard is not allowed */
+.copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .dot.go { background: var(--go); }
 .dot.stop { background: var(--stop); }

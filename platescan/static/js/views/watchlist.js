@@ -2,8 +2,7 @@
 // history of every alert with its photo.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { debounce, dialog, emptyState, fmtTime, h, icon, pairs, plateChip, timeAgo, toast, uid } from '../ui.js';
-import { glyphsOf } from './plates.js';
+import { debounce, dialog, emptyState, fmtTime, h, icon, pairs, plateChip, readChip, sentence, timeAgo, toast, uid } from '../ui.js';
 
 const REASONS = {
   watchlist: { text: 'Watchlist', tone: 'stop' },
@@ -13,13 +12,6 @@ const REASONS = {
 const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
 const ALERT_LIMIT = 100; // the server's default page for GET /api/alerts
 const WILDCARD = /[*?]/;
-
-// "webhook url must ..." -> "Webhook url must ...": server messages read as sentences.
-function sentence(msg) {
-  const s = String(msg || 'Something went wrong').trim();
-  const t = s.charAt(0).toUpperCase() + s.slice(1);
-  return /[.!?]$/.test(t) ? t : `${t}.`;
-}
 
 // The server keeps letters, digits, * and ? (upper case); do the same so duplicates are caught here.
 const patternKey = raw => String(raw || '').toUpperCase().replace(/[^\p{L}\p{N}*?]/gu, '');
@@ -388,10 +380,9 @@ export function mount(root) {
         ? h('img', { class: 'wl-crop', src: a.crop_url, alt: `Photo of plate ${display}`, loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'wl-crop is-empty', 'aria-hidden': 'true' }, icon('plates')),
       h('div', { class: 'wl-alert-plate' },
-        plateChip({
-          display, size: 'sm', href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined,
-          // the reader's confidence in each character, when they line up with the plate shown
-          chars: glyphsOf(display, null, a.chars).map(g => g.conf),
+        readChip({
+          display, read: a.read, chars: a.chars, match: a.match_kind, corrected: a.corrected, size: 'sm',
+          href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined,
         })),
       h('div', { class: 'wl-alert-what' },
         h('div', { class: 'wl-alert-title' },

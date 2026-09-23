@@ -4,7 +4,7 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  btn, dialog, fmtDuration, fmtTime, h, icon, isTyping, modKey, pairs, pct, plateChip, swatch, toast, uid,
+  btn, copyText, dialog, fmtDuration, fmtTime, h, icon, isTyping, modKey, pairs, pct, plateChip, swatch, toast, uid,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -72,21 +72,6 @@ async function preparePhoto(file) {
   } finally {
     bmp.close();
   }
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch { /* permission denied or no async clipboard: fall back to a selection copy */ }
-  const ta = h('textarea', { readonly: true, 'aria-hidden': 'true', class: 'scan-copy-buffer' });
-  ta.value = text;
-  document.body.append(ta);
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch { ok = false; }
-  ta.remove();
-  if (!ok) throw new Error('The browser did not allow copying. Select the plate text and copy it by hand.');
 }
 
 function differs(distance) {

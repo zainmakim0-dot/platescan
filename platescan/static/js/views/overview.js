@@ -4,8 +4,7 @@
 // the page is a single welcome panel instead.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { btn, emptyState, fmtTime, h, icon, pairs, pct, plateChip, svg, timeAgo, toast } from '../ui.js';
-import { glyphsOf, readChip } from './plates.js';
+import { btn, emptyState, fmtTime, h, icon, pairs, pct, readChip, svg, timeAgo, toast } from '../ui.js';
 
 const RANGES = [
   { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
@@ -46,12 +45,6 @@ function listBadge(ev) {
     return h('span', { class: 'badge amber', title: ev.read ? `Read as ${ev.read}` : null }, `Matched to ${ev.display}`);
   }
   return h('span', { class: 'badge go' }, 'On your list');
-}
-
-/** An alert's per-character confidences, when they line up with the plate it shows. */
-function alertChars(a) {
-  const glyphs = glyphsOf(a.display || a.plate, null, a.chars);
-  return glyphs.map(g => g.conf);
 }
 
 function cropThumb(src, plate) {
@@ -636,7 +629,10 @@ export function mount(root, params = {}) {
     const label = a.label || REASONS[a.reason] || 'Alert';
     return h('div', { class: 'row ov-alert', 'data-alert': a.id },
       cropThumb(a.crop_url, a.display || a.plate),
-      plateChip({ display: a.display || a.plate, chars: alertChars(a), size: 'sm', href: plateHref(a.plate) }),
+      readChip({
+        display: a.display || a.plate, read: a.read, chars: a.chars, match: a.match_kind, corrected: a.corrected, size: 'sm',
+        href: plateHref(a.plate),
+      }),
       h('div', { class: 'details' },
         h('div', { class: 'ov-alert-head' },
           h('span', { class: 'ov-alert-label' }, icon('bell'), label),
@@ -720,7 +716,9 @@ export function mount(root, params = {}) {
   function readRow(ev, arrive = false) {
     const row = h('a', { class: ['row', 'ov-read', arrive && 'arrive'], href: plateHref(ev.plate), 'data-event': ev.id },
       cropThumb(ev.crop_url, ev.display || ev.plate),
-      readChip({ display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm' }),
+      readChip({
+        display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
+      }),
       h('div', { class: 'details' }, sourceLine(ev, cameraName), listBadge(ev)),
       h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
     if (arrive) row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
@@ -814,6 +812,10 @@ export function mount(root, params = {}) {
     tile.classList.toggle('is-stopped', !running); // a kept still is dimmed: it is not live
     tile.querySelector('.ov-cam-view').textContent = running ? (inView ? `${fmtN(inView)} in view` : 'Nothing in view') : '';
     const still = tile.querySelector('.ov-still');
+    if (!cam.has_still && still.querySelector('img')) { // its picture is gone (all history deleted)
+      still.replaceChildren(stillPlaceholder('No picture yet'));
+      delete tile.dataset.still;
+    }
     if (!running && !still.querySelector('img')) {
       const none = still.querySelector('.ov-still-none span');
       if (none) none.textContent = 'Stopped';
@@ -824,12 +826,13 @@ export function mount(root, params = {}) {
   function refreshStills() {
     if (disposed || state.mode !== 'dash' || !el.camTiles || document.hidden) return;
     for (const cam of state.cameras) {
-      // The watcher counts a frame before it publishes that frame's JPEG; a second frame
-      // means the first one is out. Asking earlier (or for a camera that never connected)
-      // is a 404, which the browser logs as a console error.
-      if (!cam.enabled || !cam.running || !(cam.frames >= 2) || pendingStills.has(cam.id)) continue;
+      // has_still: frame.jpg has a picture. Asking otherwise is a 404, which the browser logs
+      // as a console error. A stopped camera's still does not change: it is fetched once.
+      if (!cam.has_still || pendingStills.has(cam.id)) continue;
       const tile = el.camTiles.querySelector(`[data-cam="${cam.id}"]`);
       if (!tile) continue;
+      const running = cam.enabled && cam.running;
+      if (!running && tile.dataset.still === 'kept') continue;
       const img = new Image();
       img.alt = `Latest picture from ${cam.name}`;
       img.decoding = 'async';
@@ -838,6 +841,7 @@ export function mount(root, params = {}) {
         pendingStills.delete(cam.id);
         if (disposed || !tile.isConnected) return;
         tile.querySelector('.ov-still').replaceChildren(img); // swap only once decoded: no flicker
+        tile.dataset.still = running ? 'live' : 'kept';
       };
       img.onerror = () => { pendingStills.delete(cam.id); }; // "No frame yet": keep what shows
       img.src = url(`/api/cameras/${cam.id}/frame.jpg`, { t: Date.now() });

@@ -6,7 +6,7 @@
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import {
-  debounce, emptyState, fmtDuration, fmtTime, h, icon, pct, plateChip, swatch, timeAgo, uid,
+  alertBadge, debounce, emptyState, fmtDuration, fmtTime, h, icon, pct, readChip, sentence, swatch, timeAgo, uid,
 } from '../ui.js';
 
 // ---- helpers shared with the plate detail view (plate.js imports these) -------------
@@ -60,84 +60,11 @@ export function whereOf(ev, cameraNames) {
   return ['Source', SOURCE_NAMES[ev.source] || cap(ev.source) || 'Unknown'];
 }
 
-const ALERT_REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'A lookalike of a watched plate', unlisted: 'Not on your list' };
-
-/** A red badge when the sighting raised alerts: "Alert", or "Possible match" when every one
- *  of them was a lookalike read of a watched plate. Null when it raised none. */
-export function alertBadge(ev) {
-  const reasons = Array.isArray(ev && ev.alert_reasons) ? ev.alert_reasons : [];
-  if (!(Number(ev && ev.alert_count) > 0) && !reasons.length) return null;
-  const possible = reasons.length > 0 && reasons.every(r => r === 'watchlist-possible');
-  const why = reasons.map(r => ALERT_REASONS[r] || r).join(', ');
-  return h('span', { class: 'badge stop ps-alert', title: why || null }, icon('bell'), possible ? 'Possible match' : 'Alert');
-}
-
 /** The list status as a badge: on your list, a near match, or not on your list. */
 export function listBadge(ev) {
   if (!ev.record_id) return h('span', { class: 'badge fog' }, 'Not on your list');
   if (ev.match_kind && ev.match_kind !== 'exact') return h('span', { class: 'badge amber' }, 'Near match');
   return h('span', { class: 'badge go' }, 'On your list');
-}
-
-// ---- how a plate was read (shared with Live, Cameras and Overview) --------------------
-
-const SEP = new Set(['-', ' ']); // what plateChip draws without a tick
-
-/** How each character of `display` was read, one {ch, conf, read} per character that has a
- *  tick (plateChip skips "-" and spaces). `chars` are the confidences of `read`, the text the
- *  reader saw, which can differ from the plate shown: a match to your list or a repaired
- *  format. A character read as something else gets `read` (what was seen there); a read of
- *  another length leaves every character with `read` set to the whole read and no confidence.
- *  With no `read` at all, `chars` are taken as the display's own when the lengths agree. */
-export function glyphsOf(display, read, chars) {
-  const shown = [...String(display ?? '')].filter(ch => !SEP.has(ch)).map(ch => ch.toUpperCase());
-  const got = read === undefined || read === null ? shown.join('') : plateKey(read);
-  const conf = Array.isArray(chars) && chars.length === got.length ? chars : [];
-  const aligned = got.length === shown.length;
-  return shown.map((ch, i) => ({
-    ch,
-    conf: aligned && typeof conf[i] === 'number' && Number.isFinite(conf[i]) ? conf[i] : null,
-    read: !got || (aligned && got[i] === ch) ? null : aligned ? got[i] : got,
-  }));
-}
-
-/** The lane marking under a character, as plateChip draws it: 'sure', 'maybe' or 'unsure'.
- *  A character read as something else is 'unsure' (look again); a read of another length
- *  leaves every character 'maybe'. */
-export function tickKind(g) {
-  if (g.read) return g.conf === null && g.read.length > 1 ? 'maybe' : 'unsure';
-  if (g.conf === null) return 'sure';
-  return g.conf >= 0.95 ? 'sure' : g.conf >= 0.8 ? 'maybe' : 'unsure';
-}
-
-/** The read laid out like the display ("AXJL555" like "AXJL-595" gives "AXJL-555"). */
-export function likeDisplay(read, display) {
-  const got = plateKey(read);
-  const text = String(display ?? '');
-  if (got.length !== [...text].filter(ch => !SEP.has(ch)).length) return got;
-  let i = 0;
-  return [...text].map(ch => (SEP.has(ch) ? ch : got[i++])).join('');
-}
-
-/** The reader saw something other than the plate shown. */
-export function readDiffers(display, read) {
-  return Boolean(read) && plateKey(read) !== plateKey(display);
-}
-
-/** A plate chip whose ticks come from the read behind it: plateChip's options plus `read`
- *  and `corrected`. A character read as something else gets a red "look again" tick that
- *  says what was read. A plate a person corrected has no reader's marks: every tick is solid. */
-export function readChip({ display, read, chars, corrected = false, ...rest }) {
-  if (corrected) return plateChip({ display, ...rest });
-  const glyphs = glyphsOf(display, read, chars);
-  const chip = plateChip({ display, chars: glyphs.map(g => g.conf), ...rest });
-  const ticks = chip.querySelectorAll('.tick');
-  glyphs.forEach((g, i) => {
-    if (!g.read || !ticks[i]) return;
-    ticks[i].className = `tick ${tickKind(g)}`;
-    ticks[i].title = g.read.length > 1 ? `Read as ${likeDisplay(read, display)}` : `${g.ch}: read as ${g.read}`;
-  });
-  return chip;
 }
 
 /** Run fn once, ms after the first of a burst of calls. Unlike a debounce, a steady stream
@@ -455,7 +382,8 @@ export function mount(root, params) {
   function row(ev, { arrived = false } = {}) {
     const href = plateHref(ev.plate);
     const chip = readChip({
-      display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href,
+      display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected,
+      size: 'sm', href,
     });
     chip.tabIndex = -1; // the row is the tab stop; the link still works with a mouse or a middle click
     const [, where] = whereOf(ev, cameraNames);
@@ -471,7 +399,7 @@ export function mount(root, params) {
         ? h('span', { class: 'pl-ago' }, `at ${clock(ev.video_ts)}`) : null),
       h('td', { class: 'num' }, hasDwell(ev) ? fmtDuration(ev.dwell) : none('Not measured for photos')),
       h('td', null, vehicleNode(ev.vehicle_type, ev.vehicle_color, ev.vehicle_rgb)),
-      h('td', null, h('span', { class: 'pl-badges' }, listBadge(ev), alertBadge(ev))),
+      h('td', null, h('span', { class: 'badges' }, listBadge(ev), alertBadge(ev))),
       h('td', { class: 'num' }, pct(ev.confidence)));
   }
 
@@ -641,14 +569,6 @@ export function mount(root, params) {
     if (loadCtl) loadCtl.abort();
     life.abort();
   };
-}
-
-/** Server text as a sentence: capitalised, with one full stop at the end. */
-export function sentence(text) {
-  const s = String(text ?? '').trim();
-  if (!s) return '';
-  const t = s.charAt(0).toUpperCase() + s.slice(1);
-  return /[.!?…]$/.test(t) ? t : `${t}.`;
 }
 
 /** Seconds into a clip as m:ss (or h:mm:ss). */

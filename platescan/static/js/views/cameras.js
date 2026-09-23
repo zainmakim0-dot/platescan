@@ -5,9 +5,9 @@
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  btn, debounce, dialog, emptyState, fmtDuration, fmtTime, h, icon, pairs, timeAgo, toast, uid,
+  alertBadge, btn, debounce, dialog, emptyState, fmtDuration, fmtTime, glyphsOf, h, icon, likeDisplay, pairs, readChip,
+  readDiffers, tickKind, timeAgo, toast, uid,
 } from '../ui.js';
-import { alertBadge, glyphsOf, likeDisplay, readChip, readDiffers, tickKind } from './plates.js';
 
 const POLL_MS = 2000;
 const TICK_MS = 1000;
@@ -25,17 +25,11 @@ const DEFAULT_FPS = 8;
 const ONE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const WHOLE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
-// Cameras this page has seen a picture from. A stopped camera keeps its last picture on the
-// server (frame.jpg), but its state no longer says it has one, so the view remembers: asking
-// for a picture that is not there is a 404, which the browser logs as an error. Module scope,
-// so it lasts across visits to this page; camera ids are never reused.
-const pictured = new Set();
-
 // ---- small local helpers ---------------------------------------------------------------
 
 const isAbort = err => err && err.name === 'AbortError';
 /** The tick under each character of an in-view plate, so its chip is rebuilt when one changes. */
-const ticksOf = t => glyphsOf(t.display || t.plate, t.read, t.chars).map(tickKind).join('');
+const ticksOf = t => glyphsOf(t.display || t.plate, t.read, t.chars, t.match).map(tickKind).join('');
 const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round3 = v => Math.round(v * 1000) / 1000;
@@ -84,14 +78,13 @@ function statusOf(cam) {
   return { tone: 'fog', label: 'Stopped', detail };
 }
 
-/** 'stream' while a running camera has pictures; 'still' for a camera that stopped after
- *  showing one (a video without Loop, or one turned off), or while a restarted camera has no
- *  new frame yet; otherwise 'none'. frame.jpg only exists in those cases, so the view never
- *  asks for a picture the server does not have. */
+/** 'stream' while a running camera has pictures; 'still' when frame.jpg has one (a camera
+ *  turned off, a video without Loop that reached its end, or a restarted camera before its
+ *  first new frame); otherwise 'none'. The server says which with has_still, so the view
+ *  never asks for a picture that is not there (a 404, which the browser logs as an error). */
 function mediaModeOf(cam) {
-  if (cam.frames > 0) pictured.add(cam.id);
   if (cam.running && cam.frames > 0) return 'stream';
-  if (cam.frames > 0 || pictured.has(cam.id)) return 'still';
+  if (cam.has_still) return 'still';
   return 'none';
 }
 
@@ -122,7 +115,7 @@ export function mount(root) {
   let pollTimer = null;
   let pollCtl = null;
   let loaded = false;
-  let skewMs = 0; // server clock minus this browser's clock, from the Date header
+  let skewMs = 0; // the server's clock minus this browser's, from the cameras' `now`
   const panels = new Map(); // camera id -> panel
   const dialogs = new Set(); // open dialogs, closed on unmount
   const offs = [];
@@ -175,7 +168,8 @@ export function mount(root) {
       const data = await get('/api/cameras', null, { signal: ctl.signal });
       if (!alive || ctl !== pollCtl) return;
       const list = Array.isArray(data) ? data : [];
-      noteSkew(list);
+      const stamped = list.find(c => Number.isFinite(Number(c.now)));
+      if (stamped) skewMs = Number(stamped.now) * 1000 - Date.now();
       notice.hidden = true;
       render(list);
     } catch (err) {
@@ -191,20 +185,6 @@ export function mount(root) {
         pollTimer = setTimeout(poll, POLL_MS);
       }
     }
-  }
-
-  /** The server's clock against this browser's, for the dwell counters: a plate in view was
-   *  last seen at first_seen + dwell, a moment ago by the server's clock. Only a clear
-   *  difference counts (a phone on the network set to another time); none is assumed otherwise. */
-  function noteSkew(list) {
-    let latest = -Infinity;
-    for (const cam of list) {
-      if (!cam.running) continue;
-      for (const t of cam.in_view || []) latest = Math.max(latest, Number(t.first_seen) + Number(t.dwell));
-    }
-    if (!Number.isFinite(latest)) return;
-    const skew = latest * 1000 - Date.now();
-    skewMs = Math.abs(skew) > 2000 ? skew : 0;
   }
 
   function render(list) {
@@ -253,7 +233,8 @@ export function mount(root) {
     const id = initial.id;
     let cam = initial;
     let mode = null; // current media mode
-    let modeKey = null; // the mode, and whether a still is a stopped camera's last picture
+    let modeKey = null; // the mode, whether a still is a stopped camera's last picture, and the source
+    let stillBroken = null; // the mode key whose still did not load: show the placeholder until it changes
     let mediaImg = null;
     let streamFailedAt = 0;
     let recentCtl = null;
@@ -308,7 +289,8 @@ export function mount(root) {
       if (want === 'stream' && streamFailedAt && Date.now() - streamFailedAt < 10000) want = 'failed';
       const ratio = cam.width > 0 && cam.height > 0 ? `${cam.width} / ${cam.height}` : '16 / 9';
       media.style.setProperty('--ratio', ratio);
-      const key = `${want}|${want === 'still' && !cam.running}`;
+      const key = [want, want === 'still' && !cam.running, cam.source].join('|');
+      if (want === 'still' && stillBroken === key) want = 'none';
       if (key === modeKey && !force) {
         if (mediaImg) mediaImg.alt = mode === 'still' ? `Last picture from ${cam.name}` : `Live view of ${cam.name}`;
         renderZone();
@@ -320,14 +302,16 @@ export function mount(root) {
       mediaImg = null;
 
       if (want === 'stream' || want === 'still') {
+        // A still is asked for afresh each time the mode changes (stop, start, stop again), so
+        // the browser never shows an earlier stop's picture from its cache.
         const src = want === 'stream'
           ? `/api/cameras/${id}/stream.mjpg`
-          : `/api/cameras/${id}/frame.jpg?f=${cam.frames}-${cam.running ? 1 : 0}`;
+          : `/api/cameras/${id}/frame.jpg?t=${Date.now()}`;
         const img = h('img', { alt: `Live view of ${cam.name}`, src, decoding: 'async' });
         if (want === 'still') img.alt = `Last picture from ${cam.name}`;
         img.onerror = () => {
           if (img !== mediaImg) return;
-          if (want === 'still' && !(cam.frames > 0)) pictured.delete(id); // not kept: the server restarted since
+          if (want === 'still') stillBroken = key; // gone since the last poll (history deleted, say)
           else streamFailedAt = Date.now();
           renderMedia(true);
         };
@@ -394,7 +378,7 @@ export function mount(root) {
       else if (DIRECTIONS[item.direction]) sub.push(DIRECTIONS[item.direction]);
       if (item.confirmed && item.special_code) sub.push(`Special code ${item.special_code}`);
       const chip = readChip({
-        display: item.display || item.plate || '?', read: item.read, chars: item.chars, size: 'sm',
+        display: item.display || item.plate || '?', read: item.read, chars: item.chars, match: item.match, size: 'sm',
         href: item.confirmed && item.plate ? plateHref(item.plate) : undefined,
         title: item.confirmed ? `Open ${item.display}` : 'Not confirmed yet: still reading this plate',
       });
@@ -461,13 +445,14 @@ export function mount(root) {
           ? h('img', { class: 'cam-crop', src: ev.crop_url, alt: '', loading: 'lazy', width: 72, height: 36 })
           : h('span', { class: 'cam-crop', 'aria-hidden': 'true' }),
         readChip({
-          display: ev.display, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href: plateHref(ev.plate),
+          display: ev.display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
+          href: plateHref(ev.plate),
         }),
         h('div', { class: 'cam-when' },
           h('time', { class: 'cam-big num', datetime: isoTime(ev.first_seen), title: timeAgo(ev.first_seen) },
             fmtTime(ev.first_seen)),
           sub.length ? h('span', { class: 'cam-sub' }, sub.join('. ')) : null),
-        h('span', { class: 'cam-badges' },
+        h('span', { class: 'badges cam-badges' },
           listBadge(ev.match_kind, ev.display, ev.corrected ? null : ev.read), alertBadge(ev)));
     }
 
@@ -849,7 +834,7 @@ export function mount(root) {
     });
     const noPicture = h('p', { class: 'zone-empty' },
       'No picture yet. You can still draw a zone; start the camera to see it over the picture.');
-    if (cam.frames > 0 || pictured.has(cam.id)) {
+    if (cam.has_still) {
       img = h('img', {
         src: `/api/cameras/${cam.id}/frame.jpg?t=${Date.now()}`, alt: `Current picture from ${cam.name}`,
         draggable: 'false',
@@ -968,7 +953,10 @@ export function mount(root) {
   };
   offs.push(bus.on('event.new', onEvent));
   offs.push(bus.on('event.update', onEvent));
-  offs.push(bus.on('data.cleared', () => { for (const p of panels.values()) p.reloadRecent(); }));
+  offs.push(bus.on('data.cleared', () => { // deleting all history also forgets stopped cameras' stills
+    poll();
+    for (const p of panels.values()) p.reloadRecent();
+  }));
   offs.push(bus.on('connection', ({ online } = {}) => {
     if (!online) return;
     poll();

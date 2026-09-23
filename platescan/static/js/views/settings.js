@@ -3,35 +3,15 @@
 // "Saved" (or the server's reason it was not) right next to it.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { debounce, dialog, emptyState, fmtBytes, h, icon, pairs, pct, plateChip, svg, toast, uid } from '../ui.js';
+import {
+  copyText, debounce, dialog, emptyState, fmtBytes, h, icon, pairs, pct, plateChip, sentence, svg, toast, uid,
+} from '../ui.js';
 
 const SAVED_MS = 2500;
 const LAN_COMMAND = 'uv run platescan-web --host 0.0.0.0 --https';
 const NEW_CODE_COMMAND = 'uv run platescan-web --new-code';
 
-// Server messages ("webhook URL must start with ...") shown as sentences.
-function sentence(msg) {
-  const s = String(msg || 'Something went wrong').trim();
-  const t = s.charAt(0).toUpperCase() + s.slice(1);
-  return /[.!?]$/.test(t) ? t : `${t}.`;
-}
-
 const nf = new Intl.NumberFormat();
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch { /* no async clipboard (plain http on the network) or permission denied: select and copy */ }
-  const ta = h('textarea', { readonly: true, 'aria-hidden': 'true', class: 's-copy-buffer' });
-  ta.value = text;
-  document.body.append(ta);
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch { ok = false; }
-  ta.remove();
-  if (!ok) throw new Error('The browser did not allow copying. Select the text and copy it by hand.');
-}
 
 /** "ABCD2345" -> "ABCD-2345", the way the sign-in page shows it. */
 function formatCode(code) {
@@ -380,7 +360,7 @@ export function mount(root) {
   });
   const retention = numberRow({
     key: 'retention_days', before: 'Keep history for ', after: ' days (0 keeps everything)',
-    hint: 'Older sightings and their photos are deleted once a day.',
+    hint: 'Older sightings and their photos are deleted every hour, and when platescan starts.',
     min: 0, max: 3650, width: 6,
     check: v => (!Number.isInteger(v) || v < 0 || v > 3650 ? 'Enter a whole number of days, from 0 to 3650.' : null),
     toServer: v => v, fromServer: v => String(v),
@@ -593,9 +573,11 @@ export function mount(root) {
       : h('button', { type: 'button', class: 'btn sm', onClick: onCopy }, icon('copy'), label);
   }
 
-  /** A command to run in Terminal, with a button that copies it. */
+  /** A command to run in Terminal, with a button that copies it. A narrow screen wraps it
+   *  between words, never inside one ("--host" stays whole). */
   function command(text, what) {
-    return h('div', { class: 's-cmd' }, h('code', null, text), copyButton(text, what, { label: 'Copy command' }));
+    const words = text.split(' ').map((w, i) => [i ? ' ' : null, h('span', { class: 's-word' }, w)]);
+    return h('div', { class: 's-cmd' }, h('code', null, words), copyButton(text, what, { label: 'Copy command' }));
   }
 
   const PRIVACY = 'Anyone on your network who has the access code can see your plate history.';
@@ -755,7 +737,7 @@ export function mount(root) {
     fill(lookupStatus,
       h('span', { class: `dot ${name ? 'go' : 'fog'}` }),
       h('span', { class: 's-lookup-name' }, name || 'Off'),
-      name ? h('span', { class: 'muted' }, 'Looks up make and model for each new plate') : null);
+      name ? h('span', { class: 'muted' }, 'Looks up make and model for plates in photos you scan on the Scan page. The results show there and are not saved to your history.') : null);
   }
   const lookup = group('lookup', 'Vehicle lookup', 'Make and model from an online service.',
     h('div', { class: 's-row' }, lookupStatus,

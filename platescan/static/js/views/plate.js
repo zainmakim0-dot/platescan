@@ -5,11 +5,12 @@
 import { get, send } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
 import {
-  dialog, emptyState, fmtDate, fmtDuration, fmtTime, h, icon, pairs, pct, plateChip, timeAgo, toast, uid,
+  alertBadge, dialog, emptyState, fmtDate, fmtDuration, fmtTime, h, icon, pairs, pct, plateChip, readChip, sentence, timeAgo,
+  toast, uid,
 } from '../ui.js';
 import {
-  DIRECTIONS, alertBadge, clock, coalesce, hasDwell, isoTime as iso, listBadge, loadCameraNames, none, plateHref, plateKey,
-  readChip, sentence, vehicleNode, whereOf,
+  DIRECTIONS, clock, coalesce, hasDwell, isoTime as iso, listBadge, loadCameraNames, none, plateHref, plateKey, vehicleNode,
+  whereOf,
 } from './plates.js';
 
 const STATUS_BADGES = { expired: ['amber', 'Registration expired'], flagged: ['stop', 'Flagged'] };
@@ -394,7 +395,10 @@ export function mount(root, params) {
       h('div', { class: 'pd-entry-body' },
         h('div', { class: 'pd-read' },
           ev.crop_url ? h('img', { class: 'pd-crop', src: ev.crop_url, alt: `Plate crop, read as ${ev.read || ev.display}`, loading: 'lazy' }) : null,
-          readChip({ display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm' }),
+          readChip({
+            display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected,
+            size: 'sm',
+          }),
           listBadge(ev), alertBadge(ev)),
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
@@ -447,7 +451,9 @@ export function mount(root, params) {
     view.replaceChildren(
       h('header', { class: 'pd-head' },
         latest && plateKey(latest.display || latest.plate) === plateKey(display)
-          ? readChip({ display, read: latest.read, chars: latest.chars, corrected: latest.corrected, size: 'lg' })
+          ? readChip({
+            display, read: latest.read, chars: latest.chars, match: latest.match_kind, corrected: latest.corrected, size: 'lg',
+          })
           : unreadChip(display),
         factsNode(s)),
       h('div', { class: 'pd-about' },

@@ -214,7 +214,7 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.v-settings .s-steps h3 { font: 500 15px/1.5 var(--font-body); }
+.v-settings .s-steps h3 { font: 600 17px/1.3 var(--font-display); letter-spacing: .01em; }
 .v-settings .s-steps p { color: var(--fog); }
 .v-settings .s-urls { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .v-settings .s-urls li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
@@ -241,20 +241,19 @@
   background: var(--road);
   color: var(--ink);
   font: 500 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
-  overflow-wrap: anywhere;
 }
+.v-settings .s-word { white-space: nowrap; }
 .v-settings .s-hint code {
   padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  font: 500 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  font: 500 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
   white-space: nowrap;
 }
-.s-copy-buffer { position: fixed; left: -9999px; top: 0; opacity: 0; }
 @container (max-width: 560px) {
   .v-settings .s-phone { grid-template-columns: minmax(0, 1fr); }
   .v-settings .s-qr { width: 176px; }
-  .v-settings .s-url-link { font-size: 19px; }
+  .v-settings .s-url-link { font-size: 17px; }
 }
 
 /* ---- plate list ---- */

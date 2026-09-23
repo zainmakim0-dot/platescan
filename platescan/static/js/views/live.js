@@ -3,8 +3,9 @@
 // the previous answer is back, so the rate adapts to how fast this Mac reads.
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { fmtDuration, fmtTime, h, icon, pairs, swatch } from '../ui.js';
-import { glyphsOf, likeDisplay, readChip, readDiffers, tickKind } from './plates.js';
+import {
+  fmtDuration, fmtTime, glyphsOf, h, icon, likeDisplay, pairs, readChip, readDiffers, swatch, tickKind,
+} from '../ui.js';
 
 const MAX_WIDTH = 1280;     // frames are downscaled to at most this many pixels wide
 const JPEG_QUALITY = 0.8;
@@ -83,7 +84,7 @@ function listText(kind, display) {
 }
 
 function alertBadges(alerts) {
-  return (alerts || []).map(a => badge('stop', a.text, 'bell'));
+  return (alerts || []).map(a => badge(a.tone || 'stop', a.text, 'bell'));
 }
 
 function alertText(payload) {
@@ -518,7 +519,7 @@ export function mount(root, params) {
   /** Lane-marking ticks under a label's characters, as the plate chip draws them: sure
    *  characters join into one solid line, "look again" ones are dashed, unsure ones red. */
   function drawTicks(ctx, t, text, x, y, ink, unsureInk) {
-    const glyphs = glyphsOf(text, t.read, t.chars);
+    const glyphs = glyphsOf(text, t.read, t.chars, t.match);
     let k = 0;
     let at = x;
     for (const ch of text) {
@@ -666,7 +667,7 @@ export function mount(root, params) {
     const dwell = fmtDuration(top.dwell) || '0 s';
     const display = top.display || top.plate;
     // Rebuilt when a tick changes kind, not on every small change in the vote.
-    const ticks = glyphsOf(display, top.read, top.chars).map(tickKind).join('');
+    const ticks = glyphsOf(display, top.read, top.chars, top.match).map(tickKind).join('');
     const sig = [top.track, top.display, top.plate, top.read, ticks, top.match, top.special_code,
       ev ? `${ev.id}:${ev.display}:${ev.vehicle_type}:${ev.vehicle_color}` : '-', al.map(a => a.text).join('/')].join('|');
     if (sig === readoutSig && dwellEl) {
@@ -681,7 +682,7 @@ export function mount(root, params) {
     if (ev) facts.push(['Vehicle', vehicleNode(ev)]);
     facts.push(['In view for', dwellEl]);
     readoutBody.replaceChildren(
-      readChip({ display, read: top.read, chars: top.chars, size: 'lg', href: plateHref(top.plate) }),
+      readChip({ display, read: top.read, chars: top.chars, match: top.match, size: 'lg', href: plateHref(top.plate) }),
       h('div', { class: 'readout-facts' },
         h('div', { class: 'readout-badges' }, listBadge(top.match, display), alertBadges(al)),
         pairs(facts)));
@@ -699,7 +700,10 @@ export function mount(root, params) {
         ? h('img', { class: 'log-crop', src: ev.crop_url, alt: '', width: 88, height: 44, loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'log-crop none' }, 'No image'),
       h('div', { class: 'log-chip' },
-        readChip({ display, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href: plateHref(ev.plate) })),
+        readChip({
+          display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
+          href: plateHref(ev.plate),
+        })),
       h('time', { class: 'log-time', datetime: iso }, fmtTime(ts)),
       h('div', { class: 'log-badges' }, listBadge(ev.match_kind, display), alertBadges(alerts.get(ev.id))),
     ];
@@ -781,7 +785,7 @@ export function mount(root, params) {
     const list = alerts.get(ev.id) || [];
     const text = alertText(payload);
     if (list.some(a => a.text === text)) return;
-    list.push({ text });
+    list.push({ text, tone: payload.reason === 'watchlist-possible' ? 'amber' : 'stop' }); // a lookalike: amber
     alerts.set(ev.id, list);
     if (alerts.size > LOG_LIMIT * 2) alerts.delete(alerts.keys().next().value);
     rerenderRow(ev.id);
