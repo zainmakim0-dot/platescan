@@ -1,17 +1,857 @@
-// Overview (stub): replaced by the dashboard in a later task.
-import { setTitle } from '../app.js';
-import { emptyState } from '../ui.js';
+// Overview: the home dashboard. A range switch scopes the counts, the reads-over-time chart
+// and the most-seen plates. Below them: the latest reads (arriving live over the bus), open
+// alerts with Dismiss, and camera stills refreshed every 3 s. With no reads and no cameras
+// the page is a single welcome panel instead.
+import { bus, setTitle } from '../app.js';
+import { get, send, url } from '../api.js';
+import { btn, emptyState, fmtTime, h, icon, pairs, pct, plateChip, svg, timeAgo, toast } from '../ui.js';
 
-export function mount(root, params) {
+const RANGES = [
+  { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
+  { id: '7d', label: '7 days', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
+  { id: '30d', label: '30 days', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
+];
+const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
+const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
+const READS_LIMIT = 12;
+const CAMERA_EVERY = 3000; // stills and camera state; MJPEG would cost a decoder per tile
+const AGO_EVERY = 30000;
+
+const NUM = new Intl.NumberFormat();
+const HOUR = new Intl.DateTimeFormat(undefined, { hour: 'numeric' });
+const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
+const MONTH_DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+const fmtN = n => NUM.format(Number(n) || 0);
+const plural = (n, one, many) => `${fmtN(n)} ${n === 1 ? one : many}`;
+const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
+const rangeById = id => RANGES.find(r => r.id === id) || RANGES[0];
+
+// ---- small builders ------------------------------------------------------------------
+
+function ago(ts, cls) {
+  const d = new Date(Number(ts) * 1000);
+  return h('time', {
+    class: cls, datetime: Number.isNaN(d.getTime()) ? null : d.toISOString(), title: fmtTime(ts), 'data-ago': ts,
+  }, timeAgo(ts));
+}
+
+function listBadge(ev) {
+  if (!ev.record_id) return h('span', { class: 'badge fog' }, 'Not on your list');
+  if (ev.match_kind && ev.match_kind !== 'exact') {
+    return h('span', { class: 'badge amber', title: ev.read ? `Read as ${ev.read}` : null }, `Matched to ${ev.display}`);
+  }
+  return h('span', { class: 'badge go' }, 'On your list');
+}
+
+function cropThumb(src, plate) {
+  return h('span', { class: 'ov-crop' },
+    src ? h('img', { src, alt: `Photo of plate ${plate}`, loading: 'lazy', decoding: 'async', width: 96, height: 44 })
+      : h('span', { class: 'ov-crop-none', title: 'No photo kept' }, icon('plates')));
+}
+
+function sourcePair(item, cameraName) {
+  if (item.camera_id != null) return ['Camera', cameraName(item.camera_id)];
+  return ['Source', SOURCES[item.source] || item.source || 'Unknown'];
+}
+
+/** Where a read came from: "Camera <name>" as a labelled pair, else the source by itself. */
+function sourceLine(item, cameraName) {
+  if (item.camera_id != null) return pairs([sourcePair(item, cameraName)]);
+  return h('span', { class: 'ov-src' }, SOURCES[item.source] || item.source || 'Unknown source');
+}
+
+// ---- chart maths -----------------------------------------------------------------------
+
+/** The smallest "nice" whole-number step at least `raw` (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 × 10^k). */
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  let k = Math.max(0, Math.floor(Math.log10(raw)));
+  for (;;) {
+    for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+      const s = m * 10 ** k;
+      if (Number.isInteger(s) && s >= raw) return s;
+    }
+    k += 1;
+  }
+}
+
+function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
+
+function dayWord(d) {
+  const now = new Date();
+  if (sameDay(d, now)) return 'Today';
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (sameDay(d, y)) return 'Yesterday';
+  return MONTH_DAY.format(d);
+}
+
+/** "Today 3:47 PM to 4:47 PM", "Sep 20 9:47 PM to Sep 21 9:47 PM", "... to now". */
+function bucketLabel(t0, t1, last) {
+  const a = new Date(t0 * 1000);
+  const b = new Date(t1 * 1000);
+  const start = `${dayWord(a)} ${CLOCK.format(a)}`;
+  if (last) return `${start} to now`;
+  return sameDay(a, b) ? `${start} to ${CLOCK.format(b)}` : `${start} to ${dayWord(b)} ${CLOCK.format(b)}`;
+}
+
+/** Axis labels on clock boundaries: every 6 hours (midnight shows the weekday) for 24 h,
+ *  midnights for 7 and 30 days, thinned so labels stay at least `gap` px apart. */
+function xTicks(range, since, until, plotW, gap = 58) {
+  const span = until - since;
+  const pxPerSec = plotW / span;
+  const ticks = [];
+  if (range === '24h') {
+    const every = [6, 12].find(hrs => hrs * 3600 * pxPerSec >= gap) || 12;
+    const d = new Date(since * 1000);
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + 1);
+    while (d.getHours() % every) d.setHours(d.getHours() + 1);
+    for (; d.getTime() / 1000 < until; d.setHours(d.getHours() + every)) {
+      ticks.push({ t: d.getTime() / 1000, label: d.getHours() === 0 ? WEEKDAY.format(d) : HOUR.format(d) });
+    }
+    return ticks;
+  }
+  const every = [1, 2, 7, 14].find(days => days * 86400 * pxPerSec >= gap) || 14;
+  const fmt = range === '7d' ? { format: x => `${WEEKDAY.format(x)} ${x.getDate()}` } : MONTH_DAY; // "Thu 17", "Sep 17"
+  const d = new Date(until * 1000);
+  d.setHours(0, 0, 0, 0); // the latest midnight is always labelled; count back from it
+  for (; d.getTime() / 1000 > since; d.setDate(d.getDate() - every)) {
+    ticks.unshift({ t: d.getTime() / 1000, label: fmt.format(d) });
+  }
+  return ticks;
+}
+
+/** A column with a 4 px rounded data end and a square foot on the baseline. */
+function columnPath(x, y, w, hgt) {
+  const r = Math.min(4, w / 2, hgt);
+  return `M${x},${y + hgt}V${y + r}A${r},${r} 0 0 1 ${x + r},${y}H${x + w - r}A${r},${r} 0 0 1 ${x + w},${y + r}V${y + hgt}Z`;
+}
+
+// ---- the view ------------------------------------------------------------------------
+
+export function mount(root, params = {}) {
   setTitle('Overview');
-  root.append(emptyState({
-    icon: 'overview',
-    title: 'Nothing read yet',
-    body: 'Start by scanning a photo or adding a camera.',
-    action: [
-      { label: 'Scan a photo', href: '/scan', kind: 'primary', icon: 'scan' },
-      { label: 'Add a camera', href: '/cameras', icon: 'camera' },
-    ],
+  const query = params.query instanceof URLSearchParams ? params.query : new URLSearchParams();
+
+  const state = {
+    range: rangeById(query.get('range')).id,
+    stats: null,
+    reads: [],
+    readsTotal: 0,
+    alerts: [],
+    openAlerts: 0,
+    cameras: [],
+    mode: null, // 'welcome' | 'dash' | 'error'
+    table: false,
+    active: null, // the chart bucket that keeps the chart's one tab stop
+    alertsShown: false, // once the alerts panel has shown, it stays (saying "No open alerts") until reload
+  };
+
+  let disposed = false;
+  let loadToken = 0;
+  let statsToken = 0;
+  let camsBusy = false;
+  const offs = [];
+  const pendingStills = new Map(); // camera id -> Image being loaded
+  const el = {};
+
+  const page = h('div', { class: 'v-overview' });
+  root.append(page);
+
+  const cameraName = id => {
+    const cam = state.cameras.find(c => c.id === id);
+    return cam ? cam.name : `Camera ${id}`;
+  };
+
+  // ---- loading -----------------------------------------------------------------------
+
+  async function loadAll() {
+    const token = ++loadToken;
+    page.setAttribute('aria-busy', 'true');
+    try {
+      const [stats, reads, alerts, cameras] = await Promise.all([
+        get('/api/stats', { range: state.range }),
+        get('/api/events', { limit: READS_LIMIT }),
+        get('/api/alerts', { open: 'true' }),
+        get('/api/cameras'),
+      ]);
+      if (disposed || token !== loadToken) return;
+      statsToken += 1; // this answer beats any range fetch still in flight
+      state.stats = stats;
+      state.openAlerts = stats.open_alerts || 0;
+      state.reads = (reads.items || []).slice(0, READS_LIMIT);
+      state.readsTotal = reads.total || 0;
+      state.alerts = Array.isArray(alerts) ? alerts : [];
+      state.cameras = Array.isArray(cameras) ? cameras : [];
+      const mode = state.readsTotal === 0 && state.cameras.length === 0 ? 'welcome' : 'dash';
+      if (mode !== state.mode) build(mode);
+      else if (mode === 'dash') refreshDash();
+      if (mode === 'dash') refreshStills();
+    } catch (err) {
+      if (disposed || token !== loadToken) return;
+      if (state.mode === 'dash' || state.mode === 'welcome') {
+        toast(`The overview did not refresh. ${err.message}`, { kind: 'error' });
+      } else {
+        showError(err);
+      }
+    } finally {
+      if (!disposed && token === loadToken) page.removeAttribute('aria-busy');
+    }
+  }
+
+  async function loadStats({ quiet = false } = {}) {
+    if (state.mode !== 'dash') return;
+    const token = ++statsToken;
+    if (!quiet) setStale(true);
+    try {
+      const stats = await get('/api/stats', { range: state.range });
+      if (disposed || token !== statsToken) return;
+      state.stats = stats;
+      state.openAlerts = stats.open_alerts || 0;
+      renderStats();
+    } catch (err) {
+      if (disposed || token !== statsToken) return;
+      if (!quiet) toast(`The counts did not load. ${err.message}`, { kind: 'error' });
+    } finally {
+      if (!disposed && token === statsToken) setStale(false);
+    }
+  }
+  // A throttle, not a debounce: a running camera sends updates every few seconds, and a
+  // debounce that restarts on each one would never fire.
+  let statsTimer = null;
+  const statsSoon = () => {
+    if (statsTimer || disposed) return;
+    statsTimer = setTimeout(() => { statsTimer = null; loadStats({ quiet: true }); }, 1500);
+  };
+
+  async function loadAlerts() {
+    if (state.mode !== 'dash') return;
+    try {
+      const alerts = await get('/api/alerts', { open: 'true' });
+      if (disposed || state.mode !== 'dash') return;
+      state.alerts = Array.isArray(alerts) ? alerts : [];
+      if (state.alerts.length > state.openAlerts) { // show the new count now; the stats refresh confirms it
+        state.openAlerts = state.alerts.length;
+        if (state.stats) renderCounts();
+      }
+      renderAlerts();
+    } catch { /* the next alert, ack or reconnect tries again */ }
+  }
+
+  async function pollCameras() {
+    if (disposed || camsBusy || document.hidden || (state.mode !== 'dash' && state.mode !== 'welcome')) return;
+    camsBusy = true;
+    try {
+      const cameras = await get('/api/cameras');
+      if (disposed) return;
+      if (state.mode === 'welcome') { if (Array.isArray(cameras) && cameras.length) loadAll(); return; }
+      if (state.mode !== 'dash') return;
+      state.cameras = Array.isArray(cameras) ? cameras : [];
+      renderCameras();
+      refreshStills();
+    } catch { /* keep the last tiles; the shell shows the connection state */ } finally {
+      camsBusy = false;
+    }
+  }
+
+  function setStale(on) {
+    for (const node of [el.counts, el.chart, el.top]) {
+      if (!node) continue;
+      node.classList.toggle('is-stale', on);
+      if (on) node.setAttribute('aria-busy', 'true');
+      else node.removeAttribute('aria-busy');
+    }
+  }
+
+  // ---- skeletons -----------------------------------------------------------------------
+
+  function build(mode) {
+    state.mode = mode;
+    if (el.resize) el.resize.disconnect();
+    for (const k of Object.keys(el)) delete el[k];
+    page.replaceChildren();
+    if (mode === 'welcome') { page.append(welcome()); return; }
+
+    el.rangeBox = rangeSwitch();
+    el.counts = h('section', { class: 'panel ov-counts', 'aria-label': 'Counts' });
+    el.alerts = h('section', { class: 'panel ov-alerts', 'aria-labelledby': 'ov-alerts-h', hidden: true });
+    el.chart = h('section', { class: 'panel ov-chart', 'aria-labelledby': 'ov-chart-h' });
+    el.top = h('section', { class: 'panel ov-top', 'aria-labelledby': 'ov-top-h' });
+    el.reads = h('section', { class: 'panel ov-reads', 'aria-labelledby': 'ov-reads-h' });
+    el.cams = h('section', { class: 'panel ov-cams', 'aria-labelledby': 'ov-cams-h' });
+    // Open alerts lead (they need action and ignore the range); the range switch then
+    // scopes exactly the blocks under it: counts, the chart, and the most-seen plates.
+    page.append(
+      el.alerts,
+      h('div', { class: 'ov-bar' }, el.rangeBox),
+      el.counts,
+      h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
+    buildChartPanel();
+    refreshDash();
+  }
+
+  function refreshDash() {
+    renderStats();
+    renderAlerts();
+    renderReads();
+    renderCameras();
+  }
+
+  function showError(err) {
+    state.mode = 'error';
+    page.replaceChildren(emptyState({
+      icon: 'x',
+      title: 'The overview did not load',
+      body: err && err.message ? err.message : String(err),
+      action: { label: 'Try again', kind: 'primary', fn: () => { state.mode = null; loadAll(); } },
+    }));
+  }
+
+  // ---- first run -----------------------------------------------------------------------
+
+  function welcome() {
+    const keyItem = (ch, conf, text) => h('li', null,
+      plateChip({ display: ch, chars: [conf], size: 'sm', title: null }), h('span', null, text));
+    return h('section', { class: 'panel ov-welcome', 'aria-labelledby': 'ov-welcome-h' },
+      h('div', { class: 'ov-welcome-main' },
+        h('h2', { id: 'ov-welcome-h' }, 'Start by scanning a photo or adding a camera.'),
+        h('p', null, 'Every plate platescan reads lands here, next to the photo it came from, so you can check it at a glance.'),
+        h('div', { class: 'actions' },
+          btn({ label: 'Scan a photo', kind: 'primary', icon: 'scan', href: '/scan' }),
+          btn({ label: 'Add a camera', kind: 'primary', icon: 'camera', href: '/cameras' }))),
+      h('aside', { class: 'ov-key', 'aria-labelledby': 'ov-key-h' },
+        h('h3', { id: 'ov-key-h' }, 'Reading a plate'),
+        plateChip({ display: 'ABCD-123', chars: [0.99, 0.99, 0.98, 0.99, 0.99, 0.9, 0.62], size: 'md' }),
+        h('ul', null,
+          keyItem('A', 0.99, 'A solid line: the reader is sure.'),
+          keyItem('2', 0.9, 'A broken line: look again.'),
+          keyItem('3', 0.62, 'A red broken line: the reader is unsure.'))));
+  }
+
+  // ---- range switch --------------------------------------------------------------------
+
+  function rangeSwitch() {
+    const name = 'ov-range';
+    return h('fieldset', { class: 'ov-range' },
+      h('legend', { class: 'sr-only' }, 'Time range'),
+      RANGES.map(r => h('label', { title: r.title },
+        h('input', {
+          type: 'radio', name, value: r.id, checked: r.id === state.range,
+          onChange: e => { if (e.target.checked) setRange(r.id); },
+        }),
+        h('span', null, r.label))));
+  }
+
+  function setRange(id) {
+    if (id === state.range) return;
+    state.range = id;
+    try {
+      const u = new URL(location.href);
+      if (id === RANGES[0].id) u.searchParams.delete('range');
+      else u.searchParams.set('range', id);
+      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    } catch { /* the range still applies; it just is not in the address */ }
+    state.active = null;
+    loadStats();
+  }
+
+  // ---- counts --------------------------------------------------------------------------
+
+  function renderStats() {
+    if (state.mode !== 'dash' || !state.stats) return;
+    renderCounts();
+    renderChart();
+    renderTop();
+  }
+
+  function renderCounts() {
+    const s = state.stats;
+    const total = s.total || 0;
+    const count = (label, value, extra, cls) => h('div', { class: ['ov-count', cls] },
+      h('dt', null, label), h('dd', null, h('span', { class: 'ov-num' }, value), extra || null));
+    const open = state.openAlerts;
+    el.counts.replaceChildren(h('dl', null,
+      count('Plates read', fmtN(total)),
+      count('Different plates', fmtN(s.unique)),
+      count('On your list', fmtN(s.listed),
+        total ? h('span', { class: 'ov-share' }, `${pct((s.listed || 0) / total)} of plates read`) : null),
+      h('div', { class: ['ov-count', 'ov-count-alerts', open > 0 && 'is-hot'] },
+        h('dt', null, 'Open alerts'),
+        h('dd', null, h('a', { href: '/watchlist', class: 'ov-num', 'aria-label': `${plural(open, 'open alert', 'open alerts')}. Open the watchlist` },
+          fmtN(open))))));
+  }
+
+  // ---- chart ---------------------------------------------------------------------------
+
+  function buildChartPanel() {
+    el.chartSub = h('span', { class: 'ov-sub' });
+    el.tableBtn = h('button', {
+      type: 'button', class: 'btn sm ghost', 'aria-controls': 'ov-chart-body',
+      onClick: () => { state.table = !state.table; renderChart(); },
+    }, 'Show table');
+    el.chartBox = h('div', { class: 'ov-chart-box', id: 'ov-chart-body' });
+    el.chart.append(
+      h('div', { class: 'panel-head' },
+        h('div', { class: 'ov-titles' }, h('h2', { id: 'ov-chart-h' }, 'Reads over time'), el.chartSub),
+        el.tableBtn),
+      el.chartBox);
+    el.resize = new ResizeObserver(entries => {
+      const w = Math.round(entries[0].contentRect.width);
+      if (w && w !== el.chartW && !state.table) renderChart();
+    });
+    el.resize.observe(el.chartBox);
+  }
+
+  function renderChart() {
+    const s = state.stats;
+    if (!s || !el.chartBox) return;
+    const range = rangeById(state.range);
+    el.chartSub.textContent = range.per;
+    const series = Array.isArray(s.series) ? s.series : [];
+    const empty = !(s.total > 0) || !series.length;
+    el.tableBtn.hidden = empty;
+    el.tableBtn.textContent = state.table ? 'Show chart' : 'Show table';
+    if (empty) {
+      el.chartBox.replaceChildren(h('div', { class: 'ov-chart-empty' }, h('p', null, range.none)));
+      return;
+    }
+    const width = Math.round(el.chartBox.clientWidth);
+    const n = series.length;
+    const since = Number(s.since);
+    const until = Number(s.until);
+    const bw = (until - since) / n;
+    const buckets = series.map((b, i) => {
+      const last = i === n - 1;
+      const label = bucketLabel(Number(b.t), last ? until : Number(b.t) + bw, last);
+      return { n: Number(b.n) || 0, label, last };
+    });
+    if (state.table) { el.chartBox.replaceChildren(chartTable(buckets, range)); return; }
+    if (!width) return; // not laid out yet; the ResizeObserver draws it
+    el.chartW = width;
+    el.chartBox.replaceChildren(drawChart(buckets, range, since, until, width));
+  }
+
+  function chartTable(buckets, range) {
+    return h('div', { class: 'table-wrap' },
+      h('table', { class: 'table' },
+        h('caption', { class: 'sr-only' }, `Plates read, ${range.per.toLowerCase()}`),
+        h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Time'), h('th', { scope: 'col', class: 'num' }, 'Plates read'))),
+        h('tbody', null, buckets.map(b => h('tr', null, h('td', null, b.label), h('td', { class: 'num' }, fmtN(b.n)))))));
+  }
+
+  function drawChart(buckets, range, since, until, width) {
+    const narrow = width < 520;
+    const H = narrow ? 188 : 224;
+    const padT = 10;
+    const axisH = 28;
+    const top = niceStep(Math.max(...buckets.map(b => b.n)) / 3) * 3;
+    const labelW = Math.max(18, String(fmtN(top)).length * 8 + 10);
+    const padL = labelW;
+    const padR = 2;
+    const plotW = width - padL - padR;
+    const plotH = H - padT - axisH;
+    const base = padT + plotH;
+    const yOf = v => base - (v / top) * plotH;
+    const n = buckets.length;
+    const band = plotW / n;
+    const barW = Math.max(2, Math.min(24, Math.round(band * 0.72)));
+    const xOf = t => padL + ((t - since) / (until - since)) * plotW;
+    if (state.active == null || state.active >= n) state.active = n - 1;
+
+    const grid = [];
+    for (let k = 0; k <= 3; k += 1) {
+      const v = (top / 3) * k;
+      const y = Math.round(yOf(v)) + 0.5;
+      grid.push(svg('line', { class: k ? 'ov-grid-line' : 'ov-base', x1: padL, x2: width - padR, y1: y, y2: y }));
+      grid.push(svg('text', { class: 'ov-ytick', x: padL - 8, y: y + 4, 'text-anchor': 'end' }, fmtN(v)));
+    }
+
+    const ticks = xTicks(range.id, since, until, plotW).map(t => ({ ...t, x: xOf(t.t) }))
+      .filter(t => t.x >= padL + 16 && t.x <= width - padR - 16);
+    const xAxis = ticks.map(t => svg('g', { class: 'ov-xtick' },
+      svg('line', { x1: Math.round(t.x) + 0.5, x2: Math.round(t.x) + 0.5, y1: base + 1, y2: base + 5 }),
+      svg('text', { x: Math.round(t.x), y: base + 20, 'text-anchor': 'middle' }, t.label)));
+
+    const tip = h('div', { class: 'ov-tip', 'aria-hidden': 'true', hidden: true },
+      h('strong', { class: 'ov-tip-value' }), h('span', { class: 'ov-tip-label' }));
+    const bars = [];
+    const hits = [];
+    const uidBase = `ov-b${Math.random().toString(36).slice(2, 7)}`;
+    buckets.forEach((b, i) => {
+      const x0 = padL + i * band;
+      const x = Math.round(x0 + (band - barW) / 2);
+      const hgt = b.n > 0 ? Math.max(2, Math.round(base - yOf(b.n))) : 0;
+      const id = `${uidBase}-${i}`;
+      const text = `${b.label}: ${b.n === 0 ? 'no plates read' : plural(b.n, 'plate read', 'plates read')}`;
+      bars.push(svg('path', {
+        class: ['ov-col', b.last && 'is-now'], d: hgt ? columnPath(x, base - hgt, barW, hgt) : null, 'aria-hidden': 'true',
+      }, svg('title', { id }, text)));
+      hits.push(svg('rect', {
+        class: 'ov-hit', x: x0 + 0.5, y: padT, width: Math.max(1, band - 1), height: plotH, rx: 3,
+        tabindex: i === state.active ? 0 : -1, role: 'img', 'aria-labelledby': id, 'data-i': i,
+      }));
+    });
+
+    const chart = svg('svg', {
+      // tabindex -1: Chrome otherwise makes the <svg> itself a tab stop before the bars.
+      class: 'ov-svg', viewBox: `0 0 ${width} ${H}`, width, height: H, role: 'group', tabindex: -1,
+      'aria-label': `Plates read, ${range.per.toLowerCase()}, ${range.title.toLowerCase()}. Use the arrow keys to move between bars.`,
+    }, svg('g', null, grid), svg('g', null, bars), svg('g', null, xAxis), svg('g', null, hits));
+
+    let hot = -1;
+    const show = (i, fromFocus) => {
+      if (hot >= 0) bars[hot].classList.remove('is-hot');
+      hot = i;
+      if (i < 0) { tip.hidden = true; return; }
+      bars[i].classList.add('is-hot');
+      const b = buckets[i];
+      tip.firstChild.textContent = b.n === 0 ? 'No plates read' : plural(b.n, 'plate read', 'plates read');
+      tip.lastChild.textContent = b.label;
+      tip.hidden = false;
+      const cx = padL + (i + 0.5) * band;
+      const tw = tip.offsetWidth;
+      const th = tip.offsetHeight;
+      const barTop = b.n > 0 ? yOf(b.n) : base;
+      let left = Math.min(Math.max(0, cx - tw / 2), width - tw);
+      let topPx = Math.min(barTop, base - 24) - th - 10;
+      if (topPx < 0) { // no room above a tall bar: sit beside it instead of over it
+        topPx = Math.max(0, barTop);
+        const right = cx + barW / 2 + 8;
+        left = right + tw <= width ? right : Math.max(0, cx - barW / 2 - 8 - tw);
+      }
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(topPx)}px`;
+      tip.classList.toggle('is-focus', !!fromFocus);
+    };
+    const idx = e => {
+      const t = e.target instanceof Element ? e.target.closest('.ov-hit') : null;
+      return t ? Number(t.dataset.i) : -1;
+    };
+    chart.addEventListener('pointerover', e => { const i = idx(e); if (i >= 0) show(i, false); });
+    chart.addEventListener('pointerleave', () => {
+      const f = document.activeElement;
+      show(f && f.classList && f.classList.contains('ov-hit') && chart.contains(f) ? Number(f.dataset.i) : -1, true);
+    });
+    chart.addEventListener('focusin', e => { const i = idx(e); if (i >= 0) { state.active = i; show(i, true); } });
+    chart.addEventListener('focusout', e => { if (!chart.contains(e.relatedTarget)) show(-1); });
+    chart.addEventListener('keydown', e => {
+      const i = idx(e);
+      if (i < 0) return;
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: n - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      const j = Math.max(0, Math.min(n - 1, next));
+      hits[i].setAttribute('tabindex', '-1');
+      hits[j].setAttribute('tabindex', '0');
+      hits[j].focus();
+    });
+
+    return h('div', { class: 'ov-plot', style: { height: `${H}px` } }, chart, tip);
+  }
+
+  // ---- most seen -----------------------------------------------------------------------
+
+  function renderTop() {
+    const list = Array.isArray(state.stats.top) ? state.stats.top : [];
+    const max = Math.max(1, ...list.map(p => p.n || 0));
+    el.top.replaceChildren(
+      h('div', { class: 'panel-head' }, h('div', { class: 'ov-titles' },
+        h('h2', { id: 'ov-top-h' }, 'Most seen'), h('span', { class: 'ov-sub' }, 'Reads per plate'))),
+      list.length
+        ? h('ol', { class: 'ov-top-list' }, list.map(p => h('li', null,
+          plateChip({ display: p.display || p.plate, size: 'sm', href: plateHref(p.plate) }),
+          h('span', { class: 'ov-top-track', 'aria-hidden': 'true' },
+            h('span', { class: 'ov-top-fill', style: { width: `${Math.max(2, (p.n / max) * 100)}%` } })),
+          h('span', { class: 'ov-top-n' }, fmtN(p.n), h('span', { class: 'sr-only' }, p.n === 1 ? ' read' : ' reads')))))
+        : h('p', { class: 'ov-quiet' }, 'No plates in this range yet.'));
+  }
+
+  // ---- open alerts ---------------------------------------------------------------------
+
+  function renderAlerts({ focusAfter } = {}) {
+    const list = state.alerts;
+    if (focusAfter === undefined && el.alerts.contains(document.activeElement)) {
+      const row = document.activeElement.closest('[data-alert]');
+      focusAfter = row && list.some(a => String(a.id) === row.dataset.alert) ? Number(row.dataset.alert) : 'heading';
+    }
+    if (!list.length && !state.alertsShown) { el.alerts.hidden = true; el.alerts.replaceChildren(); return; }
+    state.alertsShown = true;
+    el.alerts.hidden = false;
+    const heading = h('h2', { id: 'ov-alerts-h', tabindex: '-1' }, 'Open alerts');
+    const head = h('div', { class: 'panel-head' },
+      h('div', { class: 'ov-titles' }, heading,
+        list.length ? h('span', { class: 'ov-sub' }, plural(list.length, 'needs a look', 'need a look')) : null),
+      list.length > 1 ? btn({ label: 'Dismiss all', kind: 'sm', fn: dismissAll }) : null);
+    const body = list.length
+      ? h('div', { class: 'rows' }, list.map(alertRow))
+      : h('p', { class: 'ov-quiet ov-clear' }, icon('check'), 'No open alerts.');
+    el.alerts.replaceChildren(head, body);
+    if (focusAfter === 'heading') heading.focus();
+    else if (focusAfter != null) {
+      const b = el.alerts.querySelector(`[data-alert="${focusAfter}"] .ov-dismiss`);
+      if (b) b.focus(); else heading.focus();
+    }
+  }
+
+  function alertRow(a) {
+    const label = a.label || REASONS[a.reason] || 'Alert';
+    return h('div', { class: 'row ov-alert', 'data-alert': a.id },
+      cropThumb(a.crop_url, a.display || a.plate),
+      plateChip({ display: a.display || a.plate, size: 'sm', href: plateHref(a.plate) }),
+      h('div', { class: 'details' },
+        h('div', { class: 'ov-alert-head' },
+          h('span', { class: 'ov-alert-label' }, icon('bell'), label),
+          a.reason === 'watchlist-possible' ? h('span', { class: 'badge amber' }, 'Possible match') : null),
+        pairs([['Seen', ago(a.created_at || a.first_seen)], sourcePair(a, cameraName)])),
+      h('div', { class: 'meta' }, btn({
+        label: 'Dismiss', kind: 'sm ov-dismiss', icon: 'check',
+        fn: e => dismiss(a.id, e.currentTarget), attrs: { 'aria-label': `Dismiss the alert for ${a.display || a.plate}` },
+      })));
+  }
+
+  // Busy buttons use aria-disabled, not disabled: a disabled button drops keyboard focus to
+  // <body> before the row goes, and focus could not move on to the next alert.
+  const busy = b => b.getAttribute('aria-disabled') === 'true';
+  const setBusy = (b, on) => { if (on) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled'); };
+
+  async function dismiss(id, button) {
+    if (busy(button)) return;
+    setBusy(button, true);
+    try {
+      await send('POST', '/api/alerts/ack', { id });
+      if (disposed) return;
+      removeAlert(id);
+    } catch (err) {
+      if (disposed) return;
+      setBusy(button, false);
+      toast(`The alert was not dismissed. ${err.message}`, { kind: 'error' });
+    }
+  }
+
+  async function dismissAll(e) {
+    const button = e.currentTarget;
+    if (busy(button)) return;
+    const n = state.alerts.length;
+    setBusy(button, true);
+    try {
+      await send('POST', '/api/alerts/ack', {});
+      if (disposed) return;
+      removeAlert(null);
+      toast(`Dismissed ${plural(n, 'alert', 'alerts')}.`, { kind: 'ok' });
+    } catch (err) {
+      if (disposed) return;
+      setBusy(button, false);
+      toast(`The alerts were not dismissed. ${err.message}`, { kind: 'error' });
+    }
+  }
+
+  /** Drop one alert (or all, for null) and keep keyboard focus on a sensible neighbour. */
+  function removeAlert(id) {
+    if (state.mode !== 'dash') return;
+    const before = state.alerts;
+    const i = id == null ? -1 : before.findIndex(a => a.id === id);
+    if (id != null && i < 0) return;
+    const hadFocus = el.alerts.contains(document.activeElement);
+    const gone = id == null ? before.length : 1;
+    state.alerts = id == null ? [] : before.filter(a => a.id !== id);
+    state.openAlerts = Math.max(0, state.openAlerts - gone);
+    let focusAfter;
+    if (hadFocus) {
+      const next = state.alerts[Math.min(Math.max(i, 0), state.alerts.length - 1)];
+      focusAfter = next ? next.id : 'heading';
+    }
+    renderAlerts({ focusAfter });
+    if (state.stats) renderCounts();
+    statsSoon();
+  }
+
+  // ---- latest reads --------------------------------------------------------------------
+
+  function renderReads() {
+    el.readsList = h('div', { class: 'rows ov-read-list' }, state.reads.map(ev => readRow(ev)));
+    el.reads.replaceChildren(
+      h('div', { class: 'panel-head' },
+        h('div', { class: 'ov-titles' }, h('h2', { id: 'ov-reads-h' }, 'Latest reads'),
+          h('span', { class: 'ov-sub' }, 'Updates as plates are read')),
+        state.reads.length ? btn({ label: 'All reads', kind: 'sm ghost', href: '/plates' }) : null),
+      state.reads.length ? el.readsList
+        : h('p', { class: 'ov-quiet' }, 'Nothing read yet. Plates your cameras read show here as they happen.'));
+  }
+
+  function readRow(ev, arrive = false) {
+    const row = h('a', { class: ['row', 'ov-read', arrive && 'arrive'], href: plateHref(ev.plate), 'data-event': ev.id },
+      cropThumb(ev.crop_url, ev.display || ev.plate),
+      plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm' }),
+      h('div', { class: 'details' }, sourceLine(ev, cameraName), listBadge(ev)),
+      h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
+    if (arrive) row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
+    return row;
+  }
+
+  function onNewEvent(data) {
+    const ev = data && data.event;
+    if (!ev || ev.id == null) return;
+    if (state.mode === 'welcome') { loadAll(); return; }
+    if (state.mode !== 'dash') return;
+    statsSoon();
+    const at = state.reads.findIndex(r => r.id === ev.id);
+    if (at >= 0) { replaceRead(ev); return; }
+    state.reads = [ev, ...state.reads].slice(0, READS_LIMIT);
+    state.readsTotal += 1;
+    if (!el.readsList || !el.readsList.isConnected) {
+      renderReads();
+      const first = el.readsList.firstElementChild;
+      if (first) {
+        first.classList.add('arrive');
+        first.addEventListener('animationend', () => first.classList.remove('arrive'), { once: true });
+      }
+      return;
+    }
+    const row = readRow(ev, true);
+    el.readsList.prepend(row);
+    while (el.readsList.children.length > READS_LIMIT) el.readsList.lastElementChild.remove();
+  }
+
+  function replaceRead(ev) {
+    const at = state.reads.findIndex(r => r.id === ev.id);
+    if (at < 0) return;
+    state.reads[at] = ev;
+    const old = el.readsList && el.readsList.querySelector(`[data-event="${ev.id}"]`);
+    if (!old) return;
+    const hadFocus = old === document.activeElement;
+    const row = readRow(ev);
+    old.replaceWith(row);
+    if (hadFocus) row.focus();
+  }
+
+  // ---- cameras -------------------------------------------------------------------------
+
+  function camStatus(cam) {
+    if (!cam.enabled || !cam.running) return { tone: 'fog', label: 'Stopped' };
+    if (cam.connected) return { tone: 'go', label: 'Watching' };
+    return { tone: 'amber', label: 'Connecting', detail: cam.error || null };
+  }
+
+  function renderCameras() {
+    const cams = state.cameras;
+    const sig = cams.map(c => `${c.id}:${c.name}`).join('|');
+    if (el.camSig === sig && el.camTiles) { cams.forEach(updateTile); return; }
+    el.camSig = sig;
+    el.camTiles = null;
+    const head = h('div', { class: 'panel-head' }, h('h2', { id: 'ov-cams-h' }, 'Cameras'));
+    if (!cams.length) {
+      el.cams.replaceChildren(head, h('p', { class: 'ov-quiet ov-nocams' }, icon('camera'), 'No cameras. ',
+        h('a', { href: '/cameras' }, 'Add one')));
+      return;
+    }
+    el.camTiles = h('div', { class: 'ov-cam-grid' }, cams.map(camTile));
+    el.cams.replaceChildren(head, el.camTiles);
+    cams.forEach(updateTile);
+  }
+
+  function camTile(cam) {
+    return h('a', { class: 'ov-cam', href: '/cameras', 'data-cam': cam.id },
+      h('span', { class: 'ov-still' }, stillPlaceholder('No picture yet')),
+      h('span', { class: 'ov-cam-foot' },
+        h('span', { class: 'ov-cam-name' }, cam.name),
+        h('span', { class: 'ov-cam-state' }, h('span', { class: 'dot' }), h('span', { class: 'ov-cam-label' })),
+        h('span', { class: 'ov-cam-view' })));
+  }
+
+  function stillPlaceholder(text) {
+    return h('span', { class: 'ov-still-none' }, icon('camera'), h('span', null, text));
+  }
+
+  function updateTile(cam) {
+    const tile = el.camTiles && el.camTiles.querySelector(`[data-cam="${cam.id}"]`);
+    if (!tile) return;
+    const st = camStatus(cam);
+    tile.querySelector('.dot').className = `dot ${st.tone}`;
+    tile.querySelector('.ov-cam-label').textContent = st.label;
+    const stateEl = tile.querySelector('.ov-cam-state');
+    if (st.detail) stateEl.title = st.detail; else stateEl.removeAttribute('title');
+    const inView = Array.isArray(cam.in_view) ? cam.in_view.length : 0;
+    const running = cam.enabled && cam.running;
+    tile.classList.toggle('is-stopped', !running); // a kept still is dimmed: it is not live
+    tile.querySelector('.ov-cam-view').textContent = running ? (inView ? `${fmtN(inView)} in view` : 'Nothing in view') : '';
+    const still = tile.querySelector('.ov-still');
+    if (!running && !still.querySelector('img')) {
+      const none = still.querySelector('.ov-still-none span');
+      if (none) none.textContent = 'Stopped';
+    }
+    tile.setAttribute('aria-label', `${cam.name}: ${st.label}${running ? `, ${tile.querySelector('.ov-cam-view').textContent.toLowerCase()}` : ''}. Open cameras`);
+  }
+
+  function refreshStills() {
+    if (disposed || state.mode !== 'dash' || !el.camTiles || document.hidden) return;
+    for (const cam of state.cameras) {
+      // The watcher counts a frame before it publishes that frame's JPEG; a second frame
+      // means the first one is out. Asking earlier (or for a camera that never connected)
+      // is a 404, which the browser logs as a console error.
+      if (!cam.enabled || !cam.running || !(cam.frames >= 2) || pendingStills.has(cam.id)) continue;
+      const tile = el.camTiles.querySelector(`[data-cam="${cam.id}"]`);
+      if (!tile) continue;
+      const img = new Image();
+      img.alt = `Latest picture from ${cam.name}`;
+      img.decoding = 'async';
+      pendingStills.set(cam.id, img);
+      img.onload = () => {
+        pendingStills.delete(cam.id);
+        if (disposed || !tile.isConnected) return;
+        tile.querySelector('.ov-still').replaceChildren(img); // swap only once decoded: no flicker
+      };
+      img.onerror = () => { pendingStills.delete(cam.id); }; // "No frame yet": keep what shows
+      img.src = url(`/api/cameras/${cam.id}/frame.jpg`, { t: Date.now() });
+    }
+  }
+
+  // ---- live wiring ---------------------------------------------------------------------
+
+  offs.push(bus.on('event.new', onNewEvent));
+  offs.push(bus.on('event.update', data => {
+    if (state.mode !== 'dash' || !data || !data.event) return;
+    replaceRead(data.event);
+    if (data.event.corrected) statsSoon(); // a correction can change the counts; a revisit cannot
   }));
-  return () => {};
+  offs.push(bus.on('alert', data => {
+    if (!data || data.test || state.mode !== 'dash') return;
+    loadAlerts();
+    statsSoon();
+  }));
+  offs.push(bus.on('alerts.ack', data => {
+    const id = data && data.id != null ? Number(data.id) : null;
+    removeAlert(id);
+  }));
+  offs.push(bus.on('data.cleared', () => { state.alertsShown = false; loadAll(); }));
+  let wasOffline = false;
+  offs.push(bus.on('connection', ({ online } = {}) => {
+    if (!online) { wasOffline = true; return; }
+    if (wasOffline) { wasOffline = false; loadAll(); } // catch up on what arrived while away
+  }));
+
+  const camTimer = setInterval(pollCameras, CAMERA_EVERY);
+  const agoTimer = setInterval(() => {
+    for (const t of page.querySelectorAll('time[data-ago]')) t.textContent = timeAgo(Number(t.dataset.ago));
+  }, AGO_EVERY);
+  // The range ends at "now": slide it along once a minute even when nothing new is read.
+  const slideTimer = setInterval(() => { if (!document.hidden) loadStats({ quiet: true }); }, 60000);
+  const onVisible = () => { if (!document.hidden) pollCameras(); };
+  document.addEventListener('visibilitychange', onVisible);
+
+  loadAll();
+
+  return () => {
+    disposed = true;
+    for (const off of offs) off();
+    clearInterval(camTimer);
+    clearInterval(agoTimer);
+    clearTimeout(statsTimer);
+    clearInterval(slideTimer);
+    document.removeEventListener('visibilitychange', onVisible);
+    if (el.resize) el.resize.disconnect();
+    for (const img of pendingStills.values()) { img.onload = null; img.onerror = null; img.src = ''; }
+    pendingStills.clear();
+  };
 }
