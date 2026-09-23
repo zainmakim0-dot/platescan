@@ -114,4 +114,19 @@ def test_a_voted_text_is_not_lifted_to_a_disagreeing_best_reads_confidence():
              PlateRead("WH3083", 0.7055, (512, 414, 591, 494), (0.7055,) * 6)]
     out = vote_text(reads)
     assert out.confidence < 0.9
-    assert out.box == (490, 414, 595, 495)  # the best read's box, as before
+    # box and country come from the winning 6-character reads, never from the 7-character best
+    assert out.box == (512, 412, 594, 497)
+
+
+def test_box_and_country_come_from_the_winning_length_group():
+    # Coordinator repro: the length vote ties and the longer text wins, so the result must not
+    # carry the box or country of the most confident read, which has the other length.
+    best = PlateRead("ABC123", 0.95, (0, 0, 60, 20), (0.95,) * 6, "Canada", 0.9)
+    best2 = PlateRead("ABC123", 0.93, (1, 1, 61, 21), (0.93,) * 6, "Canada", 0.9)
+    b1 = PlateRead("ABC1234", 0.94, (200, 0, 270, 20), (0.94,) * 7, "United States", 0.8)
+    b2 = PlateRead("ABC123X", 0.90, (201, 1, 271, 21), (0.90,) * 7, "United States", 0.7)
+    out = vote_text([best, best2, b1, b2])
+    assert out.text == "ABC1234"
+    assert out.box == (200, 0, 270, 20)  # b1: the most confident read of the winning length
+    assert (out.country, out.country_conf) == ("United States", 0.8)
+    assert out.confidence < best.confidence  # not lifted by a read of different text

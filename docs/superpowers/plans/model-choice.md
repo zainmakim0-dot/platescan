@@ -163,8 +163,9 @@ partial one. This was checked by inspecting the reads before the merge.
 - its box stops short of the longer box on one side by at least 10% of the longer width.
 
 Truncations of a read at 0.8 × best confidence or more take no part in the length vote. On
-equal votes, a length with a strong read wins, then the longer text. When the most
-confident read was a truncation, the result takes the full read's box. `merge_reads` also
+equal votes, a length with a strong read wins, then the longer text. The result's box,
+country and alternatives come from the most confident read of the winning length (fix
+round 2; before that, a read of a different length could supply them). `merge_reads` also
 drops a partial read that ended up in a group of its own, such as `4WP` beside `VW4X4WP`,
 when a confident full read covers it.
 
@@ -179,6 +180,10 @@ A first version counted any narrower box (≤ 95% width) as cut. It regressed tw
   overall.
 
 Both cases are unit tests in `tests/test_vote.py`.
+
+Fix round 2 changed where the box and country come from, not the confidence rule. The
+photo-mode and synthetic numbers below were re-run after it and did not change: 198 + 101,
+76.7% "+list", with identical miss lists.
 
 ```bash
 uv run python scripts/bench_real.py --mode photo --show-misses --pairs \

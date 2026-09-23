@@ -74,9 +74,10 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     in the length vote. The most common remaining length wins; on equal votes, a length with
     a confident read beats one without, then the longer text. Then vote per character,
     weighted by that character's confidence. A lone winner that is much less confident than
-    the best read gives way to the best read. The returned box (and country) is the most
-    confident read's, unless that read was a truncation: then it is the most confident read
-    of the winning length, which covers the whole plate."""
+    the best read gives way to the best read. The returned box, country and alternatives
+    come from the most confident read of the winning length. The confidence is raised to the
+    best read's only when the voted text is the best read's text: a read of the winning
+    length does not lift it when the most confident read overall disagrees."""
     best = max(reads, key=lambda r: r.confidence)
     if len(reads) == 1:
         return best
@@ -94,7 +95,6 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     top = max(same, key=lambda r: r.confidence)
     if len(same) == 1:
         return top if top.confidence >= best.confidence * 0.8 else best
-    anchor = best if any(r is best for r in whole) else top
     text, confs = [], []
     for i in range(L):
         score: dict[str, float] = defaultdict(float)
@@ -106,12 +106,14 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
         confs.append(min(1.0, total / max(1, len(same))))
     voted = "".join(text)
     conf = round(min(confs), 4) if confs else 0.0
-    # never report lower confidence than the best single read of the same text
-    if voted == anchor.text:
-        conf = max(conf, anchor.confidence)
-    alts = anchor.alts if len(anchor.alts) == L and anchor.text == voted else ()
-    return PlateRead(voted, conf, anchor.box, tuple(round(c, 4) for c in confs),
-                     anchor.country, anchor.country_conf, alts)
+    # Never report lower confidence than the best single read of the same text. Only the
+    # overall best read can lift it: if the best read disagrees, the result stays weak, so
+    # the robust ladder keeps going.
+    if voted == best.text:
+        conf = max(conf, best.confidence)
+    alts = top.alts if len(top.alts) == L and top.text == voted else ()
+    return PlateRead(voted, conf, top.box, tuple(round(c, 4) for c in confs),
+                     top.country, top.country_conf, alts)
 
 
 class Reader(Protocol):
