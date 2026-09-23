@@ -1,7 +1,7 @@
 """Continuous plate watcher for a fixed camera, a dashcam, a video file, or browser frames.
 
 Per frame: a cheap motion check first. When nothing moved and every plate in view is settled
-(confirmed and read since the last motion, or given settle_reads read passes without confirming),
+(confirmed, or given its settle passes without confirming, and read since the last motion),
 OCR is skipped and the parked cars just stay "in view", re-verified every reverify_s; a car
 missed by max_misses re-verifies in a row is let go. Otherwise plates are read, matched to
 tracks, voted across frames, and confirmed once enough frames agree. Confirmation, periodic
@@ -35,6 +35,9 @@ PARKED_AFTER_S = 30.0      # in view this long without moving: parked
 HISTORY_MAX = 240          # 30 s of reads at 8 fps
 _ENDS = 16                 # max samples per end (and per chunk) in the medians direction compares
 STILL_SIZE = 1.25          # an old track is still while its plate's linear size stays within this factor
+SETTLE_EXTRA = 6           # more settle passes for a plate one agreeing read short of min_frames
+CARRY_S = 30.0             # an expired unconfirmed track's reads pass to a new track at its box this long
+_CARRY_MAX = 32            # cap on remembered expired tracks
 _URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
 
 
@@ -158,6 +161,7 @@ class Watcher:
         self.gate = MotionGate(motion_threshold) if gate else None
         self.on_confirm, self.on_update, self.on_leave, self.sync_every = on_confirm, on_update, on_leave, sync_every
         self._tracks: list[Track] = []
+        self._carried: list[tuple[float, tuple[int, int, int, int], list[PlateRead]]] = []  # expired, box, reads
         self._lock = threading.RLock()
         self._frame_cv = threading.Condition()
         self._stop = threading.Event()
@@ -193,7 +197,7 @@ class Watcher:
             now = self._times[-1] if self._times else time.time()  # the frames' clock (video time for jobs)
             for t in self._tracks:
                 self._leave(t, now)
-            self._tracks = []
+            self._tracks, self._carried = [], []
         self.connected = False
 
     def _open(self):
@@ -290,8 +294,7 @@ class Watcher:
             self.frames_skipped += 1
             with self._lock:
                 for t in self._tracks:
-                    # stillness vouches for a plate read since the last motion until re-reads keep missing it
-                    if t.misses < self.max_misses and t.last_seen >= self._last_motion:
+                    if t.misses < self.max_misses:  # stillness vouches for it until re-reads keep missing
                         t.last_seen = now
                 self._expire(now)
                 self._sync(now)
@@ -318,16 +321,16 @@ class Watcher:
 
     def _settled(self, t: Track) -> bool:
         # A track not read since the last motion may have left while the scene was moving, so
-        # stillness can't vouch for it (see process_frame). A confirmed one is read until it is
-        # seen again or expires, so its visit ends when the car really leaves. A plate that has
-        # had settle_reads read passes without confirming (not on the list, poor angle, a
-        # garble the detector finds now and then) re-reads at the reverify pace, and after motion
-        # simply expires unless a read sees it again: holding the scene at the full frame rate
-        # for it would cost forget_after seconds of robust reads per motion event. Passes, not
-        # sightings: a plate found only now and then would otherwise take far longer to settle.
-        if t.confirmed:
-            return t.last_seen >= self._last_motion
-        return t.attempts >= self.settle_reads
+        # stillness can't vouch for it until it is read again. A plate that has had its settle
+        # passes without confirming (not on the list, poor angle) re-reads at the reverify pace.
+        # Read passes, not sightings: a plate the detector finds only now and then would
+        # otherwise hold a still scene at the full frame rate for a long time. A plate one
+        # agreeing read short of min_frames is close to confirming, so it gets SETTLE_EXTRA more.
+        if t.last_seen < self._last_motion:
+            return False
+        if t.confirmed or t.attempts >= self.settle_reads + SETTLE_EXTRA:
+            return True
+        return t.attempts >= self.settle_reads and t.agreement()[1] != self.min_frames - 1
 
     @staticmethod
     def _same_plate(t: Track, text: str) -> bool:
@@ -363,8 +366,27 @@ class Watcher:
             if now - t.last_seen <= self.forget_after:
                 keep.append(t)
             else:
+                if not t.confirmed and t.reads:
+                    self._carried.append((now, t.box, t.reads))
                 self._leave(t, now)
         self._tracks = keep
+        if self._carried:
+            self._carried = [c for c in self._carried if now - c[0] <= CARRY_S][-_CARRY_MAX:]
+
+    def _carry(self, r: PlateRead) -> list[PlateRead]:
+        """Reads of a recently expired unconfirmed track at this read's box, if the texts are
+        compatible (within one edit). A plate the detector finds only now and then expires
+        between sightings; its agreement then continues instead of starting over."""
+        text = clean_plate(r.text)
+        for i in range(len(self._carried) - 1, -1, -1):
+            _, box, reads = self._carried[i]
+            if not (_iou(r.box, box) > 0.3 or _overlap_of_smaller(r.box, box) > 0.6):
+                continue
+            common = Counter(x.text for x in reads[-12:]).most_common(1)[0][0]
+            if min(_edit_distance(text, clean_plate(v)) for v in (common, vote_text(reads[-25:]).text)) <= 1:
+                del self._carried[i]
+                return list(reads)
+        return []
 
     def _update_tracks(self, reads: list[PlateRead], frame: np.ndarray, now: float, reverify: bool = False) -> None:
         self._expire(now)
@@ -379,7 +401,7 @@ class Watcher:
                 t.misses = 0
                 continue
             if t is None:
-                t = Track(next(_ids), r.box, now, now)
+                t = Track(next(_ids), r.box, now, now, reads=self._carry(r))
                 if reverify:
                     # nothing has moved since the last full read, so this plate was there and
                     # merely missed: min_frames passes to confirm, not the full settle_reads

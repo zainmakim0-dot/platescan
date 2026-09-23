@@ -1,4 +1,5 @@
 import random
+import string
 import time
 
 import cv2
@@ -7,7 +8,7 @@ import numpy as np
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer
 from platescan.registry import MockRegistry
-from platescan.watcher import MotionGate, Track, Watcher
+from platescan.watcher import SETTLE_EXTRA, MotionGate, Track, Watcher
 
 
 class ScriptedReader:
@@ -424,19 +425,99 @@ def test_a_weak_garbled_read_on_a_reverify_does_not_count_as_a_miss():
     assert w._tracks[0].misses == 0
 
 
-def test_a_settled_unconfirmed_plate_does_not_hold_the_scene_at_full_rate_after_motion():
-    # the demo lot's garbles (MXH113, 1LFW824) are found now and then and never confirm: after
-    # every bit of motion they held the scene at full rate, robust reads, until they expired
-    confirmed, ghost = r("ABC1234"), r("QQQ9999", 0.4, box=(400, 300, 480, 324))
-    rec = Recognizer(ScriptedReader([[confirmed, ghost]] * 12 + [[confirmed]], repeat_last=True), registry=None)
-    w = Watcher("test", rec, min_frames=3, reverify_s=5.0, forget_after=3.0, on_confirm=lambda *a: 1)
-    still, flash = frame(0), frame(60)
-    for i in range(30):                               # 3 s still: both settle, then no reads
-        w.process_frame(still, now=i * 0.1)
-    assert w.reads_run == 12 and [v["confirmed"] for v in w.state()["in_view"]] == [True, False]
-    w.process_frame(flash, now=3.0)                   # one moving frame: read; only ABC1234 is seen
-    runs = w.reads_run
-    for i in range(31, 61):                           # still again until 6 s
-        w.process_frame(still, now=i * 0.1)
-    assert w.reads_run == runs                        # no full-rate reads waiting on the garble
-    assert [v["confirmed"] for v in w.state()["in_view"]] == [True]    # the garble expired, unread
+class ScriptedGate:
+    """A motion gate that reports motion on the frames `moving(i)` says."""
+    def __init__(self, moving):
+        self.moving, self.i = moving, 0
+    def moved(self, frame):
+        self.i += 1
+        return self.moving(self.i - 1)
+
+
+class ArrivingPlateReader:
+    """Finds the plate on a fraction p of reads; a fraction q of those read it right (0.7), the
+    rest garble one random character (0.55): a plate at a gate at a poor angle."""
+    TRUE = "ABC1234"
+
+    def __init__(self, p, q, seed):
+        self.rnd, self.p, self.q = random.Random(seed), p, q
+    def read(self, image, tiled=False, robust=False, video=False):
+        if self.rnd.random() >= self.p:
+            return []
+        text, conf = self.TRUE, 0.7
+        if self.rnd.random() >= self.q:
+            i = self.rnd.randrange(len(text))
+            text, conf = text[:i] + self.rnd.choice(string.ascii_uppercase + string.digits) + text[i + 1:], 0.55
+        return [r(text, conf, box=(600, 300, 680, 324))]
+
+
+def _gate_confirm_times(p, q, blip_every_s, seeds=100, fps=8, arrive_s=3.0, limit_s=60.0):
+    """Seconds from arrival to confirmation (None if never) and the keys confirmed, over seeded runs
+    of a car pulling up (arrive_s of motion) and waiting, with a 1-frame motion blip every
+    blip_every_s (0: none)."""
+    times, keys = [], set()
+    arrive, blip = int(arrive_s * fps), int(blip_every_s * fps)
+    moving = lambda i: i < arrive or bool(blip and (i - arrive) % blip == blip - 1)
+    f = np.zeros((90, 160, 3), np.uint8)
+    for seed in range(seeds):
+        got = []
+        rec = Recognizer(ArrivingPlateReader(p, q, seed), registry=None)
+        w = Watcher("test", rec, min_frames=3, reverify_s=5.0, forget_after=3.0, publish=False,
+                    on_confirm=lambda t, res, fr, now: got.append((now, res.key)) or 1)
+        w.gate = ScriptedGate(moving)
+        for i in range(int(limit_s * fps)):
+            w.process_frame(f, now=i / fps)
+            if got:
+                break
+        times.append(got[0][0] if got else None)
+        keys.update(k for _, k in got)
+    return times, keys
+
+
+def test_a_plate_read_half_the_time_at_a_gate_confirms_within_10_s():
+    # read on half the frames, and right on half of those; the car pulls up (3 s) and waits
+    times, keys = _gate_confirm_times(p=0.5, q=0.5, blip_every_s=0)
+    assert sum(t is not None and t <= 10 for t in times) >= 90, times
+    assert len(keys) == 1                             # always the same (true) plate
+
+
+def test_a_rarely_read_plate_at_a_gate_still_confirms_within_60_s():
+    # read on a quarter of the frames and right on 30% of those, with a motion blip every 4 s:
+    # settling by read passes must not starve it (the old watcher: 99%; before this fix: 50%)
+    times, keys = _gate_confirm_times(p=0.25, q=0.3, blip_every_s=4)
+    assert sum(t is not None and t <= 60 for t in times) >= 90, times
+    assert len(keys) == 1
+
+
+def test_an_expired_unconfirmed_plates_reads_carry_into_its_next_track():
+    # seen twice, lost long enough to expire, then seen again at the same box: the agreement
+    # continues (2 + 1 = min_frames) instead of starting over
+    seen = []
+    w = watcher([[r("ABC1234")]] * 2 + [[]] * 8 + [[r("ABC1234")]], min_frames=3, forget_after=3.0,
+                on_confirm=lambda t, res, f, now: seen.append(now) or 1)
+    for i in range(11):
+        w.process_frame(frame(), now=float(i))
+    assert seen == [10.0]
+
+
+def test_carried_reads_go_only_to_a_compatible_plate_at_that_box():
+    # a different car in the same spot does not inherit the last one's reads
+    w = watcher([[r("ABC1234")]] * 2 + [[]] * 8 + [[r("XYZ9876")]], min_frames=3, forget_after=3.0)
+    for i in range(11):
+        w.process_frame(frame(), now=float(i))
+    assert [len(t.reads) for t in w._tracks] == [1]
+
+
+def test_a_plate_one_agreeing_read_short_gets_extra_settle_passes():
+    # two agreeing reads, then nothing: it is one read short of min_frames, so it keeps full-rate
+    # reads for SETTLE_EXTRA more passes before dropping to the re-verify pace
+    w = watcher([[r("ABC1234", 0.9)]] * 2, min_frames=3, gate=True, reverify_s=5.0, forget_after=30.0)
+    f = frame()
+    for i in range(40):
+        w.process_frame(f, now=i * 0.1)
+    assert w.reads_run == w.settle_reads + SETTLE_EXTRA
+    w2 = watcher([[r("ABC1234", 0.9)], [r("XYZ9876", 0.9, box=(10, 10, 90, 34))]], min_frames=3, gate=True,
+                 reverify_s=5.0, forget_after=30.0)
+    for i in range(40):                               # no emerging agreement: settles as before
+        w2.process_frame(f, now=i * 0.1)
+    assert w2.reads_run == w2.settle_reads
