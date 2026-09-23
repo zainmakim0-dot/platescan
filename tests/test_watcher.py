@@ -582,3 +582,28 @@ def test_annotate_a_crowded_row_draws_every_box_and_non_overlapping_labels(monke
     for t in w._tracks:                                                           # every box drawn, text or not
         x1, y1, x2, y2 = t.box
         assert out[(y1 + y2) // 2, x1].any()
+
+
+def test_confirmed_plates_get_their_labels_first():
+    from platescan.watcher import _place_labels
+    boxes = [(10 + i * 62, 300, 70 + i * 62, 330) for i in range(3)]
+    sizes = [(150, 22)] * 3
+    plain = _place_labels(boxes, sizes, bounds=(1280, 720))
+    assert plain[0] is not None and plain[2] is None                      # in order: the third has no room
+    ranked = _place_labels(boxes, sizes, bounds=(1280, 720), first=[False, False, True])
+    assert ranked[2] == (134, 278, 284, 300)                              # the confirmed plate goes first, above
+    assert ranked[0] == (10, 330, 160, 352) and ranked[1] is None         # results stay in input order
+
+
+def test_annotate_labels_confirmed_tracks_before_unconfirmed(monkeypatch):
+    import platescan.watcher as wmod
+    w = watcher([[r("ABC%03d" % i, box=(10 + i * 62, 300, 70 + i * 62, 330)) for i in range(3)]] * 4,
+                min_frames=3)
+    for i in range(4):
+        w.process_frame(frame(), now=float(i))
+    w._tracks[0].result = w._tracks[1].result = None                     # only the third stays confirmed
+    got = {}
+    real = wmod._place_labels
+    monkeypatch.setattr(wmod, "_place_labels", lambda *a, **k: got.update(k) or real(*a, **k))
+    w._annotate(frame())
+    assert got["first"] == [False, False, True]

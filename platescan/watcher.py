@@ -49,24 +49,25 @@ def _overlaps(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
-def _place_labels(boxes, sizes, bounds: tuple[int, int] | None = None) -> list[tuple[int, int, int, int] | None]:
-    """Where each box's label goes, as (x1, y1, x2, y2), in order: just above the box; below it
-    when that would overlap a label already placed (or leave the picture, with `bounds` =
-    (width, height)); None, text skipped, when below would too. `sizes` are the labels'
-    (width, height) with their background."""
-    placed, out = [], []
-    for (x1, y1, x2, y2), (tw, th) in zip(boxes, sizes):
+def _place_labels(boxes, sizes, bounds: tuple[int, int] | None = None,
+                  first=None) -> list[tuple[int, int, int, int] | None]:
+    """Where each box's label goes, as (x1, y1, x2, y2), in input order: just above the box;
+    below it when that would overlap a label already placed (or leave the picture, with
+    `bounds` = (width, height)); None, text skipped, when below would too. `sizes` are the
+    labels' (width, height) with their background. Labels whose `first` flag is true (confirmed
+    plates) are placed before the rest, so on a crowded row they keep their text."""
+    order = sorted(range(len(boxes)), key=lambda i: not first[i]) if first is not None else range(len(boxes))
+    placed, out = [], [None] * len(boxes)
+    for i in order:
+        (x1, y1, x2, y2), (tw, th) = boxes[i], sizes[i]
         x = max(0, min(int(x1), bounds[0] - tw)) if bounds else int(x1)
-        spot = None
         for rect in ((x, int(y1) - th, x + tw, int(y1)), (x, int(y2), x + tw, int(y2) + th)):
             if bounds and (rect[1] < 0 or rect[3] > bounds[1]):
                 continue
             if not any(_overlaps(rect, p) for p in placed):
-                spot = rect
+                placed.append(rect)
+                out[i] = rect
                 break
-        if spot is not None:
-            placed.append(spot)
-        out.append(spot)
     return out
 
 
@@ -521,8 +522,10 @@ class Watcher:
             (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, thick)
             labels.append((t.box, text, color, fs, thick, base, (tw + 2 * LABEL_PAD, th + base + 2 * LABEL_PAD)))
         # labels after every box, so no box is drawn across a label; a crowded row moves labels
-        # below their boxes, or leaves one out, rather than printing them over each other
-        spots = _place_labels([lb[0] for lb in labels], [lb[6] for lb in labels], bounds=(w, h))
+        # below their boxes, or leaves one out (never a confirmed plate's first), rather than
+        # printing them over each other
+        spots = _place_labels([lb[0] for lb in labels], [lb[6] for lb in labels], bounds=(w, h),
+                              first=[t.confirmed for t in self._tracks])
         for (_, text, color, fs, thick, base, _), spot in zip(labels, spots):
             if spot is None or not text:
                 continue
