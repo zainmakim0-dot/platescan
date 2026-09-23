@@ -77,9 +77,9 @@ def _status_from_match(m) -> str:
     rec = m.record if m else None
     if rec is None:
         return "not on list"
-    if rec.special_code is not None:
+    if rec.special_code:
         return f"id {rec.record_id}  special code {rec.special_code}"
-    return f"{rec.status.upper()}: {rec.year} {rec.color} {rec.make} {rec.model} (simulated)"
+    return f"id {rec.record_id}" if rec.record_id else "on list"
 
 
 def _status_from_event(e: dict) -> str:

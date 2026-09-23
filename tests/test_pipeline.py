@@ -1,6 +1,7 @@
 import logging
 
 import numpy as np
+import pytest
 
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer, crop_plate
@@ -61,13 +62,15 @@ def test_near_match_uses_list_plate_and_keeps_read(tmp_path):
     assert res.region == "CA-ON" and res.region_name == "Ontario"
 
 
-def test_frame_mode_skips_attributes_and_filters_low_confidence(tmp_path):
+def test_plain_mode_skips_attributes_and_filters_low_confidence(tmp_path):
     v = FakeVehicles()
     settings = dict(DEFAULT_SETTINGS, min_confidence=0.5)
     r = Recognizer(FakeReader([read("AXJL595"), read("ZZZZ999", conf=0.3)]), reg(tmp_path), v, lambda: settings)
-    res = r.analyze(img(), "frame")
+    res = r.analyze(img(), "plain")
     assert [x.key for x in res] == ["AXJL595"] and v.n == 0 and res[0].vehicle is None
-    assert r.reader.calls == [(False, True, True)]
+    assert r.reader.calls == [(False, False, False)]
+    with pytest.raises(ValueError):
+        r.analyze(img(), "frame")                        # camera frames go through a Watcher
 
 
 def test_vehicle_attrs_off(tmp_path):

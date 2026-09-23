@@ -59,12 +59,14 @@ class Recognizer:
         self._vehicles_broken = False
 
     def analyze(self, image: np.ndarray, mode: str = "photo") -> list[PlateResult]:
+        """One picture: "photo" runs the whole robust ladder and estimates the vehicle, "plain"
+        is a single read (the CLI's --fast). Camera frames go through a Watcher instead."""
         if mode == "photo":
             reads = self.reader.read(image, tiled=True, robust=True)
-        elif mode == "frame":
-            reads = self.reader.read(image, robust=True, video=True)
-        else:
+        elif mode == "plain":
             reads = self.reader.read(image)
+        else:
+            raise ValueError(f'mode must be "photo" or "plain", not {mode!r}')
         s = self.settings()
         reads = [r for r in reads if r.confidence >= s["min_confidence"]]
         attrs = mode == "photo"

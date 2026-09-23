@@ -1,9 +1,11 @@
-"""Simulated vehicle registry.
+"""The plate list: which plates are on file, and matching reads to them.
 
-There is no real database here. Every plate gets a deterministic, made-up record
-derived from a hash of its text, so the same plate always "runs" the same way.
-Lookups are dictionary hits after the first call: microseconds, not milliseconds.
-Swap `MockRegistry` for a real client that implements `Registry` when you have one.
+`CsvRegistry` loads `data/plates.csv` (id, plate, special_code) into memory. `lookup_exact()`
+answers for a plate someone typed, `lookup()` also repairs lookalike characters, and `match()`
+snaps a damaged read to the one plate on file it fits.
+
+`MockRegistry` is a test fixture: it makes up a deterministic record for any plate (from a
+hash of its text), so the tests can run the tracker without a plate list.
 """
 from __future__ import annotations
 
@@ -74,7 +76,7 @@ SEED: dict[str, Record] = {
 
 
 class MockRegistry:
-    """Deterministic fake registry with an in-memory cache."""
+    """Test fixture: a deterministic made-up record for every plate, cached in memory."""
 
     def __init__(self, seed: dict[str, Record] | None = None) -> None:
         self._cache: dict[str, Record] = dict(SEED if seed is None else seed)
@@ -295,11 +297,3 @@ def _edit_distance(a: str, b: str) -> int:
             cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
         prev = cur
     return prev[-1]
-
-
-DEFAULT_CSV = Path(__file__).resolve().parent.parent / "data" / "plates.csv"
-
-
-def default_registry() -> Registry:
-    """The CSV list if it exists, otherwise the generated mock."""
-    return CsvRegistry(DEFAULT_CSV) if DEFAULT_CSV.exists() else MockRegistry()

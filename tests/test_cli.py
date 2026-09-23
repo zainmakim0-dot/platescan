@@ -158,3 +158,12 @@ def test_heic_is_not_offered_as_a_photo_type(tmp_path, capsys):
     (tmp_path / "phone" / "IMG_0001.HEIC").write_bytes(b"\x00\x00\x00\x18ftypheic")
     assert cli.main(["scan", str(tmp_path / "phone")], services=s) == 1
     assert "no images or videos found" in capsys.readouterr().err
+
+
+def test_plate_status_never_mentions_simulated_records():
+    from platescan.registry import Match, MockRegistry, Record
+    made_up = MockRegistry().lookup("ABC1234")                    # no id, no special code
+    listed = Record("AXJL-595", "clear", "", "", "", 0, "", "On file.", special_code="84CRO", record_id="00440")
+    assert cli._status_from_match(Match(made_up, "exact", "ABC1234", 0)) == "on list"
+    assert cli._status_from_match(Match(listed, "exact", "AXJL595", 0)) == "id 00440  special code 84CRO"
+    assert cli._status_from_match(None) == "not on list"
