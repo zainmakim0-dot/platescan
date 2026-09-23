@@ -74,3 +74,47 @@ def test_a_frame_with_no_plates_prints_nothing():
     assert p.stdout.strip() == "ok"
     assert "zero elements" not in p.stderr, p.stderr
     assert "dynamic shape" not in p.stderr, p.stderr
+
+
+# -- final review ---------------------------------------------------------------------------
+
+DETECTOR_LOGGERS = ("open_image_models.detection.core.yolo_v9.inference",
+                    "open_image_models.detection.core.rf_detr.inference")
+
+
+def test_model_loads_log_no_info_lines(caplog):
+    """"Using ONNX Runtime with [...] provider(s)" (each detector, on every load) and the hubs'
+    "Skipping download of ... model" (on every camera start) are dropped; a first-run download
+    and real warnings still show."""
+    engine._quiet_onnx()
+    for name in DETECTOR_LOGGERS:
+        assert logging.getLogger(name).level == logging.WARNING, name
+    with caplog.at_level(logging.INFO):
+        for name in DETECTOR_LOGGERS:
+            logging.getLogger(name).info("Using ONNX Runtime with %s provider(s)", ["CPUExecutionProvider"])
+        logging.getLogger("fast_plate_ocr.inference.plate_recognizer").info("Using custom providers: %s", ["CPU"])
+        logging.info("Skipping download of '%s' model, already exists at %s", "rf-detr-nano", "/cache")
+        logging.info("Downloading model to %s", "/cache/model.onnx")
+        logging.getLogger(DETECTOR_LOGGERS[1]).warning("the model file is corrupt")
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs == ["Downloading model to /cache/model.onnx", "the model file is corrupt"], msgs
+
+
+def test_the_cli_prints_only_its_results(tmp_path):
+    """The real thing, in a fresh process (so the libraries are imported after platescan's own
+    setup): a photo scan loads the plate and vehicle models and prints no library log lines."""
+    from pathlib import Path
+    car = Path(__file__).parent.parent / "samples" / "car1.png"
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from platescan import cli\n"
+        "from platescan.services import Paths, default_services\n"
+        f"s = default_services(Paths(Path({str(tmp_path)!r})))\n"
+        f"sys.exit(cli.main([{str(car)!r}], services=s))\n"
+    )
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr
+    assert "5AU5341" in p.stdout
+    assert "Using ONNX Runtime" not in p.stderr and "Skipping download" not in p.stderr, p.stderr
+    assert "INFO" not in p.stderr, p.stderr

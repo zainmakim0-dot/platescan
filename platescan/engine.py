@@ -1,6 +1,7 @@
 """Wrapper around the detector + OCR models. Loads lazily, returns plain data."""
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 from dataclasses import asdict, dataclass, replace
@@ -132,10 +133,24 @@ class _CoreMLEmptyFrameFilter(logging.Filter):
         return not ("has a dynamic shape" in msg and "zero elements" in msg)
 
 
+class _SkippingDownloadFilter(logging.Filter):
+    """Drops the model hubs' "Skipping download of '<model>' model, already exists at ..." line.
+    open-image-models and fast-plate-ocr log it on the root logger every time a model loads (so
+    on every camera start); "Downloading model to ..." on a first run still shows."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not str(record.msg).startswith("Skipping download")
+
+
 _EMPTY_FRAME_FILTER = _CoreMLEmptyFrameFilter()
-# A filter on a parent logger does not see its children's records, so the detector's own
-# logger (which sets itself to INFO on import) gets the filter too.
-_OIM_LOGGERS = ("open_image_models", "open_image_models.detection.core.yolo_v9.inference")
+_SKIPPING_DOWNLOAD_FILTER = _SkippingDownloadFilter()
+# The detectors' own loggers set themselves to INFO when imported and say "Using ONNX Runtime
+# with [...] provider(s)" on every model load.
+_OIM_DETECTOR_LOGGERS = ("open_image_models.detection.core.yolo_v9.inference",
+                         "open_image_models.detection.core.rf_detr.inference")
+# A filter on a parent logger does not see its children's records, so the detectors' own
+# loggers get the filter too.
+_OIM_LOGGERS = ("open_image_models", *_OIM_DETECTOR_LOGGERS)
 
 
 def _quiet_onnx() -> None:
@@ -144,8 +159,16 @@ def _quiet_onnx() -> None:
     # errors still raise in Python.
     os.environ.setdefault("ORT_LOGGING_LEVEL", "3")
     logging.getLogger("open_image_models").setLevel(logging.ERROR)
+    logging.getLogger("fast_plate_ocr").setLevel(logging.WARNING)  # "Using custom providers" per load
+    for name in _OIM_DETECTOR_LOGGERS:
+        try:  # imported first: the import's own setLevel(INFO) would undo the WARNING below
+            importlib.import_module(name)
+        except Exception:  # pragma: no cover - a moved module: its lines just aren't quieted
+            pass
+        logging.getLogger(name).setLevel(logging.WARNING)
     for name in _OIM_LOGGERS:
         logging.getLogger(name).addFilter(_EMPTY_FRAME_FILTER)  # no-op when already added
+    logging.getLogger().addFilter(_SKIPPING_DOWNLOAD_FILTER)
     try:
         import onnxruntime as ort
         ort.set_default_logger_severity(4)
