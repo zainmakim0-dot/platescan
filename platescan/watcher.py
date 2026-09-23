@@ -1,0 +1,382 @@
+"""Continuous plate watcher for a fixed camera, a dashcam, a video file, or browser frames.
+
+Per frame: a cheap motion check first. When nothing moved and every plate in view is already
+confirmed, OCR is skipped and the parked cars just stay "in view" (re-verified every few
+seconds). Otherwise plates are read, matched to tracks, voted across frames, and confirmed
+once enough frames agree. Confirmation, periodic updates and departures are reported through
+callbacks, so this class knows nothing about the database or the UI.
+"""
+from __future__ import annotations
+
+import itertools
+import logging
+import threading
+import time
+from collections import Counter, deque
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .engine import PlateRead, _iou, _overlap_of_smaller, vote_text
+
+log = logging.getLogger("platescan")
+_ids = itertools.count(1)
+
+
+class MotionGate:
+    """Fraction of a small blurred grayscale frame that differs from a running background."""
+
+    def __init__(self, threshold: float = 0.004, size: int = 160, alpha: float = 0.05) -> None:
+        self.threshold, self.size, self.alpha = threshold, size, alpha
+        self._bg: np.ndarray | None = None
+
+    def moved(self, frame: np.ndarray) -> bool:
+        h, w = frame.shape[:2]
+        small = cv2.resize(frame, (self.size, max(1, int(h * self.size / w))), interpolation=cv2.INTER_AREA)
+        gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+        if self._bg is None or self._bg.shape != gray.shape:
+            self._bg = gray
+            return True
+        frac = float((cv2.absdiff(gray, self._bg) > 25).mean())
+        cv2.accumulateWeighted(gray, self._bg, self.alpha)
+        return frac > self.threshold
+
+
+@dataclass
+class Track:
+    id: int
+    box: tuple[int, int, int, int]
+    first_seen: float
+    last_seen: float
+    reads: list[PlateRead] = field(default_factory=list)
+    frames: int = 0
+    history: list[tuple[float, float, float, float]] = field(default_factory=list)  # t, cx, cy, area
+    best: PlateRead | None = None
+    best_frame: np.ndarray | None = None
+    result: object = None            # PlateResult once confirmed
+    event_id: int | None = None
+    last_sync: float = 0.0
+    frame_w: int = 0                 # width of the frames this track lives in (for direction)
+
+    @property
+    def confirmed(self) -> bool:
+        return self.result is not None
+
+    def vote(self) -> PlateRead:
+        return vote_text(self.reads[-25:])
+
+    def agreement(self) -> tuple[str, int]:
+        recent = [x.text for x in self.reads[-12:]]
+        if not recent:
+            return "", 0
+        return Counter(recent).most_common(1)[0]
+
+    def direction(self, frame_w: int) -> str | None:
+        if len(self.history) < 3:
+            return None
+        t0, x0, _, a0 = self.history[0]
+        t1, x1, _, a1 = self.history[-1]
+        ratio = a1 / max(1.0, a0)
+        dx = (x1 - x0) / max(1, frame_w)
+        if ratio >= 1.35:
+            return "approaching"
+        if ratio <= 0.75:
+            return "leaving"
+        if dx >= 0.08:
+            return "left-to-right"
+        if dx <= -0.08:
+            return "right-to-left"
+        if t1 - t0 >= 30:
+            return "parked"
+        return None
+
+
+class Watcher:
+    def __init__(self, source, recognizer, *, name: str = "camera", loop: bool = False, max_fps: float = 8.0,
+                 min_frames: int = 3, min_conf: float = 0.6, forget_after: float = 3.0, upscale_below: int = 900,
+                 zone=None, min_plate_px: int = 0, reverify_s: float = 5.0, motion_threshold: float = 0.004,
+                 gate: bool = True, on_confirm=None, on_update=None, on_leave=None, sync_every: float = 2.0) -> None:
+        self.source, self.recognizer, self.name, self.loop = source, recognizer, name, loop
+        self.max_fps, self.min_frames, self.min_conf = max_fps, min_frames, min_conf
+        self.forget_after, self.upscale_below = forget_after, upscale_below
+        self.zone, self.min_plate_px, self.reverify_s = zone, min_plate_px, reverify_s
+        self.gate = MotionGate(motion_threshold) if gate else None
+        self.on_confirm, self.on_update, self.on_leave, self.sync_every = on_confirm, on_update, on_leave, sync_every
+        self._tracks: list[Track] = []
+        self._lock = threading.RLock()
+        self._frame_cv = threading.Condition()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._seq = 0
+        self._jpeg: bytes | None = None
+        self._last_full = -1e9
+        self._last_motion = -1e9
+        self._last_encode = -1e9
+        self._times: deque[float] = deque(maxlen=40)
+        self.frames_seen = self.frames_skipped = self.reads_run = 0
+        self.frame_ms = 0.0
+        self.error: str | None = None
+        self.connected = False
+        self.size = (0, 0)
+
+    # -- lifecycle ---------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> "Watcher":
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name=f"platescan-{self.name}", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+        with self._lock:
+            now = time.time()
+            for t in self._tracks:
+                self._leave(t, now)
+            self._tracks = []
+        self.connected = False
+
+    def _open(self):
+        src = self.source
+        if isinstance(src, str) and src.isdigit():
+            src = int(src)
+        cap = cv2.VideoCapture(src)
+        return cap if cap.isOpened() else None
+
+    def _is_file(self) -> bool:
+        return isinstance(self.source, str) and Path(self.source).exists()
+
+    def _run(self) -> None:
+        cap, backoff = None, 1.0
+        while not self._stop.is_set():
+            if cap is None:
+                cap = self._open()
+                self.connected = cap is not None
+                if cap is None:
+                    self.error = f"cannot open {self.source!r}; retrying in {backoff:.0f}s"
+                    self._stop.wait(backoff)
+                    backoff = min(30.0, backoff * 2)
+                    continue
+                self.error, backoff = None, 1.0
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                if self._is_file():
+                    if self.loop:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        continue
+                    break
+                cap.release()
+                cap, self.connected = None, False
+                self.error = "stream dropped; reconnecting"
+                continue
+            t0 = time.perf_counter()
+            try:
+                self.process_frame(frame)
+            except Exception as e:  # one bad frame must not stop the camera
+                log.exception("frame failed on %s", self.name)
+                self.error = f"frame failed: {e}"
+            spent = time.perf_counter() - t0
+            self._stop.wait(max(0.0, 1.0 / self.max_fps - spent))
+        if cap is not None:
+            cap.release()
+        self.connected = False
+
+    # -- per frame -----------------------------------------------------------------
+    def _in_zone(self, box, w: int, h: int) -> bool:
+        if (box[2] - box[0]) < self.min_plate_px:
+            return False
+        if not self.zone:
+            return True
+        cx, cy = (box[0] + box[2]) / 2 / w, (box[1] + box[3]) / 2 / h
+        x1, y1, x2, y2 = self.zone
+        return x1 <= cx <= x2 and y1 <= cy <= y2
+
+    def process_frame(self, frame: np.ndarray, now: float | None = None) -> list[PlateRead]:
+        now = time.time() if now is None else now
+        t0 = time.perf_counter()
+        h, w = frame.shape[:2]
+        self.size = (w, h)
+        self.frames_seen += 1
+        self._times.append(now)
+        moved = self.gate.moved(frame) if self.gate is not None else True
+        if moved:
+            self._last_motion = now
+        with self._lock:
+            all_confirmed = all(t.confirmed for t in self._tracks)
+            # A track not read since the last motion may have left while the scene was moving;
+            # stillness can't vouch for it, so keep reading until it is seen again or expires.
+            settled = all_confirmed and all(t.last_seen >= self._last_motion for t in self._tracks)
+        if not moved and settled and now - self._last_full < self.reverify_s:
+            self.frames_skipped += 1
+            with self._lock:
+                for t in self._tracks:
+                    t.last_seen = now
+                self._sync(now)
+                self._publish(frame, now, force=False)
+            self.frame_ms = (time.perf_counter() - t0) * 1000
+            return []
+        self._last_full = now
+        img, scale = frame, 1.0
+        if max(h, w) < self.upscale_below:
+            scale = 2.0
+            img = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        robust = not (self._tracks and all_confirmed)
+        self.reads_run += 1
+        reads = self.recognizer.reader.read(img, robust=robust, video=True) if robust else self.recognizer.reader.read(img)
+        if scale != 1.0:
+            reads = [replace(x, box=tuple(int(v / scale) for v in x.box)) for x in reads]
+        reads = [x for x in reads if self._in_zone(x.box, w, h)]
+        with self._lock:
+            self._update_tracks(reads, frame, now)
+            self._publish(frame, now, force=True)
+        self.frame_ms = (time.perf_counter() - t0) * 1000
+        return reads
+
+    def _match(self, r: PlateRead) -> Track | None:
+        for t in self._tracks:
+            if _iou(r.box, t.box) > 0.3 or _overlap_of_smaller(r.box, t.box) > 0.6:
+                return t
+        # a fast mover can jump further than its own width between frames: same text, nearby
+        for t in self._tracks:
+            if t.reads and t.reads[-1].text == r.text:
+                bw = max(1, t.box[2] - t.box[0])
+                if abs((r.box[0] + r.box[2]) / 2 - (t.box[0] + t.box[2]) / 2) < 3 * bw:
+                    return t
+        return None
+
+    def _update_tracks(self, reads: list[PlateRead], frame: np.ndarray, now: float) -> None:
+        keep = []
+        for t in self._tracks:
+            if now - t.last_seen <= self.forget_after:
+                keep.append(t)
+            else:
+                self._leave(t, now)
+        self._tracks = keep
+        for r in reads:
+            t = self._match(r)
+            if t is None:
+                t = Track(next(_ids), r.box, now, now)
+                self._tracks.append(t)
+            t.reads = (t.reads + [r])[-40:]
+            t.box, t.last_seen = r.box, now
+            t.frame_w = frame.shape[1]
+            t.frames += 1
+            cx, cy = (r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2
+            t.history.append((now, cx, cy, float((r.box[2] - r.box[0]) * (r.box[3] - r.box[1]))))
+            if len(t.history) > 60:
+                t.history = t.history[:1] + t.history[-59:]
+            if not t.confirmed and (t.best is None or r.confidence > t.best.confidence):
+                t.best, t.best_frame = r, frame.copy()
+            self._maybe_confirm(t, frame, now)
+        self._sync(now)
+
+    def _maybe_confirm(self, t: Track, frame: np.ndarray, now: float) -> None:
+        if t.confirmed:
+            return
+        voted = t.vote()
+        _, agree = t.agreement()
+        if agree < self.min_frames:
+            return
+        quick = self.recognizer.resolve(voted)
+        strong = quick.match is not None and quick.match.kind in ("exact", "corrected")
+        if voted.confidence < self.min_conf and not strong:
+            return
+        evidence = t.best_frame if t.best_frame is not None else frame
+        box = t.best.box if t.best is not None else voted.box
+        dets = self.recognizer.vehicle_detections(evidence)
+        t.result = self.recognizer.resolve(replace(voted, box=box), evidence, dets, attrs=True)
+        t.best_frame = None
+        t.last_sync = now
+        if self.on_confirm:
+            try:
+                t.event_id = self.on_confirm(t, t.result, evidence, now)
+            except Exception:
+                log.exception("on_confirm failed")
+
+    def _sync(self, now: float) -> None:
+        if not self.on_update:
+            return
+        for t in self._tracks:
+            if t.confirmed and now - t.last_sync >= self.sync_every:
+                t.last_sync = now
+                try:
+                    self.on_update(t, now)
+                except Exception:
+                    log.exception("on_update failed")
+
+    def _leave(self, t: Track, now: float) -> None:
+        if t.confirmed and self.on_leave:
+            try:
+                self.on_leave(t, now)
+            except Exception:
+                log.exception("on_leave failed")
+
+    # -- output ------------------------------------------------------------------
+    def _annotate(self, frame: np.ndarray) -> np.ndarray:
+        out = frame.copy()
+        h, w = out.shape[:2]
+        if self.zone:
+            x1, y1, x2, y2 = self.zone
+            cv2.rectangle(out, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)), (200, 200, 200), 1)
+        for t in self._tracks:
+            x1, y1, x2, y2 = t.box
+            color = (61, 179, 242) if t.confirmed else (166, 151, 141)
+            cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+            label = t.result.display if t.confirmed else t.vote().text
+            fs = max(0.35, min(0.9, (y2 - y1) / 40.0))
+            cv2.putText(out, label, (x1, max(10, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, fs, color,
+                        1 if fs < 0.6 else 2, cv2.LINE_AA)
+        return out
+
+    def _publish(self, frame: np.ndarray, now: float, force: bool) -> None:
+        if not force and now - self._last_encode < 0.5:  # idle scenes: two stills a second is plenty
+            return
+        ok, buf = cv2.imencode(".jpg", self._annotate(frame), [cv2.IMWRITE_JPEG_QUALITY, 72])
+        if not ok:
+            return
+        self._last_encode = now
+        with self._frame_cv:
+            self._jpeg = buf.tobytes()
+            self._seq += 1
+            self._frame_cv.notify_all()
+
+    def jpeg(self) -> bytes | None:
+        return self._jpeg
+
+    def wait_frame(self, after_seq: int, timeout: float = 1.0) -> tuple[int, bytes | None]:
+        with self._frame_cv:
+            if self._seq <= after_seq:
+                self._frame_cv.wait(timeout)
+            return self._seq, self._jpeg
+
+    def state(self) -> dict:
+        with self._lock:
+            now = self._times[-1] if self._times else time.time()
+            fps = 0.0
+            if len(self._times) >= 2 and self._times[-1] > self._times[0]:
+                fps = (len(self._times) - 1) / (self._times[-1] - self._times[0])
+            in_view = []
+            for t in self._tracks:
+                res = t.result
+                v = t.vote()
+                rec = res.match.record if res is not None and res.match is not None else None
+                in_view.append({
+                    "track": t.id, "plate": res.key if res is not None else v.text,
+                    "display": res.display if res is not None else v.text, "confirmed": t.confirmed,
+                    "confidence": v.confidence, "box": list(t.box), "frames": t.frames,
+                    "first_seen": t.first_seen, "dwell": round(t.last_seen - t.first_seen, 1),
+                    "direction": t.direction(self.size[0]), "event_id": t.event_id,
+                    "special_code": rec.special_code if rec else None,
+                    "match": res.match.kind if res is not None and res.match is not None else None,
+                })
+            return {"name": self.name, "source": str(self.source), "running": self.running,
+                    "connected": self.connected, "frames": self.frames_seen, "skipped": self.frames_skipped,
+                    "fps": round(fps, 1), "frame_ms": round(self.frame_ms, 1), "error": self.error,
+                    "width": self.size[0], "height": self.size[1], "in_view": in_view}
