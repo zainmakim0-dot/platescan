@@ -1,0 +1,166 @@
+"""Watchlist matching and notifications.
+
+Rules are plate patterns with * and ? wildcards. A rule marked fuzzy also fires, as a
+"possible" hit, on a read one lookalike character away (or one character the scanner was
+unsure of), because a missed stolen car costs more than a second look at a near-miss.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import logging
+import subprocess
+import sys
+import threading
+from urllib.parse import urlparse
+
+import httpx
+
+from .formats import lookalike_class
+from .normalize import clean_plate
+from .store import DEFAULT_SETTINGS
+
+log = logging.getLogger("platescan")
+
+
+def _pattern_key(pattern: str) -> str:
+    return "".join(ch for ch in (pattern or "").upper() if ch.isalnum() or ch in "*?")
+
+
+def pattern_matches(pattern: str, plate: str) -> bool:
+    pat = _pattern_key(pattern)
+    return bool(pat) and fnmatch.fnmatchcase(clean_plate(plate), pat)
+
+
+def fuzzy_matches(pattern: str, plate: str, chars=()) -> bool:
+    pat, key = _pattern_key(pattern), clean_plate(plate)
+    if not pat or "*" in pat or "?" in pat or len(pat) != len(key):
+        return False
+    diffs = [i for i, (a, b) in enumerate(zip(pat, key)) if a != b]
+    if len(diffs) != 1:
+        return False
+    i = diffs[0]
+    unsure = i < len(chars) and chars[i] < 0.9
+    return key[i] in lookalike_class(pat[i]) or unsure
+
+
+def valid_webhook(url: str) -> bool:
+    try:
+        u = urlparse(url or "")
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and bool(u.netloc)
+
+
+def _osa(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+class MacNotifier:
+    def __init__(self, settings) -> None:
+        self.settings = settings
+
+    def enabled(self) -> bool:
+        return bool(self.settings().get("notify_macos")) and sys.platform == "darwin"
+
+    def send(self, title: str, body: str, payload: dict) -> None:
+        script = f'display notification "{_osa(body)}" with title "{_osa(title)}" sound name "Glass"'
+        try:
+            subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log.warning("macOS notification failed: %s", e)
+
+
+class WebhookNotifier:
+    def __init__(self, settings, client: httpx.Client | None = None) -> None:
+        self.settings = settings
+        self._client = client or httpx.Client(timeout=5.0)
+
+    def enabled(self) -> bool:
+        return valid_webhook(self.settings().get("webhook_url", ""))
+
+    def send_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
+        url = self.settings().get("webhook_url", "")
+        if not valid_webhook(url):
+            return False, "webhook URL must start with http:// or https://"
+        try:
+            r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
+                                  headers={"Content-Type": "application/json"})
+            return r.status_code < 400, f"HTTP {r.status_code}"
+        except httpx.HTTPError as e:
+            return False, str(e)
+
+    def send(self, title: str, body: str, payload: dict) -> None:
+        def run():
+            ok, detail = self.send_sync(title, body, payload)
+            if not ok:
+                log.warning("webhook failed: %s", detail)
+        threading.Thread(target=run, name="platescan-webhook", daemon=True).start()
+
+
+class AlertService:
+    def __init__(self, store, bus=None, notifiers=None, settings=None) -> None:
+        self.store = store
+        self.bus = bus
+        self.settings = settings or (lambda: DEFAULT_SETTINGS)
+        self.notifiers = notifiers if notifiers is not None else [MacNotifier(self.settings)]
+        self.webhook = WebhookNotifier(self.settings)
+        self._lock = threading.Lock()
+        self._fired: set[tuple[int, int | None]] = set()
+
+    def _publish(self, kind: str, data: dict) -> None:
+        if self.bus is not None:
+            try:
+                self.bus.publish(kind, data)
+            except Exception as e:  # never break the caller over a UI push
+                log.warning("bus publish failed: %s", e)
+
+    def _rules(self, event: dict, chars, candidates) -> list[tuple[int | None, str, str]]:
+        plate = event["plate"]
+        hits = []
+        for w in self.store.list_watch():
+            if not w["active"]:
+                continue
+            if pattern_matches(w["pattern"], plate):
+                hits.append((w["id"], "watchlist", w["label"]))
+            elif (w["fuzzy"] and fuzzy_matches(w["pattern"], plate, chars)) or \
+                    any(pattern_matches(w["pattern"], c) for c in candidates):
+                hits.append((w["id"], "watchlist-possible", w["label"]))
+        if self.settings().get("alert_unlisted") and not event.get("record_id"):
+            hits.append((None, "unlisted", "Not on your list"))
+        return hits
+
+    def check(self, event: dict, chars=(), candidates=()) -> list[dict]:
+        created = []
+        for watch_id, reason, label in self._rules(event, chars, candidates):
+            key = (event["id"], watch_id)
+            with self._lock:
+                if key in self._fired:
+                    continue
+                self._fired.add(key)
+            alert_id = self.store.add_alert(event["id"], watch_id, reason)
+            alert = {"id": alert_id, "event_id": event["id"], "watch_id": watch_id, "reason": reason,
+                     "label": label, "plate": event["plate"], "display": event.get("display", event["plate"])}
+            created.append(alert)
+            self._publish("alert", {"alert": alert_id, "event": event, "reason": reason, "label": label,
+                                    "watch_id": watch_id})
+            title = ("Possible match: " if reason == "watchlist-possible" else "Plate alert: ") + alert["display"]
+            body = label or reason
+            payload = {"alert": alert, "event": event, "watch_id": watch_id}
+            for n in [*self.notifiers, self.webhook]:
+                try:
+                    if n.enabled():
+                        n.send(title, body, payload)
+                except Exception as e:
+                    log.warning("notifier %s failed: %s", type(n).__name__, e)
+        return created
+
+    def event(self, event: dict, kind: str) -> None:
+        self._publish(f"event.{kind}", {"event": event})
+        if self.settings().get("webhook_events") == "all":
+            try:
+                if self.webhook.enabled():
+                    self.webhook.send(f"Plate {kind}: {event.get('display', event['plate'])}", event.get("source", ""),
+                                      {"event": event, "kind": kind})
+            except Exception as e:
+                log.warning("webhook failed: %s", e)
