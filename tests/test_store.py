@@ -303,3 +303,20 @@ def test_stats_with_clock_aligned_edges(st):
     assert s["since"] == 100.0 and s["until"] == 300.0 and s["total"] == 4
     assert [(b["t"], b["n"]) for b in s["series"]] == [(100.0, 2), (160.0, 1), (220.0, 1)]
     assert len(st.stats(since=0.0, until=600.0, buckets=6)["series"]) == 6   # equal slices still work
+
+
+def test_migration_error_after_sqlite_ended_the_transaction_is_reported_as_itself(tmp_path, monkeypatch):
+    # SQLite rolls a transaction back by itself on some errors (disk full, I/O). The migration
+    # must then re-raise that error, not "cannot rollback - no transaction is active".
+    import sqlite3
+
+    from platescan import store as storemod
+    path = tmp_path / "v1.db"
+    _v1_db(path)
+    monkeypatch.setattr(storemod, "CAMERAS_V2", "ROLLBACK")      # the transaction ends mid-migration...
+    with pytest.raises(sqlite3.OperationalError, match="no such table: cameras_v2"):   # ...then a step fails
+        Store(path)
+    raw = sqlite3.connect(str(path))
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert "image_w" not in {r[1] for r in raw.execute("PRAGMA table_info(events)")}
+    raw.close()

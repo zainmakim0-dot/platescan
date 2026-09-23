@@ -13,14 +13,15 @@ from starlette.datastructures import Headers
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
-from .security import (AccessMiddleware, Guard, LanHostOnly, LoopbackHostOnly, allowed_host, install_login_routes,
-                       load_secret)
+from .security import (AccessMiddleware, Guard, LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host,
+                       install_login_routes, load_secret)
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CROSS_SITE = "Another website can't change platescan's data. Open platescan itself and try there."
+ALLOW_HOST_NEEDS_LAN = "--allow-host needs --host 0.0.0.0 (names outside this Mac must sign in with the access code)"
 
 
 def _host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
@@ -73,7 +74,8 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
     code, and only requests addressed to this Mac's own names are answered (see security.py);
     otherwise only requests addressed to a loopback name are. `allow_hosts`: more names to
-    answer at (--allow-host). `https`: the server runs with TLS (sign-in cookies get Secure)."""
+    answer at (--allow-host), LAN mode only: without it nobody signs in, so another name would
+    open the app to whoever reaches it. `https`: the server runs with TLS (Secure cookies)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if start:
@@ -85,6 +87,8 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
                 services.stop()
 
     allow_hosts = [allowed_host(h) for h in allow_hosts]  # a bad name fails here, not on the first request
+    if allow_hosts and not lan:
+        raise ValueError(ALLOW_HOST_NEEDS_LAN)
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
     app.state.lan, app.state.https = lan, https
@@ -95,9 +99,10 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
         install_login_routes(app, guard)
         app.add_middleware(AccessMiddleware, guard=guard)  # runs before the CSRF check
         # outermost: a DNS-rebinding page never reaches sign-in (or its shared attempt limit)
-        app.add_middleware(LanHostOnly, allow_hosts=allow_hosts)
+        app.state.lan_hosts = LanHosts(allow_hosts)  # looked up now, not on the first request
+        app.add_middleware(LanHostOnly, hosts=app.state.lan_hosts)
     else:
-        app.add_middleware(LoopbackHostOnly, allow_hosts=allow_hosts)  # outermost: DNS rebinding never reaches a route
+        app.add_middleware(LoopbackHostOnly)  # outermost: DNS rebinding never reaches a route
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 
@@ -154,9 +159,11 @@ def main() -> None:
                     help="also answer requests addressed to NAME (repeatable); by default only this Mac's "
                          "own names and addresses are answered")
     args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     # Any address but loopback lets other devices connect: they must then sign in.
     lan = not (args.host.lower() == "localhost" or is_loopback(args.host))
+    if args.allow_host and not lan:  # no sign-in without LAN mode: another name would be wide open
+        ap.error(ALLOW_HOST_NEEDS_LAN)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     svc = default_services()
     tls = {}
     if args.https:

@@ -6,8 +6,9 @@ secret (data/tls/session.key) stay in data/. Changing the code signs every devic
 
 Every request must also be addressed (its Host header) to a name platescan answers at, so a
 web page that DNS-rebinds its own name to this Mac never reaches a route: without LAN mode
-the server only listens on loopback and LoopbackHostOnly accepts loopback names; in LAN mode
-LanHostOnly also accepts this Mac's LAN addresses, <name>.local and --allow-host names.
+the server only listens on loopback and LoopbackHostOnly accepts loopback names only; in LAN
+mode LanHostOnly also accepts this Mac's LAN addresses, <name>.local and --allow-host names
+(everyone arriving by those still signs in, which is why --allow-host needs LAN mode).
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-for
                       "via", "cf-connecting-ip", "true-client-ip")
 LOOPBACK_NAMES = {"localhost"}
 HOSTS_REFRESH_S = 30.0  # LAN mode: how often an unknown Host may trigger a new look at this Mac's addresses
+clock = time.monotonic  # the Host allowlist's clock; tests replace this, never time.monotonic itself
 # A Host header is a name or a bracketed IPv6 address, then an optional port: nothing else
 # (no userinfo, path, list, or bare IPv6).
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -142,9 +144,10 @@ def allowed_host(value: str) -> str:
     return name
 
 
-def local_names() -> set[str]:
-    """Names this Mac is reached by from the LAN: its addresses and <short hostname>.local."""
-    names = set(lan_addresses())
+def local_names(addresses: list[str] | None = None) -> set[str]:
+    """Names this Mac is reached by from the LAN: its addresses (looked up unless given) and
+    <short hostname>.local."""
+    names = set(lan_addresses() if addresses is None else addresses)
     if short := socket.gethostname().split(".")[0].lower():
         names.add(f"{short}.local")
     return names
@@ -172,21 +175,21 @@ WRONG_LAN_HOST = ("platescan doesn't answer at this name. Use an address it show
 
 
 class LoopbackHostOnly:
-    """Without LAN mode: refuse every request whose Host is not a loopback name (or a name
-    given with --allow-host).
+    """Without LAN mode: refuse every request whose Host is not a loopback name.
 
     The server only listens on loopback then, so the peer is always this Mac, but a web page
     can DNS-rebind its own name to 127.0.0.1 and then read and write as a same-origin page.
-    Its requests still carry its own name in Host, and that is what this refuses. Pure ASGI.
+    Its requests still carry its own name in Host, and that is what this refuses. There is no
+    sign-in in this mode, so no other name is ever answered (--allow-host needs LAN mode).
+    Pure ASGI.
     """
     message = WRONG_HOST
 
-    def __init__(self, app, allow_hosts=()) -> None:
+    def __init__(self, app) -> None:
         self.app = app
-        self.extra = frozenset(allowed_host(h) for h in allow_hosts)
 
     async def allows(self, name: str | None) -> bool:
-        return name is not None and (_loopback_name(name) or name in self.extra)
+        return _loopback_name(name)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] not in ("http", "websocket") or await self.allows(request_host(scope)):
@@ -203,32 +206,45 @@ class LoopbackHostOnly:
         await response(scope, receive, send)
 
 
-class LanHostOnly(LoopbackHostOnly):
-    """LAN mode: answer only at loopback names, this Mac's LAN addresses, <short hostname>.local
-    and --allow-host names; everything else is a 403 before sign-in, so a page that DNS-rebinds
-    its name to this Mac can't reach the API or spend the sign-in limit everyone shares.
+class LanHosts:
+    """The names LAN mode answers at: loopback names, this Mac's LAN addresses, <short
+    hostname>.local and --allow-host names. Looked up when made (with the app, not on its first
+    request), again whenever /api/lan is served, and on an unknown name at most every
+    HOSTS_REFRESH_S, so a Mac that joins another network is reachable at its new address."""
 
-    The addresses are looked up again (off the event loop, at most every HOSTS_REFRESH_S) when
-    an unknown name arrives, so a Mac that joins another network is reachable at its new address.
-    """
+    def __init__(self, allow_hosts=()) -> None:
+        self.extra = frozenset(allowed_host(h) for h in allow_hosts)
+        self.refresh()
+
+    def refresh(self, addresses: list[str] | None = None) -> None:
+        self.looked = clock()
+        self.names = frozenset(local_names(addresses))
+
+    def allows(self, name: str | None) -> bool:
+        return name is not None and (_loopback_name(name) or name in self.extra or name in self.names)
+
+
+class LanHostOnly(LoopbackHostOnly):
+    """LAN mode: answer only at LanHosts names; everything else is a 403 before sign-in, so a
+    page that DNS-rebinds its name to this Mac can't reach the API or spend the sign-in limit
+    everyone shares. An unknown name may trigger a new look (off the event loop, rate-limited)."""
     message = WRONG_LAN_HOST
 
-    def __init__(self, app, allow_hosts=()) -> None:
-        super().__init__(app, allow_hosts)
-        self.names = frozenset(local_names())
-        self._looked = time.monotonic()
+    def __init__(self, app, hosts: LanHosts) -> None:
+        super().__init__(app)
+        self.hosts = hosts
 
     async def allows(self, name: str | None) -> bool:
         if name is None:
             return False
-        if await super().allows(name) or name in self.names:
+        if self.hosts.allows(name):
             return True
-        now = time.monotonic()
-        if now - self._looked < HOSTS_REFRESH_S:
+        if clock() - self.hosts.looked < HOSTS_REFRESH_S:
             return False
-        self._looked = now
-        self.names = frozenset(await anyio.to_thread.run_sync(local_names))
-        return name in self.names
+        self.hosts.looked = clock()  # before the look: requests meanwhile don't start another
+        addresses = await anyio.to_thread.run_sync(lan_addresses)
+        self.hosts.refresh(addresses)
+        return self.hosts.allows(name)
 
 
 def _limit_key(ip: str) -> str:
@@ -467,10 +483,10 @@ def lan_addresses() -> list[str]:
     return out
 
 
-def lan_urls(https: bool, port: int | None) -> list[str]:
+def lan_urls(https: bool, port: int | None, addresses: list[str] | None = None) -> list[str]:
     scheme = "https" if https else "http"
     suffix = "" if port in (None, 443 if https else 80) else f":{port}"
-    return [f"{scheme}://{a}{suffix}" for a in lan_addresses()]
+    return [f"{scheme}://{a}{suffix}" for a in (lan_addresses() if addresses is None else addresses)]
 
 
 def _is_ip(host: str) -> bool:

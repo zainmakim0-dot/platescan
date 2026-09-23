@@ -127,6 +127,9 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        # SCHEMA runs first, on v1 databases too (its CREATE ... IF NOT EXISTS leave old tables
+        # as they are), then _migrate. So an index or anything else that names a v2 column
+        # must go in _migrate, not in SCHEMA, or opening a v1 database fails before migrating.
         self._db.executescript(SCHEMA)
         self._migrate()
 
@@ -162,7 +165,8 @@ class Store:
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 db.execute("COMMIT")
             except BaseException:
-                db.execute("ROLLBACK")
+                if db.in_transaction:  # SQLite may already have rolled back (disk full, I/O error)
+                    db.execute("ROLLBACK")
                 raise
 
     def close(self) -> None:

@@ -172,6 +172,11 @@ class CameraManager:
         if jpg is not None:
             self._stills[camera_id] = jpg
 
+    def forget_stills(self) -> None:
+        """Drop every stopped camera's kept picture (delete-all-data). Running cameras keep
+        showing what they see now."""
+        self._stills.clear()
+
     def still(self, camera_id: int) -> bytes | None:
         """The camera's current picture: the running watcher's latest frame, else the last one
         a stopped watcher published (a restart shows it until the new watcher's first frame)."""

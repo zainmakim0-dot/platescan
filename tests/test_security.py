@@ -481,35 +481,45 @@ def test_a_repeated_or_malformed_host_is_refused(svc, lan):
     assert status([(b"host", b"127.0.0.1:8765/x")]) == 403
 
 
-def test_default_mode_answers_extra_names_too(svc):
-    app = create_app(svc(), allow_hosts=["platescan.test"])
-    c = TestClient(app, client=LOCAL, base_url="http://platescan.test:8765")
-    assert c.get("/api/health").status_code == 200
-    assert TestClient(app, client=LOCAL, base_url="http://other.test:8765").get("/api/health").status_code == 403
-    with pytest.raises(ValueError):
-        create_app(svc("b"), allow_hosts=["not a/name"])
+def test_allow_host_needs_lan_mode(svc, monkeypatch, tmp_path, capsys):
+    # without LAN mode nobody signs in, so an extra name (a tunnel, a proxy) would be wide open
+    with pytest.raises(ValueError, match="needs --host 0.0.0.0"):
+        create_app(svc(), allow_hosts=["platescan.test"])
+    for argv in (["--allow-host", "platescan.test"], ["--host", "127.0.0.1", "--allow-host", "tunnel.example"],
+                 ["--host", "localhost", "--allow-host", "x.example"]):
+        with pytest.raises(SystemExit) as e:
+            _run_main(monkeypatch, tmp_path, *argv)
+        assert e.value.code == 2, argv
+        assert ("--allow-host needs --host 0.0.0.0 (names outside this Mac must sign in with the access code)"
+                in capsys.readouterr().err), argv
+    app = create_app(svc("b"))                          # and default mode answers at loopback names only
+    assert TestClient(app, client=LOCAL, base_url="http://platescan.test:8765").get("/api/health").status_code == 403
 
 
-def test_lan_names_follow_a_new_address_but_look_rarely(svc, monkeypatch):
-    app = create_app(svc(), lan=True)
-    c = TestClient(app, client=REMOTE, base_url="http://10.0.0.9:8765")
-    looks = []
-    monkeypatch.setattr(security, "lan_addresses", lambda: looks.append(1) or ["10.0.0.9"])
+def test_lan_names_are_looked_up_with_the_app_again_on_api_lan_and_rarely_otherwise(svc, monkeypatch):
+    looks, addresses = [], ["10.0.0.9"]
+    monkeypatch.setattr(security, "lan_addresses", lambda: looks.append(1) or list(addresses))
     now = [1000.0]
-    monkeypatch.setattr(security.time, "monotonic", lambda: now[0])
-    assert c.get("/api/health").status_code == 401    # builds the middleware: the first look
-    assert looks == [1]
-    assert c.get("/api/health", headers={"Host": "10.0.0.9:8765"}).status_code == 401
-    now[0] += 1
-    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 403
-    monkeypatch.setattr(security, "lan_addresses", lambda: looks.append(1) or ["10.0.0.7"])
+    monkeypatch.setattr(security, "clock", lambda: now[0])
+    app = create_app(svc(), lan=True)
+    assert looks == [1]                                 # built with the app, before any request
+    c = TestClient(app, client=REMOTE, base_url="http://10.0.0.9:8765")
+    assert c.get("/api/health").status_code == 401 and looks == [1]
+    addresses[:] = ["10.0.0.7"]                         # the Mac joins another network
     now[0] += 5
     assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 403   # looked < 30 s ago
-    assert len(looks) == 1
+    assert looks == [1]
     now[0] += security.HOSTS_REFRESH_S
-    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 401   # the Mac moved networks
+    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 401   # a new look finds it
     assert len(looks) == 2 and c.get("/api/health", headers={"Host": "evil.example"}).status_code == 403
     assert len(looks) == 2                              # no new look within the window
+    addresses[:] = ["10.0.0.5"]
+    now[0] += 1
+    lan = TestClient(app, client=LOCAL, base_url=LOCAL_URL).get("/api/lan").json()
+    assert lan["urls"] == ["http://10.0.0.5:8765"] and len(looks) == 3     # one look serves both
+    assert c.get("/api/health", headers={"Host": "10.0.0.5:8765"}).status_code == 401   # the shown address works
+    assert c.get("/api/health", headers={"Host": "10.0.0.7:8765"}).status_code == 403   # the old one doesn't
+    assert len(looks) == 3
 
 
 def test_main_allow_host(monkeypatch, tmp_path, capsys):

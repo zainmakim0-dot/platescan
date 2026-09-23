@@ -178,7 +178,10 @@ def lan_info(request: Request):
         return {"lan": False, "https": https, "urls": [], "access_code": None, "qr_svg": None}
     server = request.scope.get("server") or (None, None)
     port = server[1] or request.url.port or 8765  # the port this server is listening on
-    urls = security.lan_urls(https, port)
+    addresses = security.lan_addresses()
+    if (hosts := getattr(state, "lan_hosts", None)) is not None:
+        hosts.refresh(addresses)  # the addresses shown here are always ones the server answers at
+    urls = security.lan_urls(https, port, addresses)
     qr = segno.make(urls[0]).svg_inline(scale=4, dark="#1f3b8f", light="#f2eee0") if urls else None
     return {"lan": True, "https": https, "urls": urls,
             "access_code": services(request).settings().get("access_code") or None, "qr_svg": qr}
@@ -190,6 +193,7 @@ def delete_data(request: Request):
     try:
         svc.store.delete_all()
     finally:
+        svc.cameras.forget_stills()  # a stopped camera's last picture is data too
         svc.paths.media.mkdir(parents=True, exist_ok=True)  # /media is served from it
         _forget_storage(svc)
         svc.bus.publish("data.cleared", {})

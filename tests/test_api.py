@@ -716,3 +716,17 @@ def test_stopped_camera_frame_is_its_last_still(live_server, monkeypatch):
     assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 404
     again = httpx.post(f"{base}/api/cameras", json={"name": "New", "source": "rtsp://new", "enabled": False}).json()
     assert again["id"] > cam["id"]                                  # a deleted camera's id is never reused
+
+
+def test_delete_all_data_forgets_stopped_camera_stills(live_server, monkeypatch):
+    import httpx
+
+    from platescan import cameras as cammod
+    monkeypatch.setattr(cammod, "Watcher", SlowStopWatcher)
+    base, s = live_server
+    cam = httpx.post(f"{base}/api/cameras", json={"name": "Gate", "source": "rtsp://gate"}).json()
+    httpx.patch(f"{base}/api/cameras/{cam['id']}", json={"enabled": False})
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 200    # the kept still
+    assert httpx.delete(f"{base}/api/data").json() == {"ok": True}
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 404
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}").json()["name"] == "Gate"       # cameras stay
