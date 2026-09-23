@@ -15,6 +15,7 @@ from fastapi.responses import PlainTextResponse, Response
 from .. import formats
 from ..alerts import pattern_matches
 from ..normalize import clean_plate
+from ..store import csv_cell
 from .deps import bool_q, json_body, services
 
 router = APIRouter()
@@ -24,7 +25,6 @@ EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "countr
 # range -> (bucket hours, buckets): the last 24 hours by hour, 7 days by quarter day, 30 by day
 RANGES = {"24h": (1, 24), "7d": (6, 28), "30d": (24, 30)}
 MAX_OFFSET = 10**9
-FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _filters(request: Request) -> dict:
@@ -49,15 +49,6 @@ def list_events(request: Request, limit: int = 50, offset: int = 0):
     return {"items": items, "total": total}
 
 
-def _csv_cell(v):
-    """Blank for None; text that a spreadsheet would run as a formula gets a leading quote."""
-    if v is None:
-        return ""
-    if isinstance(v, str) and v.startswith(FORMULA_START):
-        return "'" + v
-    return v
-
-
 @router.get("/api/events.csv", response_class=PlainTextResponse)
 def export_csv(request: Request):
     items, _ = services(request).store.search(**_filters(request), limit=100_000)
@@ -65,7 +56,7 @@ def export_csv(request: Request):
     w = csv.writer(buf)
     w.writerow(EXPORT_COLS)
     for e in items:
-        w.writerow([_csv_cell(e.get(k)) for k in EXPORT_COLS])
+        w.writerow([csv_cell(e.get(k)) for k in EXPORT_COLS])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="platescan-events.csv"'})
 

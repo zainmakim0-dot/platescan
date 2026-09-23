@@ -18,7 +18,7 @@ import cv2
 
 from . import videojobs
 from .cameras import VisitRecorder
-from .store import Store
+from .store import Store, csv_cell
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
@@ -131,7 +131,7 @@ def _emit(path: Path, rows: list[dict], payload: list[dict], args, writer) -> No
         print(json.dumps({"file": str(path), "plates": payload}))
     elif writer is not None:
         for row in rows:
-            writer.writerow([row[k] for k in CSV_FIELDS])
+            writer.writerow([csv_cell(row[k]) for k in CSV_FIELDS])
     elif not rows:
         print(f"{path}: no plate found")
     else:
@@ -285,10 +285,10 @@ def _cmd_export(args, svc) -> int:
             for e in items:
                 print(json.dumps(e, default=str), file=out)
         else:
-            writer = csv.DictWriter(out, fieldnames=EXPORT_FIELDS, extrasaction="ignore", lineterminator="\n")
-            writer.writeheader()
+            writer = csv.writer(out, lineterminator="\n")
+            writer.writerow(EXPORT_FIELDS)
             for e in items:
-                writer.writerow(e)
+                writer.writerow([csv_cell(e.get(k)) for k in EXPORT_FIELDS])  # the web export's formula guard
     finally:
         if f is not None:
             f.close()

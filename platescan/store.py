@@ -100,6 +100,19 @@ EVENT_SELECT = ("SELECT events.*, (SELECT GROUP_CONCAT(a.reason, char(31)) FROM 
                 "WHERE a.event_id = events.id) AS alert_reasons FROM events")
 
 
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(v):
+    """An exported CSV cell (web and CLI): blank for None; text that a spreadsheet would run as
+    a formula (a note, a camera name) gets a leading quote."""
+    if v is None:
+        return ""
+    if isinstance(v, str) and v.startswith(FORMULA_START):
+        return "'" + v
+    return v
+
+
 def plate_glob(q: str, lookalike: bool = False) -> str:
     """User pattern -> SQLite GLOB on the plate key. Plain text matches anywhere."""
     key = re.sub(r"[^A-Z0-9*?]", "", (q or "").upper())

@@ -1,4 +1,5 @@
 import json
+import time
 
 import cv2
 import numpy as np
@@ -131,3 +132,19 @@ def test_scan_empty_folder_reports_error(tmp_path, capsys):
     empty.mkdir()
     assert cli.main(["scan", str(empty)], services=s) == 1
     assert "no images or videos found" in capsys.readouterr().err
+
+
+# -- final review ---------------------------------------------------------------------------
+
+def test_export_csv_neutralises_formulas_like_the_web_export(tmp_path, capsys):
+    import csv
+    import io
+
+    s = svc(tmp_path)
+    for note in ("=1+2", "@SUM(A1)", "-2+3", "plain"):
+        eid = s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=time.time())
+        s.store.update_event(eid, note=note)
+    assert cli.main(["export", "--since", "all"], services=s) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
+    assert sorted(r["note"] for r in rows) == sorted(["'=1+2", "'@SUM(A1)", "'-2+3", "plain"])
+    assert rows[0]["plate"] == "AXJL595" and rows[0]["camera_id"] == ""       # None is blank, as before
