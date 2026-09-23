@@ -101,3 +101,10 @@ def test_default_provider_prefers_carsxe(monkeypatch):
     assert isinstance(vehicle.default_vehicle_lookup(), CarsXELookup)
     monkeypatch.setenv("VEHICLE_PROVIDER", "autodev")
     assert isinstance(vehicle.default_vehicle_lookup(), AutoDevLookup)
+
+
+def test_provider_name_is_what_people_know_it_as():
+    from platescan.vehicle import AutoDevLookup, CarsXELookup, provider_name
+    assert provider_name(None) is None
+    assert provider_name(AutoDevLookup("k", client=object())) == "Auto.dev"
+    assert provider_name(CarsXELookup("k", client=object())) == "CarsXE"

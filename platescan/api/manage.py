@@ -16,6 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from .. import security
 from ..formats import region_choices
 from ..registry import CsvRegistry
+from ..vehicle import provider_name
 from .deps import bool_field, json_body, read_limited, services, str_field
 
 router = APIRouter()
@@ -140,7 +141,7 @@ def _forget_storage(svc) -> None:
 def _settings_payload(svc) -> dict:
     shown = {k: v for k, v in svc.settings().items() if k not in PRIVATE_SETTINGS}
     return {"settings": shown, "regions": region_choices(),
-            "vehicle_lookup": {"provider": type(svc.vehicle_lookup).__name__ if svc.vehicle_lookup else None},
+            "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup)},
             "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
 
 

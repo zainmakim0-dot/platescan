@@ -214,6 +214,8 @@ def test_camera_manager_start_is_race_safe(env, monkeypatch):
             return self
         def stop(self):
             self.stopped = True
+        def jpeg(self):
+            return None
         def state(self):
             return {"running": self.started and not self.stopped}
 
@@ -259,3 +261,75 @@ def test_live_sessions_expire_flushes_confirmed_tracks(env):
     e = st.get_event(eid)
     assert e["last_seen"] == last_now                # last_seen = the session's own last frame time
     assert any(kind == "event.update" for kind, _ in bus.events)
+
+
+# -- server batch ---------------------------------------------------------------------------
+
+class StillWatcher:
+    """A camera watcher that has published `pic` (None: no frame yet)."""
+    pic: bytes | None = b"\xff\xd8first"
+
+    def __init__(self, source, *a, **kw):
+        self.source, self._jpeg, self.stopped = source, StillWatcher.pic, False
+
+    def start(self):
+        return self
+
+    def stop(self):
+        self.stopped = True
+
+    def jpeg(self):
+        return self._jpeg
+
+    def state(self):
+        return {"running": not self.stopped}
+
+
+def test_stopped_camera_keeps_its_last_still_until_deleted(env, monkeypatch):
+    st, alerts, settings, make = env
+    monkeypatch.setattr(cameras_module, "Watcher", StillWatcher)
+    cm = CameraManager(st, make, alerts, lambda: settings)
+    off = cm.add("Never on", "rtsp://off", enabled=False)
+    assert cm.still(off["id"]) is None                            # never ran: no still (404 as before)
+    cam = cm.add("Gate", "rtsp://gate")
+    cm.watcher(cam["id"])._jpeg = b"\xff\xd8latest"
+    assert cm.still(cam["id"]) == b"\xff\xd8latest"
+    cm.update(cam["id"], enabled=False)
+    assert cm.watcher(cam["id"]) is None and cm.still(cam["id"]) == b"\xff\xd8latest"
+    monkeypatch.setattr(StillWatcher, "pic", None)
+    cm.update(cam["id"], enabled=True)                            # restarted, no new frame yet: the old still
+    assert cm.still(cam["id"]) == b"\xff\xd8latest"
+    cm.watcher(cam["id"])._jpeg = b"\xff\xd8new"
+    assert cm.still(cam["id"]) == b"\xff\xd8new"
+    cm.shutdown()                                                 # shutting down keeps stills too
+    assert cm.still(cam["id"]) == b"\xff\xd8new"
+    cm.start(cam["id"])
+    cm.update(cam["id"], source="rtsp://elsewhere", enabled=False)  # another source: the old picture goes
+    assert cm.still(cam["id"]) is None
+    cm.update(cam["id"], enabled=True)
+    cm.watcher(cam["id"])._jpeg = b"\xff\xd8x"
+    cm.update(cam["id"], enabled=False)
+    assert cm.remove(cam["id"]) and cm.still(cam["id"]) is None
+
+
+def test_live_frame_reports_revisits_as_updated_events(env):
+    st, alerts, settings, make = env
+    ls = LiveSessions(make, st, alerts, lambda: settings, ttl=60.0)
+    first = []
+    for i in range(4):
+        out = ls.frame("tab", img(), now=100.0 + i * 0.2)
+        first += out["new_events"]
+        assert out["updated_events"] == []
+    [ev] = first
+    ls._rec.reader.reads = []
+    for i in range(6):                                            # the car leaves (forget_after is 2 s)
+        ls.frame("tab", img(), now=101.0 + i)
+    ls._rec.reader.reads = [rd()]
+    new, updated = [], []
+    for i in range(4):                                            # back within revisit_gap_s: the same visit
+        out = ls.frame("tab", img(), now=110.0 + i * 0.2)
+        new += out["new_events"]
+        updated += out["updated_events"]
+    assert new == [] and [e["id"] for e in updated] == [ev["id"]]
+    assert updated[0]["plate"] == "AXJL595" and updated[0]["last_seen"] >= 110.0
+    assert st.search()[1] == 1

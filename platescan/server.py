@@ -127,6 +127,7 @@ def main() -> None:
     from .security import canonical_code, ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, \
         new_access_code
     from .services import default_services
+    from .vehicle import provider_name
 
     ap = argparse.ArgumentParser(prog="platescan-web", description="Run the plate scanner web app.")
     ap.add_argument("--host", default="127.0.0.1")
@@ -171,7 +172,7 @@ def main() -> None:
             print(f"  on your network: {url}")
         if not args.https:
             print("  add --https so phone browsers allow the camera (they will warn once about the certificate)")
-    print("vehicle lookup:", type(svc.vehicle_lookup).__name__ if svc.vehicle_lookup else "off")
+    print("vehicle lookup:", provider_name(svc.vehicle_lookup) or "off")
     # an open SSE or MJPEG stream never ends by itself: after 3 s, shutdown cancels it.
     # proxy_headers off: the client address is always the real TCP peer, never X-Forwarded-For
     # (security.from_this_mac trusts a loopback peer).

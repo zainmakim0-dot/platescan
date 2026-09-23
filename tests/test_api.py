@@ -111,7 +111,9 @@ def test_plate_summary_and_stats(app_svc):
     s.store.add_watch("AXJL*", "watched")
     p = c.get("/api/plates/AXJL-595").json()
     assert p["visits"] == 1 and p["record"]["special_code"] == "84CRO" and p["watch"][0]["label"] == "watched"
-    assert c.get("/api/plates/ZZZZ999").status_code == 404
+    assert p["found"] is True
+    never = c.get("/api/plates/ZZZZ999")
+    assert never.status_code == 200 and never.json()["found"] is False
     st = c.get("/api/stats", params={"range": "7d"}).json()
     assert st["total"] == 1 and len(st["series"]) == 28
 
@@ -538,3 +540,175 @@ def test_mjpeg_stream_ends_when_the_camera_goes_away(live_server, monkeypatch, h
     else:
         httpx.delete(f"{base}/api/cameras/{cam['id']}", timeout=10)
     assert ended.wait(3), "the stream should end, not wait for a camera that is gone"
+
+
+# -- server batch ---------------------------------------------------------------------------
+
+def test_scan_results_link_their_saved_images(app_svc):
+    c, s = app_svc
+    [p] = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"]
+    e = c.get(f"/api/events/{p['event_id']}").json()
+    assert p["crop_url"] == e["crop_url"] and p["frame_url"] == e["frame_url"] and p["frame_url"]
+    assert c.get(p["crop_url"]).status_code == 200 and c.get(p["frame_url"]).status_code == 200
+    assert (e["image_w"], e["image_h"]) == (320, 240) and e["region_name"] == "Ontario"
+    [q] = c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"]
+    assert q["event_id"] is None and q["crop_url"] is None and q["frame_url"] is None
+
+
+def test_event_dicts_carry_alerts_and_alert_rows_carry_chars(app_svc):
+    c, s = app_svc
+    c.post("/api/watchlist", json={"pattern": "AXJL*", "label": "Stolen"})
+    eid = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"][0]["event_id"]
+    e = c.get(f"/api/events/{eid}").json()
+    assert e["alert_count"] == 1 and e["alert_reasons"] == ["watchlist"]
+    assert c.get("/api/events").json()["items"][0]["alert_reasons"] == ["watchlist"]
+    assert c.get("/api/plates/AXJL595").json()["events"][0]["alert_count"] == 1
+    [a] = c.get("/api/alerts").json()
+    assert a["chars"] == [0.95] * 7 and a["event_id"] == eid
+
+
+def test_patch_event_returns_the_alerts_a_new_plate_raised(app_svc):
+    c, s = app_svc
+    c.post("/api/watchlist", json={"pattern": "ZZZZ999", "label": "Wanted"})
+    eid = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"][0]["event_id"]
+    noted = c.patch(f"/api/events/{eid}", json={"note": "hi"}).json()
+    assert noted["alerts"] == [] and noted["alert_count"] == 0
+    fixed = c.patch(f"/api/events/{eid}", json={"plate": "ZZZZ-999"}).json()
+    assert [(a["reason"], a["label"], a["event_id"]) for a in fixed["alerts"]] == [("watchlist", "Wanted", eid)]
+    assert fixed["plate"] == "ZZZZ999" and fixed["alert_count"] == 1 and fixed["alert_reasons"] == ["watchlist"]
+    assert c.patch(f"/api/events/{eid}", json={"plate": "AXJL595"}).json()["alerts"] == []
+
+
+def test_never_seen_plate_is_found_false_with_the_same_keys(app_svc):
+    c, s = app_svc
+    c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    c.post("/api/watchlist", json={"pattern": "BCDF*", "label": "Fleet"})
+    seen = c.get("/api/plates/AXJL595").json()
+    r = c.get("/api/plates/bcdf-123")
+    assert r.status_code == 200
+    never = r.json()
+    assert set(never) == set(seen) and seen["found"] is True and never["found"] is False
+    assert never["plate"] == "BCDF123" and never["display"] == "BCDF-123" and never["visits"] == 0
+    assert never["events"] == [] and never["record"] is None and never["record_id"] is None
+    assert [w["label"] for w in never["watch"]] == ["Fleet"]
+    assert c.get("/api/plates/---").status_code == 400
+
+
+@pytest.fixture
+def local_tz(monkeypatch):
+    """Run under a named local time zone (TZ + tzset), restored afterwards."""
+    def use(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+    yield use
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("zone", ["America/Toronto", "Asia/Kolkata"])
+def test_stats_buckets_start_on_local_clock_boundaries(local_tz, zone):
+    from datetime import datetime
+
+    from platescan.api.events import bucket_edges
+    local_tz(zone)
+    now = time.mktime((2026, 9, 22, 14, 37, 12, 0, 0, -1)) + 0.5    # 14:37:12.5 local
+    h = bucket_edges("24h", now)
+    assert len(h) == 25 and datetime.fromtimestamp(h[-1]).strftime("%d %H:%M:%S") == "22 15:00:00"
+    assert all(b - a == 3600 for a, b in zip(h, h[1:])) and h[0] <= now - 23 * 3600
+    q = bucket_edges("7d", now)
+    assert len(q) == 29 and datetime.fromtimestamp(q[-1]).strftime("%d %H:%M") == "22 18:00"
+    assert {datetime.fromtimestamp(t).strftime("%H:%M") for t in q} == {"00:00", "06:00", "12:00", "18:00"}
+    d = bucket_edges("30d", now)
+    assert len(d) == 31 and datetime.fromtimestamp(d[-1]).strftime("%m-%d %H:%M") == "09-23 00:00"
+    assert {datetime.fromtimestamp(t).strftime("%H:%M") for t in d} == {"00:00"}
+    assert datetime.fromtimestamp(d[0]).strftime("%m-%d") == "08-24"
+
+
+def test_stats_days_follow_local_midnight_across_dst(local_tz):
+    from datetime import datetime
+
+    from platescan.api.events import bucket_edges
+    local_tz("America/Toronto")
+    now = time.mktime((2026, 11, 3, 9, 0, 0, 0, 0, -1))            # DST ended on Sunday 1 November
+    d = bucket_edges("30d", now)
+    assert {datetime.fromtimestamp(t).strftime("%H:%M") for t in d} == {"00:00"}
+    assert 25 * 3600 in {b - a for a, b in zip(d, d[1:])}           # the 25-hour day is one bucket
+    q = bucket_edges("7d", now)
+    assert {datetime.fromtimestamp(t).strftime("%H:%M") for t in q} == {"00:00", "06:00", "12:00", "18:00"}
+
+
+def test_stats_endpoint_counts_into_aligned_buckets(app_svc, local_tz):
+    c, s = app_svc
+    local_tz("America/Toronto")
+    now = time.time()
+    s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=now - 60)
+    s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=now - 40 * 86400)
+    for rng, n in (("24h", 24), ("7d", 28), ("30d", 30)):
+        st = c.get("/api/stats", params={"range": rng}).json()
+        assert len(st["series"]) == n and st["total"] == 1 and sum(b["n"] for b in st["series"]) == 1
+        assert st["series"][-1]["n"] == 1 and st["until"] > now and st["since"] == st["series"][0]["t"]
+        assert set(st) >= {"since", "until", "total", "unique", "listed", "alerts", "open_alerts", "series",
+                           "by_source", "top"}
+
+
+def test_vehicle_lookup_provider_is_a_display_name(app_svc):
+    from platescan.vehicle import AutoDevLookup, CarsXELookup
+    c, s = app_svc
+    assert c.get("/api/settings").json()["vehicle_lookup"] == {"provider": None}
+    s.vehicle_lookup = AutoDevLookup("key", client=object())
+    assert c.get("/api/settings").json()["vehicle_lookup"]["provider"] == "Auto.dev"
+    s.vehicle_lookup = CarsXELookup("key", client=object())
+    assert c.get("/api/settings").json()["vehicle_lookup"]["provider"] == "CarsXE"
+
+
+def test_settings_errors_are_plain_words(app_svc):
+    from platescan.store import DEFAULT_SETTINGS
+    c, s = app_svc
+    r = c.patch("/api/settings", json={"revisit_gap_s": 5})
+    assert r.status_code == 400 and r.json()["detail"] == "Visit gap must be between 10 seconds and 24 hours."
+    bad = [{"home_regions": ["XX"]}, {"min_confidence": 2}, {"retention_days": -1}, {"revisit_gap_s": "x"},
+           {"webhook_url": "ftp://x"}, {"webhook_url": 5}, {"webhook_events": "some"}, {"save_images": 1},
+           {"vehicle_attrs": "yes"}, {"notify_macos": None}, {"notify_sound": 0}, {"notify_browser": "on"},
+           {"alert_unlisted": 1}]
+    for patch in bad:
+        r = c.patch("/api/settings", json=patch)
+        detail = r.json()["detail"]
+        assert r.status_code == 400 and detail[0].isupper() and detail.endswith("."), (patch, detail)
+        assert not any(k in detail for k in DEFAULT_SETTINGS), (patch, detail)
+
+
+def test_long_video_names_keep_their_extension(app_svc, monkeypatch):
+    c, s = app_svc
+    submitted = []
+    monkeypatch.setattr(s.jobs, "submit", lambda path, name: submitted.append((path, name)) or s.store.add_job(name))
+    long = "dashcam " * 30 + "final.MOV"
+    j = c.post("/api/videos", files={"video": (long, b"0123", "video/quicktime")}).json()
+    [(path, name)] = submitted
+    assert path.suffix == ".mov"
+    assert len(name) <= 120 and name.endswith(".MOV") and name.startswith("dashcam") and j["name"] == name
+
+
+def test_live_answer_has_updated_events(app_svc):
+    c, s = app_svc
+    out = c.post("/api/live/tab9", files={"image": ("f.jpg", jpg(), "image/jpeg")}).json()
+    assert out["updated_events"] == [] and "new_events" in out and "in_view" in out
+
+
+def test_stopped_camera_frame_is_its_last_still(live_server, monkeypatch):
+    import httpx
+
+    from platescan import cameras as cammod
+    monkeypatch.setattr(cammod, "Watcher", SlowStopWatcher)
+    base, s = live_server
+    off = httpx.post(f"{base}/api/cameras", json={"name": "Off", "source": "rtsp://off", "enabled": False}).json()
+    assert httpx.get(f"{base}/api/cameras/{off['id']}/frame.jpg").status_code == 404   # no frame yet
+    cam = httpx.post(f"{base}/api/cameras", json={"name": "Gate", "source": "rtsp://gate"}).json()
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").content == SlowStopWatcher.JPG
+    httpx.patch(f"{base}/api/cameras/{cam['id']}", json={"enabled": False})
+    got = httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg")
+    assert got.status_code == 200 and got.content == SlowStopWatcher.JPG
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}").json()["running"] is False
+    httpx.delete(f"{base}/api/cameras/{cam['id']}")
+    assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 404
+    again = httpx.post(f"{base}/api/cameras", json={"name": "New", "source": "rtsp://new", "enabled": False}).json()
+    assert again["id"] > cam["id"]                                  # a deleted camera's id is never reused

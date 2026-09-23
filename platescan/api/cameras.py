@@ -120,10 +120,11 @@ async def probe(request: Request):
 
 @router.get("/api/cameras/{camera_id}/frame.jpg")
 def frame(request: Request, camera_id: int):
-    w = services(request).cameras.watcher(camera_id)
-    if w is None or w.jpeg() is None:
+    """The latest picture; for a stopped camera, the last one it showed."""
+    jpg = services(request).cameras.still(camera_id)
+    if jpg is None:
         raise HTTPException(404, "No frame yet.")
-    return Response(w.jpeg(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/cameras/{camera_id}/stream.mjpg")
@@ -165,15 +166,27 @@ def videos(request: Request):
     return services(request).store.list_jobs(limit=50)
 
 
-def _display_name(filename: str | None) -> str:
+NAME_MAX = 120
+
+
+def _base_name(filename: str | None) -> str:
     base = re.split(r"[\\/]", filename or "")[-1]
-    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
-    return base[:120] or "video"
+    return re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
 
 
 def _safe_ext(filename: str | None) -> str:
-    ext = os.path.splitext(_display_name(filename))[1].lower()
+    """The upload's own extension (from the whole name, before any shortening), or .bin."""
+    ext = os.path.splitext(_base_name(filename))[1].lower()
     return ext if re.fullmatch(r"\.[a-z0-9]{1,8}", ext) else ".bin"
+
+
+def _display_name(filename: str | None) -> str:
+    base = _base_name(filename)
+    if len(base) > NAME_MAX:  # shorten the stem, keep the extension people recognise
+        stem, ext = os.path.splitext(base)
+        ext = ext if len(ext) <= 9 else ""
+        base = stem[:NAME_MAX - len(ext) - 1].rstrip() + "…" + ext
+    return base or "video"
 
 
 def _save_upload(src, dest, known_size: int | None) -> None:

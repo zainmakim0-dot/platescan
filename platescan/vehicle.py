@@ -54,6 +54,8 @@ class VehicleLookup(Protocol):
 
 
 class AutoDevLookup:
+    display_name = "Auto.dev"
+
     def __init__(self, api_key: str, default_state: str = "CA", timeout: float = 4.0,
                  client: httpx.Client | None = None) -> None:
         if not api_key:
@@ -120,6 +122,7 @@ class CarsXELookup:
     GET https://api.carsxe.com/v2/platedecoder?key=..&plate=..&state=..&country=..
     Covers the US plus 50+ countries incl. Canada (state = province code, e.g. ON).
     """
+    display_name = "CarsXE"
 
     def __init__(self, api_key: str, default_state: str = "CA", default_country: str = "US",
                  timeout: float = 6.0, client: httpx.Client | None = None) -> None:
@@ -170,6 +173,13 @@ class CarsXELookup:
                                    model=body.get("model"), trim=body.get("trim"), color=body.get("color"))
         self._cache[ck] = info
         return info
+
+
+def provider_name(lookup) -> str | None:
+    """The provider's name as people know it ("Auto.dev", "CarsXE"); None when lookups are off."""
+    if lookup is None:
+        return None
+    return getattr(lookup, "display_name", None) or type(lookup).__name__
 
 
 def default_vehicle_lookup() -> VehicleLookup | None:

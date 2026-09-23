@@ -6,6 +6,7 @@ import io
 import json
 import time
 import zipfile
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -20,7 +21,8 @@ router = APIRouter()
 EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "country", "source", "camera_id",
                "first_seen", "last_seen", "dwell", "frames", "direction", "match_kind", "record_id", "special_code",
                "vehicle_type", "vehicle_color", "corrected", "original", "note", "crop_url", "frame_url"]
-RANGES = {"24h": (86400, 24), "7d": (7 * 86400, 28), "30d": (30 * 86400, 30)}
+# range -> (bucket hours, buckets): the last 24 hours by hour, 7 days by quarter day, 30 by day
+RANGES = {"24h": (1, 24), "7d": (6, 28), "30d": (24, 30)}
 MAX_OFFSET = 10**9
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
@@ -113,9 +115,10 @@ def _patch_event(svc, event_id: int, body: dict) -> dict:
     svc.store.update_event(event_id, **fields)
     ev = svc.store.get_event(event_id)
     svc.alerts.event(ev, "update")
-    if "plate" in fields:
-        svc.alerts.check(ev)
-    return ev
+    created = svc.alerts.check(ev) if "plate" in fields else []
+    if created:
+        ev = svc.store.get_event(event_id)  # alert_count and alert_reasons include them
+    return {**ev, "alerts": created}
 
 
 @router.delete("/api/events/{event_id}")
@@ -127,26 +130,50 @@ def delete_event(request: Request, event_id: int):
 
 @router.get("/api/plates/{plate}")
 def plate(request: Request, plate: str):
+    """Everything about one plate. A plate never seen still answers 200 with `found: false`
+    and the same keys, so a lookup (and "watch this plate") works before it ever turns up."""
     svc = services(request)
     key = clean_plate(plate)
+    if not key or len(key) > 10:
+        raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
     summary = svc.store.plate_summary(key)
     rec = svc.registry.lookup(key) if svc.registry is not None else None
-    if summary is None and rec is None:
-        raise HTTPException(404, "Never seen, and not on your list.")
-    if summary is None:  # on the list, never seen: the same keys as store.plate_summary
-        summary = {"plate": key, "display": rec.plate, "visits": 0, "first_seen": None, "last_seen": None,
-                   "avg_dwell": None, "cameras": [], "record_id": rec.record_id, "special_code": rec.special_code,
+    found = summary is not None
+    if summary is None:  # never seen: the same keys as store.plate_summary
+        display = rec.plate if rec else formats.resolve(key, (1.0,) * len(key), svc.settings()["home_regions"]).display
+        summary = {"plate": key, "display": display, "visits": 0, "first_seen": None, "last_seen": None,
+                   "avg_dwell": None, "cameras": [], "record_id": rec.record_id if rec else None,
+                   "special_code": rec.special_code if rec else None,
                    "vehicle_type": None, "vehicle_color": None, "alerts": 0, "events": []}
+    summary["found"] = found
     summary["record"] = rec.to_dict() if rec else None
     summary["watch"] = [w for w in svc.store.list_watch() if w["active"] and pattern_matches(w["pattern"], key)]
     return summary
 
 
+def _local_epoch(dt: datetime) -> float:
+    """A naive local wall-clock time as a Unix time (mktime settles DST itself)."""
+    return time.mktime(dt.timetuple())
+
+
+def bucket_edges(span: str, now: float) -> list[float]:
+    """Bucket boundaries for /api/stats, on the local clock: hours ending at the end of the
+    current hour; quarter days on 00/06/12/18; days ending at the end of today."""
+    hours, buckets = RANGES.get(span, RANGES["24h"])
+    local = datetime.fromtimestamp(now)
+    if hours == 1:
+        # an hour is 3600 s even across a DST change, so step in seconds from the local hour
+        end = int(now) - local.minute * 60 - local.second + 3600
+        return [float(end - (buckets - i) * 3600) for i in range(buckets + 1)]
+    start = local.replace(hour=local.hour - local.hour % hours, minute=0, second=0, microsecond=0)
+    # wall-clock steps, so every boundary is a local 00/06/12/18 or midnight, DST or not
+    end = start + timedelta(hours=hours)
+    return [_local_epoch(end - timedelta(hours=hours * (buckets - i))) for i in range(buckets + 1)]
+
+
 @router.get("/api/stats")
 def stats(request: Request, range: str = "24h"):
-    span, buckets = RANGES.get(range, RANGES["24h"])
-    now = time.time()
-    return services(request).store.stats(since=now - span, until=now, buckets=buckets)
+    return services(request).store.stats(edges=bucket_edges(range, time.time()))
 
 
 @router.get("/api/export/corrections.zip")

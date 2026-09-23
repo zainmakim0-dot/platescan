@@ -22,6 +22,7 @@ class VisitRecorder:
         self.store, self.recognizer, self.alerts, self.settings = store, recognizer, alerts, settings
         self.source, self.camera_id, self.job_id, self.time_base = source, camera_id, job_id, time_base
         self.created: list[int] = []
+        self.updated: list[int] = []  # events a revisit merged into, in confirm order (ids repeat)
         # Per-track frame count established at confirm time (0 for a brand-new visit, the merged
         # event's prior total for a revisit). update()/leave() add the *current* track.frames on
         # top of this instead of overwriting the event's total with just the current track's count.
@@ -38,6 +39,7 @@ class VisitRecorder:
         if prev is not None and self.source != "video":
             self._base[track.id] = prev["frames"]
             self.store.update_event(prev["id"], last_seen=when, frames=prev["frames"] + track.frames)
+            self.updated.append(prev["id"])
             ev = self.store.get_event(prev["id"])
             self.alerts.event(ev, "update")
             return prev["id"]
@@ -130,6 +132,9 @@ class CameraManager:
     def __init__(self, store, make_recognizer, alerts, settings) -> None:
         self.store, self.make_recognizer, self.alerts, self.settings = store, make_recognizer, alerts, settings
         self._watchers: dict[int, Watcher] = {}
+        # The last picture of each camera whose watcher stopped, so a turned-off camera still
+        # shows where it points. Replaced by the next watcher's frames; dropped on delete.
+        self._stills: dict[int, bytes] = {}
         # One re-entrant lock serializes every lifecycle transition (start/stop/restart/update/
         # remove/start_all/shutdown) *and* guards `_watchers`, so a stop-old -> build -> insert ->
         # start sequence for one camera can never interleave with another such sequence for the
@@ -158,7 +163,21 @@ class CameraManager:
     def _stop_locked(self, camera_id: int) -> None:
         w = self._watchers.pop(camera_id, None)
         if w is not None:
+            self._keep_still(camera_id, w)  # now, so stills don't blink out during a slow stop()
             w.stop()
+            self._keep_still(camera_id, w)
+
+    def _keep_still(self, camera_id: int, w: Watcher) -> None:
+        jpg = w.jpeg()
+        if jpg is not None:
+            self._stills[camera_id] = jpg
+
+    def still(self, camera_id: int) -> bytes | None:
+        """The camera's current picture: the running watcher's latest frame, else the last one
+        a stopped watcher published (a restart shows it until the new watcher's first frame)."""
+        w = self._watchers.get(camera_id)
+        jpg = w.jpeg() if w is not None else None
+        return jpg if jpg is not None else self._stills.get(camera_id)
 
     def stop(self, camera_id: int) -> None:
         with self._lock:
@@ -179,6 +198,8 @@ class CameraManager:
 
     def shutdown(self) -> None:
         with self._lock:
+            for camera_id, w in self._watchers.items():
+                self._keep_still(camera_id, w)
             watchers = list(self._watchers.values())
             self._watchers.clear()
         # Signal every watcher to stop and join them concurrently, so the total wait is bounded by
@@ -197,6 +218,7 @@ class CameraManager:
 
     def update(self, camera_id: int, **fields) -> dict | None:
         with self._lock:
+            before = self.store.get_camera(camera_id)
             self.store.update_camera(camera_id, **fields)
             cam = self.store.get_camera(camera_id)
             if cam is None:
@@ -205,11 +227,14 @@ class CameraManager:
                 self.restart(camera_id)
             else:
                 self.stop(camera_id)
+            if before is not None and before["source"] != cam["source"]:
+                self._stills.pop(camera_id, None)  # a picture of the old source would mislead
             return cam
 
     def remove(self, camera_id: int) -> bool:
         with self._lock:
             self.stop(camera_id)
+            self._stills.pop(camera_id, None)
             return self.store.delete_camera(camera_id)
 
     def watcher(self, camera_id: int) -> Watcher | None:
@@ -254,12 +279,15 @@ class LiveSessions:
         now = time.time() if now is None else now
         w, vr, _, lock = self._get(session_id, now)
         with lock:  # process_frame is single-caller; a tab can have two requests in flight
-            before = len(vr.created)
+            before, before_updated = len(vr.created), len(vr.updated)
             t0 = time.perf_counter()
             w.process_frame(image, now=now)
             ms = round((time.perf_counter() - t0) * 1000, 1)
-        new = [self.store.get_event(i) for i in vr.created[before:]]
-        return {"in_view": w.state()["in_view"], "new_events": [e for e in new if e], "ms": ms}
+            created, merged = vr.created[before:], list(dict.fromkeys(vr.updated[before_updated:]))
+        new = [self.store.get_event(i) for i in created]
+        updated = [self.store.get_event(i) for i in merged]
+        return {"in_view": w.state()["in_view"], "new_events": [e for e in new if e],
+                "updated_events": [e for e in updated if e], "ms": ms}
 
     def expire(self, now: float | None = None) -> int:
         now = time.time() if now is None else now

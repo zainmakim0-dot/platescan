@@ -14,7 +14,7 @@ from .cameras import CameraManager, LiveSessions
 from .formats import REGIONS
 from .pipeline import Recognizer
 from .registry import CsvRegistry
-from .security import ALPHABET, canonical_code
+from .security import canonical_code
 from .store import Store
 from .videojobs import VideoJobs
 
@@ -47,9 +47,11 @@ class Paths:
         return self.root / "tls"
 
 
-# Settings whose value must be a real bool (not 0/1, not "true"/"false").
-BOOL_KEYS = ("save_images", "vehicle_attrs", "notify_macos", "notify_sound", "notify_browser",
-            "alert_unlisted")
+# Settings whose value must be a real bool (not 0/1, not "true"/"false"), with the name
+# people see for each in the app (validation messages never show internal key names).
+BOOL_KEYS = {"save_images": "Save photos with each read", "vehicle_attrs": "Estimate vehicle type and colour",
+             "notify_macos": "Mac notifications", "notify_sound": "Alert sound",
+             "notify_browser": "Browser notifications", "alert_unlisted": "Alert on plates not on your list"}
 
 
 def _is_number(x) -> bool:
@@ -74,37 +76,33 @@ def validate_settings(patch: dict) -> dict:
         regions = p["home_regions"]
         if not isinstance(regions, list) or not all(isinstance(r, str) for r in regions) or \
                 any(r not in REGIONS for r in regions):
-            raise ValueError("home_regions must be a list of known region codes")
+            raise ValueError("Choose home regions from the list.")
     if "min_confidence" in p:
         v = p["min_confidence"]
         if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
-            raise ValueError("min_confidence must be a number between 0 and 1")
+            raise ValueError("Minimum confidence must be between 0% and 100%.")
     if "retention_days" in p:
         v = p["retention_days"]
         if not _is_intlike(v) or not (0 <= int(v) <= 3650):
-            raise ValueError("retention_days must be an integer between 0 and 3650")
+            raise ValueError("Keep history for a whole number of days, from 0 to 3650.")
     if "revisit_gap_s" in p:
         v = p["revisit_gap_s"]
         if not _is_intlike(v) or not (10 <= int(v) <= 86400):
-            raise ValueError("revisit_gap_s must be an integer between 10 and 86400")
+            raise ValueError("Visit gap must be between 10 seconds and 24 hours.")
     if "webhook_url" in p:
         wu = p["webhook_url"]
-        if not isinstance(wu, str):
-            raise ValueError("webhook_url must be a string")
-        if wu and not valid_webhook(wu):
-            raise ValueError("webhook URL must start with http:// or https://")
+        if not isinstance(wu, str) or (wu and not valid_webhook(wu)):
+            raise ValueError("The webhook address must start with http:// or https://.")
     if "webhook_events" in p and p["webhook_events"] not in ("alerts", "all"):
-        raise ValueError("webhook_events must be 'alerts' or 'all'")
+        raise ValueError("Send the webhook only alerts or every read.")
     if "access_code" in p:
-        if not isinstance(p["access_code"], str):
-            raise ValueError("access_code must be a string")
-        code = canonical_code(p["access_code"])
+        code = canonical_code(p["access_code"])  # None for anything but a well-formed code string
         if code is None:
-            raise ValueError(f"access_code must be 8 characters from {ALPHABET}")
+            raise ValueError("The access code must be 8 letters and digits, without 0, O, 1, I or L.")
         p["access_code"] = code
-    for k in BOOL_KEYS:
+    for k, label in BOOL_KEYS.items():
         if k in p and not isinstance(p[k], bool):
-            raise ValueError(f"{k} must be true or false")
+            raise ValueError(f"{label} must be on or off.")
     return p
 
 

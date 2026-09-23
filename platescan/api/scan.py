@@ -15,13 +15,18 @@ def _scan(svc, img, save: bool) -> dict:
     t0 = time.perf_counter()
     results = svc.photo.analyze(img, "photo")
     ms = round((time.perf_counter() - t0) * 1000, 1)
+    saved: dict[int, dict] = {}
     if save and results:
         svc.photo.save(svc.store, results, img, "photo")
         for r in results:
             ev = svc.store.get_event(r.event_id)
             svc.alerts.event(ev, "new")
             r.alerts = svc.alerts.check(ev, r.read.chars, [c["plate"] for c in r.candidates])
+            saved[r.event_id] = ev
     plates = [r.to_dict() for r in results]
+    for p in plates:  # the saved event's pictures (None when not saved, or images are off)
+        ev = saved.get(p["event_id"]) or {}
+        p["crop_url"], p["frame_url"] = ev.get("crop_url"), ev.get("frame_url")
     lookup_error = None
     if svc.vehicle_lookup is not None:
         for p in plates:

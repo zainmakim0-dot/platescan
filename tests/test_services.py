@@ -137,3 +137,16 @@ def test_start_stop_idempotent(tmp_path):
     assert len(s._threads) == 2
     s.stop()
     s.stop()  # must not raise
+
+
+def test_validation_messages_name_settings_as_people_see_them():
+    with pytest.raises(ValueError, match=r"^Visit gap must be between 10 seconds and 24 hours\.$"):
+        validate_settings({"revisit_gap_s": 5})
+    with pytest.raises(ValueError, match=r"^The access code must be 8 letters and digits"):
+        validate_settings({"access_code": "nope"})
+    with pytest.raises(ValueError, match=r"^Save photos with each read must be on or off\.$"):
+        validate_settings({"save_images": "yes"})
+    for bad in BAD_TYPE_PATCHES:
+        with pytest.raises(ValueError) as e:
+            validate_settings(bad)
+        assert next(iter(bad)) not in str(e.value), str(e.value)
