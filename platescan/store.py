@@ -412,11 +412,12 @@ class Store:
 
     def list_alerts(self, unacked_only: bool = False, limit: int = 100) -> list[dict]:
         rows = self._q(f"""SELECT a.*, e.plate, e.display, e.crop_path, e.camera_id, e.source, e.first_seen,
-                                  e.chars, w.label, w.pattern
+                                  e.chars, e.read, e.corrected, e.match_kind, w.label, w.pattern
                            FROM alerts a JOIN events e ON e.id=a.event_id LEFT JOIN watchlist w ON w.id=a.watch_id
                            {'WHERE a.acked=0' if unacked_only else ''}
                            ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (limit,))
-        return [{**dict(r), "acked": bool(r["acked"]), "chars": json.loads(r["chars"]) if r["chars"] else [],
+        return [{**dict(r), "acked": bool(r["acked"]), "corrected": bool(r["corrected"]),
+                 "chars": json.loads(r["chars"]) if r["chars"] else [],
                  "crop_url": f"/media/{r['crop_path']}" if r["crop_path"] else None} for r in rows]
 
     def ack_alert(self, alert_id: int | None = None) -> int:

@@ -312,6 +312,26 @@ def test_stopped_camera_keeps_its_last_still_until_deleted(env, monkeypatch):
     assert cm.remove(cam["id"]) and cm.still(cam["id"]) is None
 
 
+def test_states_say_whether_a_picture_is_kept_and_the_server_time(env, monkeypatch):
+    st, alerts, settings, make = env
+    monkeypatch.setattr(cameras_module, "Watcher", StillWatcher)
+    cm = CameraManager(st, make, alerts, lambda: settings)
+    off = cm.add("Never on", "rtsp://off", enabled=False)
+    cam = cm.add("Gate", "rtsp://gate")
+    has = lambda: {c["id"]: c["has_still"] for c in cm.states()}  # noqa: E731
+    assert has() == {off["id"]: False, cam["id"]: True}          # a running watcher with a picture
+    cm.update(cam["id"], enabled=False)
+    assert has()[cam["id"]] is True                               # stopped: the kept still
+    cm.forget_stills()
+    assert has()[cam["id"]] is False                              # delete-all-data dropped it
+    monkeypatch.setattr(StillWatcher, "pic", None)
+    cm.update(cam["id"], enabled=True)
+    assert has()[cam["id"]] is False                              # running, no frame yet
+    before = time.time()
+    [a, b] = cm.states()
+    assert before - 1 <= a["now"] == b["now"] <= time.time()
+
+
 def test_live_frame_reports_revisits_as_updated_events(env):
     st, alerts, settings, make = env
     ls = LiveSessions(make, st, alerts, lambda: settings, ttl=60.0)

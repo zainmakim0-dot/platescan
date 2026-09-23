@@ -248,12 +248,17 @@ class CameraManager:
         return self._watchers.get(camera_id)
 
     def states(self) -> list[dict]:
+        """Each camera with its watcher's state. `has_still`: frame.jpg has a picture (the
+        running watcher's, or a stopped camera's kept one), so a view never asks for a 404.
+        `now`: the server's clock, for counting a plate's time in view on another device."""
         out = []
+        now = time.time()
         for cam in self.store.list_cameras():
             w = self.watcher(cam["id"])
             st = w.state() if w else {"running": False, "connected": False, "frames": 0, "skipped": 0, "fps": 0.0,
                                       "frame_ms": 0.0, "error": None, "width": 0, "height": 0, "in_view": []}
-            out.append({**cam, **st, "name": cam["name"], "source": cam["source"]})
+            out.append({**cam, **st, "name": cam["name"], "source": cam["source"],
+                        "has_still": self.still(cam["id"]) is not None, "now": now})
         return out
 
 

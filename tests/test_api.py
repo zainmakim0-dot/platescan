@@ -579,6 +579,25 @@ def test_patch_event_returns_the_alerts_a_new_plate_raised(app_svc):
     assert c.patch(f"/api/events/{eid}", json={"plate": "AXJL595"}).json()["alerts"] == []
 
 
+def test_alert_rows_say_what_was_read_and_whether_it_was_corrected(app_svc):
+    c, s = app_svc
+    c.post("/api/watchlist", json={"pattern": "ZZZZ999", "label": "Wanted"})
+    eid = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"][0]["event_id"]
+    c.patch(f"/api/events/{eid}", json={"plate": "ZZZZ-999"})
+    [a] = c.get("/api/alerts").json()
+    assert a["plate"] == "ZZZZ999" and a["corrected"] is True and a["read"] == "AXJL595" and a["match_kind"] is None
+    assert a["chars"] == [0.95] * 7                               # the confidences belong to the read
+
+
+def test_cameras_answer_has_the_server_time_and_whether_a_still_is_kept(app_svc):
+    c, s = app_svc
+    c.post("/api/cameras", json={"name": "Off", "source": "rtsp://off", "enabled": False})
+    before = time.time()
+    [cam] = c.get("/api/cameras").json()
+    assert cam["has_still"] is False and before - 1 <= cam["now"] <= time.time()
+    assert c.get(f"/api/cameras/{cam['id']}").json()["has_still"] is False
+
+
 def test_never_seen_plate_is_found_false_with_the_same_keys(app_svc):
     c, s = app_svc
     c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
