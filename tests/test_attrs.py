@@ -1,8 +1,11 @@
+import threading
+import time
+
 import cv2
 import numpy as np
 import pytest
 
-from platescan.attrs import describe, estimate_color, name_color
+from platescan.attrs import VehicleDetector, describe, estimate_color, name_color
 
 COLORS_BGR = {"red": (40, 40, 200), "blue": (190, 90, 30), "white": (245, 245, 245),
               "black": (22, 22, 22), "green": (60, 150, 50), "yellow": (40, 210, 230)}
@@ -43,3 +46,32 @@ def test_describe_picks_vehicle_containing_plate():
     assert v.kind == "car" and v.box == (40, 40, 360, 260) and v.color == "red"
     v = describe(img, (160, 200, 240, 230), [])
     assert v.kind is None and v.color == "red"
+
+
+def test_detect_loads_model_exactly_once_under_concurrency(monkeypatch):
+    """Four threads calling detect() before the model is loaded must not race and each
+    build their own ONNX session: create_detector should run exactly once."""
+    calls = []
+    calls_lock = threading.Lock()
+
+    class FakePredictor:
+        def predict(self, image):
+            return []
+
+    def slow_create_detector(*args, **kwargs):
+        time.sleep(0.2)  # wide enough that unsynchronized threads would overlap
+        with calls_lock:
+            calls.append(1)
+        return FakePredictor()
+
+    monkeypatch.setattr("open_image_models.create_detector", slow_create_detector)
+
+    det = VehicleDetector()
+    img = np.zeros((10, 10, 3), np.uint8)
+    threads = [threading.Thread(target=det.detect, args=(img,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(calls) == 1

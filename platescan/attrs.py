@@ -42,14 +42,21 @@ class VehicleDetector:
         self._lock = threading.Lock()
 
     def load(self) -> None:
+        # Double-checked locking: the cheap unlocked check keeps the common case (already
+        # loaded) lock-free, while the lock around the actual build stops two threads that
+        # both see `_det is None` from each constructing (and leaking) an ONNX session.
+        # This is safe with a plain Lock -- load() finishes and releases before detect()
+        # below takes the same lock again for predict(), so it's never re-entered.
         if self._det is None:
-            import onnxruntime as ort
-            from open_image_models import create_detector
-            opts = ort.SessionOptions()
-            if self.threads:
-                opts.intra_op_num_threads = self.threads
-            self._det = create_detector(self.model, conf_thresh=self.min_score,
-                                        providers=["CPUExecutionProvider"], sess_options=opts)
+            with self._lock:
+                if self._det is None:
+                    import onnxruntime as ort
+                    from open_image_models import create_detector
+                    opts = ort.SessionOptions()
+                    if self.threads:
+                        opts.intra_op_num_threads = self.threads
+                    self._det = create_detector(self.model, conf_thresh=self.min_score,
+                                                providers=["CPUExecutionProvider"], sess_options=opts)
 
     def detect(self, image: np.ndarray) -> list[tuple[str, float, tuple[int, int, int, int]]]:
         self.load()
