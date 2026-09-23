@@ -55,3 +55,79 @@ def test_search_and_export(tmp_path, capsys):
     assert "AXJL-595" in capsys.readouterr().out
     assert cli.main(["export", "--format", "jsonl"], services=s) == 0
     assert json.loads(capsys.readouterr().out.splitlines()[0])["plate"] == "AXJL595"
+
+
+# -- Fix round 1 (review findings) -------------------------------------------------------
+
+
+class LowConf:
+    """Confident enough to confirm at the Watcher's own default threshold (0.6) -- the point
+    is a stronger --min-confidence (0.9) must still block it, not just Watcher's default."""
+    def read(self, image, tiled=False, robust=False, video=False):
+        return [PlateRead("ZZZ111", 0.75, (10, 10, 90, 34), (0.75,) * 6)]
+
+
+def clip(path, n=40, fps=20, value=90):
+    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (320, 240))
+    for _ in range(n):
+        vw.write(np.full((240, 320, 3), value, np.uint8))
+    vw.release()
+
+
+def test_scan_video_without_save_sends_no_webhook(tmp_path, monkeypatch):
+    # Finding 1 (critical): a dry-run (no --save) video scan must never fire a real
+    # notification channel, no matter what the shared settings say.
+    sent = []
+    monkeypatch.setattr("platescan.alerts.WebhookNotifier.send", lambda self, *a, **k: sent.append("send"))
+    monkeypatch.setattr("platescan.alerts.WebhookNotifier.send_sync",
+                        lambda self, *a, **k: (sent.append("send_sync"), (True, "ok"))[1])
+    s = svc(tmp_path)
+    s.update_settings({"webhook_url": "https://example.invalid/hook", "webhook_events": "all"})
+    p = tmp_path / "clip.mp4"
+    clip(p)
+    assert cli.main(["scan", str(p)], services=s) == 0
+    assert sent == []
+
+
+def test_scan_video_min_confidence_blocks_save(tmp_path, capsys):
+    # Finding 2: --min-confidence must stop a weak read from ever being confirmed/saved for
+    # a video, not just filter it out of the printed output after the fact.
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=LowConf,
+                vehicles=None, notifiers=[], start_threads=False)
+    p = tmp_path / "clip.mp4"
+    clip(p)
+    assert cli.main(["scan", "--save", "--min-confidence", "0.9", str(p)], services=s) == 0
+    assert "no plate found" in capsys.readouterr().out
+    assert s.store.search()[1] == 0
+
+
+def test_scan_help_text_save_flag_is_accurate(capsys):
+    # Finding 3: --save's help text used to claim videos are "always saved", which is wrong
+    # now that a video scan respects --save exactly like a photo scan does.
+    assert cli.main(["scan", "--help"]) == 0
+    out = capsys.readouterr().out
+    assert "save results (photos and videos) to history" in out
+    assert "always saved" not in out
+
+
+def test_export_missing_directory_reports_error(tmp_path, capsys):
+    # Finding 4: -o into a directory that doesn't exist must not raise; it's a clean error.
+    s = svc(tmp_path)
+    bad = tmp_path / "nope" / "out.csv"
+    assert cli.main(["export", "-o", str(bad)], services=s) == 1
+    assert "nope" in capsys.readouterr().err
+
+
+def test_search_unknown_camera_is_a_usage_error(tmp_path, capsys):
+    s = svc(tmp_path)
+    assert cli.main(["search", "AXJL*", "--camera", "Nope"], services=s) == 2
+    err = capsys.readouterr().err
+    assert "Nope" in err and "known cameras" in err
+
+
+def test_scan_empty_folder_reports_error(tmp_path, capsys):
+    s = svc(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert cli.main(["scan", str(empty)], services=s) == 1
+    assert "no images or videos found" in capsys.readouterr().err

@@ -30,11 +30,20 @@ def sample_step(fps: float) -> int:
     return max(1, math.ceil(fps / MAX_SAMPLE_FPS)) if fps > 0 else 1
 
 
-def scan_video(path, recognizer, recorder, on_progress=None, cancelled=lambda: False) -> dict:
+def scan_video(path, recognizer, recorder, on_progress=None, cancelled=lambda: False,
+               min_confidence=None, on_open=None) -> dict:
     """Run `recognizer` over every sampled frame of the video at `path`, feeding a Watcher
     whose confirm/update/leave callbacks are `recorder`'s (a VisitRecorder). Shared by
     `VideoJobs._run` (background, async) and the CLI's `scan` (foreground, synchronous) so
     the frame loop -- sampling, progress accounting, cancellation, cleanup -- lives in one place.
+
+    `min_confidence`, when given, replaces the Watcher's default confirmation threshold, so a
+    read below it never confirms (and so never reaches `recorder` at all) -- the CLI's
+    `--min-confidence` needs this to gate *before* a visit is recorded, not just filter the
+    display afterwards. `on_open(fps, total)` fires once, right after the capture opens and
+    before the frame loop starts, so a caller (VideoJobs) can flip a job to "running" (with an
+    early duration estimate when the frame count is known) the way it always could before this
+    function existed.
 
     `on_progress(progress, plates)` is polled during the run when given: `progress` is a
     fraction in [0, 1] once/if the total frame count is known, else None once the running
@@ -54,8 +63,12 @@ def scan_video(path, recognizer, recorder, on_progress=None, cancelled=lambda: F
             cap.release()
             raise ValueError("the file has no readable video frames")
         fps = DEFAULT_FPS
+    if on_open is not None:
+        on_open(fps, total)
+    watcher_kwargs = {} if min_confidence is None else {"min_conf": min_confidence}
     w = Watcher(str(path), recognizer, name=Path(path).name, gate=False, min_frames=3, forget_after=1.5,
-               publish=False, on_confirm=recorder.confirm, on_update=recorder.update, on_leave=recorder.leave)
+               publish=False, on_confirm=recorder.confirm, on_update=recorder.update, on_leave=recorder.leave,
+               **watcher_kwargs)
     step = sample_step(fps)
     i, n_processed, last_progress, was_cancelled = 0, 0, 0.0, False
     try:
@@ -183,13 +196,20 @@ class VideoJobs:
         vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "video", None, job_id=jid,
                            time_base=time.time())
 
+        def on_open(fps: float, total: int) -> None:
+            fields = {"status": "running"}
+            if total > 0:
+                fields["duration"] = round(total / fps, 2)
+            self.store.update_job(jid, **fields)
+
         def on_progress(progress: float | None, plates: int) -> None:
             fields = {"plates": plates}
             if progress is not None:
                 fields["progress"] = round(progress, 3)
             self.store.update_job(jid, status="running", **fields)
 
-        result = scan_video(path, rec, vr, on_progress=on_progress, cancelled=lambda: jid in self._cancel)
+        result = scan_video(path, rec, vr, on_progress=on_progress, cancelled=lambda: jid in self._cancel,
+                            on_open=on_open)
         if result["cancelled"]:
             self.store.update_job(jid, status="cancelled", finished_at=time.time(), plates=len(vr.created))
             return

@@ -152,3 +152,32 @@ def test_stale_jobs_from_a_previous_process_are_marked_failed(tmp_path):
     assert queued_job["status"] == "failed" and queued_job["error"] == RESTART_ERROR
     assert running_job["status"] == "failed" and running_job["error"] == RESTART_ERROR
     jobs.shutdown()
+
+
+# -- Fix round 1 (CLI review findings) ---------------------------------------------------
+
+
+def test_running_status_set_before_frame_loop(tmp_path, monkeypatch):
+    # Finding 5: the refactor to scan_video() must not lose the early "running" (+ duration
+    # estimate, when the frame count is known) update the web UI relies on to distinguish
+    # queued from running -- it has to land before any per-frame progress update.
+    st = Store(tmp_path / "v.db")
+    s = dict(DEFAULT_SETTINGS)
+    calls: list[dict] = []
+    real_update = st.update_job
+
+    def spy(job_id, **fields):
+        calls.append(dict(fields))
+        return real_update(job_id, **fields)
+
+    monkeypatch.setattr(st, "update_job", spy)
+    jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    clip(tmp_path / "c.mp4")
+    jid = jobs.submit(tmp_path / "c.mp4", "c.mp4")
+    job = jobs.wait(jid, timeout=20)
+    assert job["status"] == "done"
+    assert calls, "expected at least one update_job call while the job ran"
+    assert calls[0]["status"] == "running"
+    assert calls[0]["duration"] > 0  # frame count is known for this synthetic clip
+    jobs.shutdown()

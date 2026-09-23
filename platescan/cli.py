@@ -17,7 +17,6 @@ from pathlib import Path
 import cv2
 
 from . import videojobs
-from .alerts import AlertService
 from .cameras import VisitRecorder
 from .store import Store
 
@@ -45,7 +44,7 @@ def _build_parser() -> argparse.ArgumentParser:
     fmt.add_argument("--json", action="store_true", help="emit one JSON object per file")
     fmt.add_argument("--csv", action="store_true", help="emit CSV rows, one per plate/vehicle")
     p_scan.add_argument("--save", action="store_true",
-                        help="save photo results to history (video results are always saved)")
+                        help="save results (photos and videos) to history; without it nothing is written")
     p_scan.add_argument("--min-confidence", type=float, default=None, metavar="X",
                         help="drop reads below this confidence, 0-1 (default: the app's own setting)")
     p_scan.add_argument("--fast", action="store_true", help="plain read only: skip enhancement passes")
@@ -69,18 +68,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 # -- scan ---------------------------------------------------------------------------------
-
-def _walk(paths: list[str]):
-    """Yield concrete file Paths to scan: given files/paths as-is, folders recursively
-    (known image/video extensions only), in a stable order."""
-    exts = IMAGE_EXTS | VIDEO_EXTS
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            yield from sorted(x for x in p.rglob("*") if x.is_file() and x.suffix.lower() in exts)
-        else:
-            yield p
-
 
 def _vehicle_text(color, kind) -> str:
     return " ".join(x for x in (color, kind) if x)
@@ -170,11 +157,29 @@ def _scan_one_image(path: Path, svc, args, mode: str, writer) -> int:
     return 0
 
 
+class _NoAlerts:
+    """Stand-in for AlertService on a dry (non---save) video scan.
+
+    Building a real AlertService and passing notifiers=[] is not enough to make a scan
+    silent: AlertService.check()/event() always build and consult their own WebhookNotifier
+    from the *shared* settings, so a real webhook_url or alert_unlisted setting would still
+    fire for a plain `platescan scan clip.mp4` with no --save at all. This object does
+    nothing instead, so a dry run can never send a webhook, a macOS notification, or write
+    an alert row, regardless of what the shared settings say.
+    """
+
+    def check(self, event, chars=(), candidates=()) -> list:
+        return []
+
+    def event(self, event, kind: str) -> None:
+        return None
+
+
 def _run_video(path: Path, store, alerts, svc, args, writer) -> int:
     rec = svc.make_frame_recognizer()
     recorder = VisitRecorder(store, rec, alerts, svc.settings, "video", time_base=time.time())
     try:
-        videojobs.scan_video(path, rec, recorder)
+        videojobs.scan_video(path, rec, recorder, min_confidence=args.min_confidence)
     except ValueError as e:
         print(f"{path}: {e}", file=sys.stderr)
         return 1
@@ -193,10 +198,22 @@ def _scan_one_video(path: Path, svc, args, writer) -> int:
         return _run_video(path, svc.store, svc.alerts, svc, args, writer)
     # No --save: a video scan confirms through a VisitRecorder, which always writes an event
     # (that's how it tracks revisits) -- so a dry run gets its own throwaway in-memory store and
-    # a silent AlertService instead of the shared one, and nothing here touches real history.
+    # a no-op alerts object instead of the shared ones, and nothing here can touch real history
+    # or fire a real notification/webhook.
     with tempfile.TemporaryDirectory(prefix="platescan-scan-") as tmp:
         scratch = Store(":memory:", media_dir=tmp)
-        return _run_video(path, scratch, AlertService(scratch, None, [], svc.settings), svc, args, writer)
+        return _run_video(path, scratch, _NoAlerts(), svc, args, writer)
+
+
+def _expand(raw: str) -> list[Path] | None:
+    """A single scan argument -> the files it names. None means "a folder with nothing
+    scannable in it", which the caller reports as a failure rather than silently no-op'ing."""
+    p = Path(raw)
+    if not p.is_dir():
+        return [p]
+    exts = IMAGE_EXTS | VIDEO_EXTS
+    files = sorted(x for x in p.rglob("*") if x.is_file() and x.suffix.lower() in exts)
+    return files or None
 
 
 def _cmd_scan(args, svc) -> int:
@@ -206,11 +223,17 @@ def _cmd_scan(args, svc) -> int:
         writer = csv.writer(sys.stdout, lineterminator="\n")
         writer.writerow(CSV_FIELDS)
     failed = 0
-    for path in _walk(args.paths):
-        if path.suffix.lower() in VIDEO_EXTS:
-            failed += _scan_one_video(path, svc, args, writer)
-        else:
-            failed += _scan_one_image(path, svc, args, mode, writer)
+    for raw in args.paths:
+        files = _expand(raw)
+        if files is None:
+            print(f"no images or videos found in {raw}", file=sys.stderr)
+            failed += 1
+            continue
+        for path in files:
+            if path.suffix.lower() in VIDEO_EXTS:
+                failed += _scan_one_video(path, svc, args, writer)
+            else:
+                failed += _scan_one_image(path, svc, args, mode, writer)
     return 1 if failed else 0
 
 
@@ -218,10 +241,6 @@ def _cmd_scan(args, svc) -> int:
 
 def _since_seconds(spec: str) -> float | None:
     return None if spec == "all" else time.time() - _SINCE_SECONDS[spec]
-
-
-def _camera_id(svc, name: str) -> int | None:
-    return next((c["id"] for c in svc.store.list_cameras() if c["name"] == name), None)
 
 
 def _search_line(e: dict) -> str:
@@ -236,10 +255,12 @@ def _search_line(e: dict) -> str:
 def _cmd_search(args, svc) -> int:
     camera_id = None
     if args.camera:
-        camera_id = _camera_id(svc, args.camera)
+        cameras = svc.store.list_cameras()
+        camera_id = next((c["id"] for c in cameras if c["name"] == args.camera), None)
         if camera_id is None:
-            print(f"no camera named {args.camera!r}", file=sys.stderr)
-            return 1
+            known = ", ".join(sorted(c["name"] for c in cameras)) or "(none configured)"
+            print(f"no camera named {args.camera!r}; known cameras: {known}", file=sys.stderr)
+            return 2
     items, _total = svc.store.search(q=args.pattern, lookalike=args.lookalike,
                                      since=_since_seconds(args.since), camera_id=camera_id, limit=args.limit)
     for e in items:
@@ -251,7 +272,13 @@ def _cmd_search(args, svc) -> int:
 
 def _cmd_export(args, svc) -> int:
     items, _total = svc.store.search(since=_since_seconds(args.since), limit=1_000_000)
-    f = open(args.output, "w", newline="") if args.output else None
+    f = None
+    if args.output:
+        try:
+            f = open(args.output, "w", newline="")
+        except OSError as e:
+            print(f"{args.output}: {e.strerror or e}", file=sys.stderr)
+            return 1
     out = f if f is not None else sys.stdout
     try:
         if args.format == "jsonl":
