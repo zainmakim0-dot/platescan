@@ -148,3 +148,13 @@ def test_export_csv_neutralises_formulas_like_the_web_export(tmp_path, capsys):
     rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
     assert sorted(r["note"] for r in rows) == sorted(["'=1+2", "'@SUM(A1)", "'-2+3", "plain"])
     assert rows[0]["plate"] == "AXJL595" and rows[0]["camera_id"] == ""       # None is blank, as before
+
+
+def test_heic_is_not_offered_as_a_photo_type(tmp_path, capsys):
+    """OpenCV can't decode HEIC: a folder of them is "nothing to scan", not a failed read each."""
+    s = svc(tmp_path)
+    assert ".heic" not in cli.IMAGE_EXTS
+    (tmp_path / "phone").mkdir()
+    (tmp_path / "phone" / "IMG_0001.HEIC").write_bytes(b"\x00\x00\x00\x18ftypheic")
+    assert cli.main(["scan", str(tmp_path / "phone")], services=s) == 1
+    assert "no images or videos found" in capsys.readouterr().err

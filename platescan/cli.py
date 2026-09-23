@@ -20,7 +20,7 @@ from . import videojobs
 from .cameras import VisitRecorder
 from .store import Store, csv_cell
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}  # what OpenCV decodes (not HEIC)
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
 SUBCOMMANDS = ("scan", "search", "export", "web")
 SINCE_CHOICES = ("24h", "7d", "30d", "all")
