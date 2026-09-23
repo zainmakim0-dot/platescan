@@ -1360,15 +1360,17 @@ class VisitRecorder:
         return eid
 
     def update(self, track, now) -> None:
+        # last_seen is when the plate was last actually seen, not when this callback fired
+        # (on_leave fires forget_after seconds later, and stop() fires on wall-clock time).
         if track.event_id is None:
             return
-        self.store.update_event(track.event_id, last_seen=self._t(now), frames=track.frames,
+        self.store.update_event(track.event_id, last_seen=self._t(track.last_seen), frames=track.frames,
                                 direction=track.direction(track.frame_w or 1))
 
     def leave(self, track, now) -> None:
         if track.event_id is None:
             return
-        self.update(track, now)
+        self.update(track, track.last_seen)
         ev = self.store.get_event(track.event_id)
         if ev:
             self.alerts.event(ev, "update")
