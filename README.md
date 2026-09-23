@@ -1,8 +1,13 @@
 # platescan
 
-Reads license plates from photos or a live camera on your Mac. Everything runs locally
-(a small YOLO plate detector plus a CNN OCR model on ONNX/CoreML), so a frame takes about
-5 to 30 ms once the models are warm. No API keys, no network after the first run.
+Reads license plates from photos, videos, and cameras on your Mac, and keeps a searchable
+history with the picture behind every read. It watches any number of cameras, logs one
+visit per car, and alerts you when a plate you care about turns up.
+
+Everything runs on this Mac: a small plate detector, an OCR model, and a vehicle detector,
+all on ONNX, with the plate detector on CoreML. There is no account and no cloud service.
+Only two things ever leave the Mac, and only if you set them up: a webhook, and an online
+make/model lookup.
 
 ## Setup
 
@@ -11,126 +16,425 @@ cd ~/platescan
 uv sync
 ```
 
-The first scan downloads about 10 MB of model files into `~/.cache`.
+The plate models (about 16 MB) download into `~/.cache` the first time they are needed. The
+vehicle detector (about 115 MB) downloads the first time a photo or a camera finds a plate.
 
-## Website
+## Run
 
 ```bash
 uv run platescan-web
 ```
 
-Open <http://127.0.0.1:8765>. Drop, paste, or choose a photo. Every plate in it is read
-locally, numbered left to right on the photo, and listed with its make, model, year, and
-color from Auto.dev (needs your key in `apikey.txt`, see below) plus its special code if it
-is in `data/plates.csv`. To let other devices on your network use it:
+Open <http://127.0.0.1:8765>. By default only this Mac can use it: the server listens on
+127.0.0.1 and only answers requests addressed to `localhost` or `127.0.0.1`. A name like
+`mymac.local` gets a 403.
+
+| flag | what it does |
+|---|---|
+| `--port N` | listen on another port (default 8765) |
+| `--camera SOURCE` | add a camera, or turn on the one with that source: a USB index (`0`), an RTSP or HTTP URL, or a video file |
+| `--loop` | with `--camera` and a video file: play it in a loop |
+| `--host 0.0.0.0` | let phones and other computers on your network connect; they sign in with an access code |
+| `--https` | serve HTTPS with a self-signed certificate; phone browsers need it for the camera |
+| `--new-code` | make a new access code, which signs every other device out |
+| `--allow-host NAME` | also answer at NAME, for example a tunnel's host name (repeatable; needs `--host 0.0.0.0`) |
 
 ```bash
-uv run platescan-web --host 0.0.0.0
-```
-
-then open `http://<your-mac-ip>:8765` from a phone or another computer.
-
-## Parking lot camera
-
-```bash
-uv run platescan-web --camera 0                                   # USB webcam
+uv run platescan-web --camera 0                                     # USB webcam
 uv run platescan-web --camera rtsp://user:pass@192.168.1.20/stream  # IP camera
-uv run platescan-web --camera samples/lot.mp4 --loop              # demo video
+uv run platescan-web --camera samples/lot.mp4 --loop                # demo video
 ```
 
-Open <http://127.0.0.1:8765/lot>. The watcher reads every frame with a bounded per-frame
-budget, upscales low-resolution feeds (anything under 900 px), tracks each plate across
-frames, and confirms it once three recent frames agree. Confirmed sightings go to
-`data/sightings.csv` and the page (arrival time, frames seen, special code). A stream
-that drops is reconnected automatically.
+A camera added with `--camera` is saved, so the next start runs it without the flag. You can
+also add, change, and remove cameras on the Cameras page.
 
-`uv run python scripts/make_videos.py` builds three synthetic test videos from the
-ten-car photo (a 640x360 rainy lot camera, a rainy dashcam pass with varying motion blur,
-and a night dashcam pass); `uv run python scripts/bench_video.py` scores the watcher on them.
-
-## Live camera
+### Use it on your phone
 
 ```bash
-uv run platescan-web
+uv run platescan-web --host 0.0.0.0 --https
 ```
 
-Open <http://127.0.0.1:8765/live>. Click **Start camera** (the built-in webcam or an iPhone via
-Continuity Camera both work), point it at a plate, and the readout updates several times a
-second. You can also drop, paste, or choose a photo. Every plate seen is logged on the right,
-with a CSV download.
+1. The terminal prints an access code (like `KX7P-9MQD`) and this Mac's network addresses.
+   **Settings → Use on your phone** shows the same, with a QR code for the first address.
+2. Open the address on the phone. The phone warns once that the certificate is
+   self-signed. That is expected on your own network; continue past it.
+3. Enter the access code. The phone stays signed in for 30 days.
 
-## Registry lookup (simulated)
+The Live page can then use the phone's back camera. Without `--https`, phone browsers block
+the camera. A browser on this Mac at 127.0.0.1 never needs the code. To change the code and
+sign every device out, restart with `--new-code`.
 
-Every plate read is run against a registry the moment it is read. Right now that registry
-is `MockRegistry` in `platescan/registry.py`: there is no real database. Each plate gets a
-deterministic made-up record (status, vehicle, registration date) derived from a hash of
-its text, so the same plate always returns the same result, and lookups are dictionary hits
-that take well under a microsecond each after the first call.
+Anyone on your network who has the code can see your plate history. In this mode platescan
+answers only at this Mac's own names: its network addresses, `<name>.local`, and loopback.
+`--allow-host NAME` adds a name (a tunnel, or your own DNS name). Everyone who arrives by it
+still signs in, which is why it only works with `--host 0.0.0.0`.
 
-Statuses: `clear` (about 80% of plates), `expired` (15%), `flagged` (5%). Demo plates:
-`DEMO000` is clear, `DEMO007` is expired, `DEMO020` is flagged. `GET /lookup/<plate>` runs a
-plate by hand.
+## Pages
 
-To plug in a real database, write a class with `lookup(plate)` and `lookup_many(plates)`
-that return `Record` objects and pass it to `create_app(reader, registry=...)`.
+- **Overview.** For the last 24 hours, 7 days, or 30 days: plates read, different plates,
+  how many were on your list, and open alerts. A reads-over-time chart, the most-seen plates,
+  the latest reads as they happen, open alerts, and a still from each camera.
+- **Scan.** Drop, paste, or choose photos (one or a batch) or a video. Every plate is read,
+  numbered on the photo, and saved to your history with its crop. Each result shows the crop;
+  the read, with a line under it that breaks into dashes under characters the reader was less
+  than 95% sure of (red under 80%); the region; the vehicle type and estimated colour; whether
+  it is on your list, with its special code; any watchlist hit; and other likely readings
+  ("Could also be"). With a vehicle lookup set up, it also shows the make and model. From
+  there you can copy, correct, or watch it, or open its history. A video is read in the
+  background: you see a progress bar, then each plate with its time in the clip. Photos can be
+  up to 25 MB, videos up to 500 MB.
+- **Live.** Reads plates from this computer's camera, or a phone's, while the page is open.
+  The next frame goes as soon as the last one is read, so the rate adapts to the Mac. A plate
+  is confirmed after three agreeing frames, saved with its crop, and listed beside the picture.
+- **Cameras.** One panel per camera: the live picture with boxes, what is in view now with a
+  time-in-view timer, the last five visits, and Edit, Stop or Start, and Remove. **Add
+  camera** tests the connection first.
+- **Plates.** Every sighting, searchable by plate or pattern (`*` for any run of characters,
+  `?` for one), optionally with lookalikes (O/0, B/8, S/5, and so on), and filtered by time,
+  source, camera, list status, and alerts. 50 to a page; download the current filter as CSV
+  or JSONL. Click a plate for its page: first and last seen, visits, average time in view,
+  cameras, its list record and watch rules, and a timeline of every sighting with its frame
+  and crop. There you can correct a read, add a note, or delete it.
+- **Watchlist.** The plates and patterns you want to hear about, the "Alert on any plate not
+  on my list" switch, hit counts, and the alert history with photos.
+- **Settings.** Home regions, minimum confidence, and vehicle type and colour on or off; the
+  visit gap; saving photos, how long to keep history, storage used, and **Delete all
+  history**; notifications and the webhook, with a test button; **Use on your phone**; your
+  plate list (replace it with a CSV); vehicle lookup status; exports; and the model versions.
 
-## Vehicle lookup (Auto.dev)
+Search from any page with ⌘K or `/`. The theme follows the system; the button at the top
+switches it. On a phone the menu moves to a tab bar at the bottom.
 
-Put your Auto.dev API key on its own in `~/platescan/apikey.txt` (git-ignored), or in
-`.env` as `PLATE_API_KEY=...`. Auto.dev's Plate-to-VIN endpoint requires their Scale plan
-and covers US plates only; set the state with `PLATE_STATE=NY` in `.env` (default CA).
-When the plan or key is rejected, the site shows Auto.dev's message and keeps scanning.
-A CarsXE provider is also included (`carsxe_key.txt` or `CARSXE_API_KEY`) if you ever
-want a free sandbox or Canadian coverage.
+Set your **home regions** first. Plates are formatted and repaired with those regions' plate
+shapes (a digit where the shape needs a letter becomes the lookalike letter, and so on). The
+default is Ontario.
 
-## Bad weather and bad cameras
+## Cameras
 
-Reads escalate only as far as needed, so good frames stay fast and bad ones get more work:
+A camera is a USB index (`0` is usually the built-in one), an RTSP or HTTP stream URL, or a
+video file. Each enabled camera runs its own watcher at up to 8 frames a second. A stream that
+drops is reopened after 1 second, then 2, 4, and so on up to 30, and the panel shows the error
+meanwhile. Frames under 900 px on their long side are read at twice the size.
 
-1. Plain read. A live camera frame with confident reads returns here, in about 5 ms.
-2. Tiled read at 1x and 2x (photos), so small plates on distant cars get enough pixels.
-3. If any plate is still weak: sharpened, local-contrast, and deblurred variants of the
-   image, plus a 3x zoom on each weak plate, with a per-character vote across every read.
-4. The plate list repairs what is left: a read that is one character off, or has one
-   character missing or extra, is snapped to the only plate on file it fits, and shown as
-   a near match with the raw read. A confident read is never snapped (see
-   `SNAP_BELOW` in `registry.py`), and an ambiguous read is never guessed.
-5. On the live camera, reads are voted across the last few frames so a raindrop that
-   hides one character for a frame does not change the displayed plate.
+Under **Edit** each camera has:
 
-`uv run python scripts/bench_robust.py --robust --tiled` measures all of this against
-synthetic rain, fog, blur, noise, darkness, low resolution, and heavy JPEG on the sample
-photos. Strong motion blur is the one case that still fails.
+- **Detection zone.** Drag a rectangle on the picture; only plates whose centre is inside it
+  count. With the keyboard, Enter draws a zone, the arrow keys move it, and Shift with the
+  arrow keys resizes it.
+- **Minimum plate width.** Plates narrower than this many pixels are ignored (0 reads every
+  size).
+- **Frames per second** (1 to 30) and **Loop** (for video files).
+
+**Visits.** A plate is confirmed once 3 of its last 12 reads agree and the voted read is
+either at least 60% sure or a plate on your list. Confirmation makes one event, with
+the best frame and its plate crop kept as evidence. While the plate stays in view, the
+event's last-seen time keeps moving, so its dwell time is how long the car was there. A plate
+that comes back to the same camera within the visit gap (10 minutes by default, in Settings)
+continues the same event instead of adding a row. Each visit gets a direction: approaching
+(the plate grows), leaving (it shrinks), left to right, right to left, or parked (in view for
+30 seconds without moving).
+
+**The motion gate.** Before reading a frame, the watcher compares a small grayscale copy
+(160 px wide) with a running background. When less than 1% of it changed and every plate in
+view is settled, it skips the read. Parked cars stay in view and get a full read every 5
+seconds; a car that two of those reads in a row don't find is let go. On the demo parking lot
+this skips 85% of frames, and the watcher uses 0.29 to 0.43 CPU seconds per second of video,
+against 6.1 to 9.4 before the overhaul (over 93% less). The cost: a plate the reader can
+barely make out, on a scene where nothing moves, confirms more slowly than before, because
+only the 5-second reads come (see Limits). A moving camera, like a dashcam, never skips a
+frame; there the new watcher uses 35% to 55% of the old CPU.
+
+## Alerts
+
+Add rules on the Watchlist page, or with **Watch** on any read or plate page.
+
+- **Patterns.** `AXJL595` matches that plate exactly. `AXJL*` matches any plate that starts
+  with AXJL, and `?` stands for one character. Dashes and spaces don't matter.
+- **Lookalikes** (on by default for each rule). A rule without wildcards also fires, as a
+  "Possible match", on a read of the same length that differs in one character, when that
+  character is a lookalike (0/O, 8/B, 5/S, 1/I, and so on) or the reader was less than 90%
+  sure of it. Any rule also fires as a possible match when one of the read's other likely
+  readings matches it.
+- **Not on my list.** One switch: alert on every plate that is not on your plate list, for a
+  lot where only listed vehicles belong. It is off by default. With an empty list, every read
+  would alert.
+
+Each rule alerts once per event. For a camera, that is once per visit, at confirmation, so a
+rule you add while a car is in view fires on its next visit.
+
+Where alerts go:
+
+- **In the app**, always: a banner on every open page, and a chime (**Settings → Sound**).
+- **macOS Notification Centre** on the Mac running platescan (on by default).
+- **Browser notifications** (off by default; the browser asks permission when you turn them
+  on).
+- **A webhook**: an HTTP POST of JSON to the address in Settings, for either only alerts or
+  every read. **Send test alert** tries every channel that is on.
+
+A failed notification is logged and never stops reading. The webhook is not retried.
+
+The webhook body for an alert looks like this. `reason` is `watchlist`, `watchlist-possible`,
+or `unlisted` (then `watch_id` is null), and the title starts with "Possible match:" for a
+lookalike hit. `event` is the whole event, as `GET /api/events/{id}` returns it (shortened
+here). `frame_url` and `crop_url` are paths on the platescan server.
+
+```json
+{
+  "title": "Plate alert: AXJL-595",
+  "body": "Stolen",
+  "alert": {"id": 1, "event_id": 1, "watch_id": 1, "reason": "watchlist", "label": "Stolen",
+            "plate": "AXJL595", "display": "AXJL-595"},
+  "event": {"id": 1, "plate": "AXJL595", "display": "AXJL-595", "read": "AXJL595",
+            "confidence": 0.97, "chars": [0.99, 0.98, 0.99, 0.97, 0.99, 0.98, 0.99],
+            "region": "CA-ON", "region_name": "Ontario", "source": "photo", "camera_id": null,
+            "first_seen": 1790134951.56, "last_seen": 1790134951.56, "dwell": 0.0,
+            "match_kind": "exact", "record_id": "00440", "special_code": "84CRO",
+            "vehicle_type": null, "vehicle_color": "gray", "direction": null,
+            "box": [10, 10, 90, 34], "frame_url": "/media/2026-09-22/1-frame.jpg",
+            "crop_url": "/media/2026-09-22/1-plate.jpg"},
+  "watch_id": 1
+}
+```
+
+With "every read", each new read or visit also posts `{"title": "Plate new: AXJL-595",
+"body": "camera", "event": {...}, "kind": "new"}`, and so does each change to one (a return
+within the visit gap, the car leaving, a correction) with `"kind": "update"`. The test
+button posts `{"title": "platescan test", "body": "If you can read this, alerts reach you.",
+"test": true, "time": ...}`.
+
+## Accuracy
+
+Measured before (branch `main`) and after the overhaul on an M4 Mac. `docs/results.md` has
+every table, the miss lists, and the exact commands.
+
+| test | before | after |
+|---|---|---|
+| Real photos on the Scan page, US (222 photos) | 186 (84%) | 198 (89%) |
+| Real photos on the Scan page, EU (108 photos) | 100 (93%) | 101 (94%) |
+| Real photos, one plain read with the camera model, US | 182 (82%) | 185 (83%) |
+| Real photos, one plain read with the camera model, EU | 101 (94%) | 101 (94%) |
+| Synthetic rain, fog, blur, and so on (176 plates): read right | 127 (72%) | 128 (73%) |
+| The same, after the plate list's repair | 141 (80%) | 135 (77%) |
+| Demo videos (`lot`, `driving`, `driving_night`): plates confirmed | 9/10 each | 9/10 each |
+| Camera CPU on the static demo lot (CPU s per video s) | 6.1 to 9.4 | 0.29 to 0.43 |
+
+- The real photos are the OpenALPR end-to-end benchmark. Seven of the EU labels have the
+  letter O where the plate shows the digit 0, so about 101 of 108 is the best possible EU score.
+- The synthetic set got worse with the plate list: the new photo model reads strong motion
+  blur less well (all 6 lost plates are in the motion-blur cases).
+- On the videos, `AXJL555` is missed before and after, and on `lot.mp4` it is read as
+  `AXJL595` and matched to that plate on the list.
+
+To rerun them, fetch the real photos first. They are AGPL, for benchmarking only, so they
+are not in the repo; they go in `data/bench/`, which git ignores:
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse https://github.com/openalpr/benchmarks.git data/bench/openalpr
+git -C data/bench/openalpr sparse-checkout set endtoend/us endtoend/eu
+```
+
+Then:
+
+```bash
+uv run python scripts/bench_real.py --mode photo --show-misses     # real photos, Scan page
+uv run python scripts/bench_real.py --pairs yolo-v9-t-384-license-plate-end2end:cct-xs-v2-global-model  # one plain read
+uv run python scripts/bench_models.py --photo-only --pairs yolo-v9-t-384-license-plate-end2end:cct-s-v2-global-model  # synthetic
+uv run python scripts/bench_video.py                               # the three demo videos
+uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish  # camera CPU
+```
+
+`scripts/bench_robust.py --robust --tiled` runs the same synthetic set with the photo reader.
+`scripts/make_videos.py` rebuilds the demo videos from `samples/ten_cars.jpg`.
+`scripts/bench_video.py --old DIR` drives the old watcher from a `git archive main platescan`
+extracted into DIR.
 
 ## Command line
 
 ```bash
-uv run platescan photo.jpg another.png
-uv run platescan --json photo.jpg
-uv run platescan --min-confidence 0.8 photo.jpg
+uv run platescan photo.jpg                           # same as: platescan scan photo.jpg
+uv run platescan scan ~/Pictures/lot clip.mp4 --csv > reads.csv
+uv run platescan scan --json --save photo.jpg
+uv run platescan search 'AXJL*' --since 30d
+uv run platescan search ABC123 --lookalike --camera "Front gate"
+uv run platescan export --since all --format jsonl -o history.jsonl
+uv run platescan web --host 0.0.0.0 --https         # same as platescan-web
 ```
+
+```
+samples/ten_cars.jpg  LVJY-164  100% sure  id 04685  special code EFSSS  gray car  [Ontario]
+samples/ten_cars.jpg  AXJL-555  100% sure  not on list  blue car  [Ontario]
+```
+
+- `scan` takes photos, videos (mp4, mov, m4v, avi, mkv), and folders (searched all the way
+  down). Photos get the same read as the Scan page; `--fast` does one plain read instead. A
+  video goes through the camera tracker and prints one line per vehicle with its time in the
+  clip. Output is one line per plate, `--json` (one object per file), or `--csv`.
+- Without `--save`, `scan` writes nothing and sends no alerts. With it, reads go to your
+  history and alerts fire as in the app.
+- `--min-confidence X` drops reads below X (0 to 1).
+- `search` matches a pattern (`*`, `?`; plain text matches anywhere in the plate) in the last
+  `--since 24h|7d|30d|all` (default 7d), optionally `--camera NAME`, `--lookalike`, and
+  `--limit N` (default 50).
+- `export` writes your history as CSV (default) or `--format jsonl`, to stdout or `-o FILE`,
+  for `--since` (default 7d).
+- `platescan --help` and `platescan <command> --help` list everything.
+
+## API
+
+The web app is a JSON API under `/api`. Open <http://127.0.0.1:8765/docs> for the OpenAPI page
+with every parameter. Scripts on this Mac (curl and the like) can call it directly.
+
+| endpoint | what it does |
+|---|---|
+| `POST /api/scan?save=true` | read the photo in form field `image` (up to 25 MB); `save` keeps it in history |
+| `POST /scan` | the old endpoint, for scripts: the same read, never saved |
+| `POST /api/live/{session}` | one frame from a browser camera (form field `image`) |
+| `GET /api/events` | sightings: `q`, `lookalike`, `since`, `until`, `source`, `camera_id`, `listed`, `alerts_only`, `limit`, `offset` |
+| `GET /api/events.csv`, `GET /api/events.jsonl` | the same filters, as a download |
+| `GET`, `PATCH`, `DELETE /api/events/{id}` | one sighting; PATCH takes `plate` (a correction) and `note` |
+| `GET /api/plates/{plate}` | everything about one plate, even one never seen |
+| `GET /api/stats?range=24h\|7d\|30d` | counts and the reads-over-time series |
+| `GET /api/export/corrections.zip` | your corrected crops with a `labels.csv`, for training an OCR |
+| `GET`, `POST /api/cameras`; `GET`, `PATCH`, `DELETE /api/cameras/{id}` | cameras (`name`, `source`, `enabled`, `loop`, `config`: `zone`, `min_plate_px`, `max_fps`) |
+| `POST /api/cameras/probe` | test a source |
+| `GET /api/cameras/{id}/frame.jpg`, `GET /api/cameras/{id}/stream.mjpg` | the latest picture, or the MJPEG stream |
+| `GET`, `POST /api/videos`; `GET`, `DELETE /api/videos/{id}` | video jobs (form field `video`, up to 500 MB); DELETE cancels |
+| `GET`, `POST /api/watchlist`; `PATCH`, `DELETE /api/watchlist/{id}` | watch rules (`pattern`, `label`, `fuzzy`, `active`) |
+| `GET /api/alerts?open=true`, `POST /api/alerts/ack` | alerts; ack takes `{"id": n}`, or nothing for all |
+| `GET`, `PATCH /api/settings` | settings, storage used, and the region list |
+| `GET`, `POST /api/list` | the plate list; POST replaces it with the CSV in form field `file` |
+| `POST /api/notify/test` | send a test alert |
+| `GET /api/lan` | phone addresses, access code, and QR code (LAN mode only) |
+| `DELETE /api/data` | delete all history |
+| `GET /api/stream` | Server-Sent Events: new and updated events, alerts, settings changes |
+| `GET /api/health` | version and models |
+
+Request bodies are JSON (`Content-Type: application/json`) except the uploads.
+
+## Data and privacy
+
+Everything platescan keeps is in `data/`. Git ignores the database, the photos, uploads, and
+certificates:
+
+- `data/platescan.db` (SQLite): sightings, cameras, the watchlist, alerts, video jobs, and
+  settings, including the access code and the webhook address.
+- `data/media/<date>/`: for each sighting, the frame (at most 1280 px wide) and the plate
+  crop. Turn off **Save photos with each read** to keep neither.
+- `data/uploads/`: an uploaded video while it is read. It is deleted when the job ends.
+- `data/tls/`: the HTTPS certificate and key, and the key that signs sign-in cookies.
+- `data/plates.csv`: your plate list (`id`, `plate`, `special_code`). `data/sightings.csv` is
+  the old version's log; the app no longer writes it.
+
+Sightings older than **Keep history for** (30 days by default; 0 keeps everything) are deleted
+with their photos and alerts; the check runs at start and then every hour. **Delete all
+history** (type DELETE to confirm) removes every sighting, photo, alert, and video job, and
+keeps your watchlist, plate list, cameras, and settings.
+
+Nothing leaves the Mac except:
+
+- the webhook, if you set an address;
+- the vehicle lookup, if you add a key: each plate read on the Scan page is sent to Auto.dev
+  or CarsXE, with `PLATE_STATE` (default CA) and, for CarsXE, `PLATE_COUNTRY` (default US).
+  Put the key in `apikey.txt` (Auto.dev) or `carsxe_key.txt` (CarsXE) in the project folder,
+  or in `.env` (see `.env.example`). The answer is shown on the Scan page and not saved.
+
+The model downloads on first use are the only other network traffic.
+
+**On your network** (`--host 0.0.0.0`):
+
+- Every device but this Mac needs the access code: 8 letters and digits, without 0, O, 1, I,
+  or L. It is made the first time you start in this mode, printed at start, and shown under
+  Settings. The API never returns it except on `/api/lan`, and it can only be changed with
+  `--new-code`.
+- Signing in sets a cookie signed with HMAC-SHA256. It lasts 30 days, is HttpOnly and
+  SameSite=Lax, and is Secure under `--https`. The signature covers the code, so a new code
+  signs everyone out. Sign-in allows 10 tries per address every 5 minutes, and 100 from
+  everyone together.
+- This Mac is trusted without the code only when the request comes from loopback, is
+  addressed to a loopback name, and carries no proxy headers (`X-Forwarded-For` and the
+  like). A local proxy or tunnel therefore can't pass the whole internet off as this Mac.
+- **Rebinding protection.** A request addressed to any other name gets a 403 before it
+  reaches sign-in (in the default mode, any name but `localhost` and 127.0.0.1). So a web
+  page that points its own name at this Mac can't read or change anything.
+- **CSRF protection.** A write (POST, PUT, PATCH, DELETE) that a browser sends for another
+  site gets a 403, going by its `Sec-Fetch-Site` and `Origin` headers, and JSON bodies must be
+  sent as `application/json`. Requests without those headers, like curl, pass. A reverse proxy
+  that rewrites the Host header will see browser writes refused.
 
 ## Tests
 
 ```bash
-uv run pytest
+uv run pytest -q
 ```
 
-`tests/test_engine_integration.py` runs the real models on `samples/car1.png`; the rest use
-a fake reader so they run in well under a second.
+360 tests, in under a minute once the models are cached. `tests/test_engine_integration.py`,
+`tests/test_tiled.py`, and `tests/test_attrs_integration.py` run the real models on
+`samples/car1.png` and `samples/ten_cars.jpg`. The rest use a fake reader, and anything that
+saves uses a temporary data folder; only `data/plates.csv` is read, by the list-matching tests.
 
 ## Layout
 
-- `platescan/engine.py`: wraps the detector and OCR, returns `PlateRead(text, confidence, box)`.
-- `platescan/registry.py`: simulated registry; swap for a real client via the `Registry` protocol.
-- `platescan/normalize.py`: cleans OCR output and collapses per-character confidence to one number.
-- `platescan/server.py`: FastAPI app with `/scan`, `/history`, `/history.csv`, and the web page.
-- `platescan/cli.py`: `platescan` command.
-- `platescan/static/index.html`: the web UI.
+- `platescan/engine.py`: the plate detector and OCR, the robust ladder (tiles, enhanced
+  copies, zoomed crops, deblur), and the vote across reads; `make_reader("photo"|"frame")`.
+- `platescan/ocr.py`: batched OCR that keeps each character's runners-up and the country guess.
+- `platescan/enhance.py`: sharpen, local contrast, and upscale, for weak reads.
+- `platescan/deblur.py`: motion-deblur kernels for blurred plate crops.
+- `platescan/normalize.py`: plate text cleanup; confidence is the weakest character's.
+- `platescan/formats.py`: plate shapes per region: lookalike repair, display text, other readings.
+- `platescan/registry.py`: the plate list (CSV) with exact, corrected, and near matches.
+- `platescan/attrs.py`: vehicle type (RF-DETR nano) and the colour estimate.
+- `platescan/pipeline.py`: `Recognizer`, the one path from pixels to a result and a saved event.
+- `platescan/watcher.py`: the per-camera tracker: motion gate, voting, confirmation,
+  direction, dwell, and the annotated picture.
+- `platescan/cameras.py`: one event per visit (`VisitRecorder`), the running cameras
+  (`CameraManager`), and browser-camera sessions (`LiveSessions`).
+- `platescan/videojobs.py`: uploaded videos, read in the background; `scan_video` for the CLI too.
+- `platescan/store.py`: SQLite and the media folder: events, cameras, watchlist, alerts, jobs,
+  settings; search, stats, and retention.
+- `platescan/alerts.py`: watchlist matching, and the Mac and webhook notifiers.
+- `platescan/bus.py`: in-process messages behind `/api/stream`.
+- `platescan/services.py`: builds and owns everything above; settings checks; the retention job.
+- `platescan/security.py`: access code, signed cookie, Host checks, sign-in page, and certificate.
+- `platescan/vehicle.py`: the optional online make/model lookup (Auto.dev, CarsXE).
+- `platescan/server.py`: the FastAPI app, the CSRF check, and `platescan-web`.
+- `platescan/cli.py`: `platescan scan|search|export|web`.
+- `platescan/api/`: the API routes: `scan.py`, `events.py`, `cameras.py`, `manage.py`
+  (watchlist, alerts, settings, list, data), `stream.py`, and `deps.py` (shared checks).
+- `platescan/static/`: `index.html` (the shell), `app.css` and `css/<page>.css`,
+  `js/app.js` (routing, events, alerts, search, theme), `js/api.js`, `js/ui.js`,
+  `js/views/<page>.js`, and the fonts, so it works offline.
+- `scripts/`: the benchmarks (`bench_real`, `bench_models`, `bench_robust`, `bench_video`,
+  `bench_providers`), `degrade.py`, `make_videos.py`, `dev_server.py` (the app on its own port
+  and data folder), and `screenshot.py`.
 
-## Notes
+## Limits
 
-- Confidence is the weakest character in the plate, so 100% means every character was certain.
-- The web app only shows plates at 50% confidence or higher. Lower that in `server.py` if you
-  want to see shakier reads.
-- The OCR model is trained on plates from many countries, so it reads US, EU, and others.
+- **Heavy combined blur.** A photo with strong motion blur plus rain, low resolution, and
+  heavy JPEG (the synthetic "driving" case) reads 0 of 11 plates, before and after. Strong
+  motion blur alone reads about half.
+- **No US state.** The OCR reports the country only ("United States"). The region shown comes
+  from your home regions' plate shapes, so it is a guess, and the vehicle lookup always sends
+  `PLATE_STATE`.
+- **Colour is an estimate** from the paint beside the plate. Glossy black paint can read as
+  blue (a sky reflection) or gray: 8 of the 10 cars in `samples/ten_cars.jpg` get the right
+  colour.
+- **Make and model need a paid online plan.** Auto.dev's plate lookup needs its Scale plan and
+  covers the US only; CarsXE's free sandbox has 100 calls. The lookup runs on Scan page photos
+  only, not on cameras.
+- **Rarely readable plates on a still scene confirm more slowly than before.** When nothing
+  moves, only one read comes every 5 seconds; the old watcher read every frame, at 20 to 27
+  times the CPU on the demo lot. In a simulation of a plate found on a quarter of reads, 67% to
+  91% confirm within 60 seconds, against 96% to 100% for an earlier version of the new watcher
+  that kept reading at the full rate for longer (`docs/results.md`).
+- **Self-signed certificate.** Each phone warns once, and again whenever the certificate is
+  remade (when this Mac's addresses change, or a week before it expires).
+- **CoreML.** The plate detector runs on CoreML, 3 to 4 times faster than on the CPU. The OCR
+  stays on the CPU: CoreML rebuilds it every time the number of plates in view changes, which
+  costs 1 to 3 seconds for the photo model. The vehicle detector runs on the CPU. With an
+  onnxruntime that has no CoreML, everything runs on the CPU.
+- **The zone and minimum width filter reads, not CPU.** The motion gate looks at the whole
+  frame, so movement outside the zone still wakes it.
+- **Matching against the plate list** is built for the Ontario list: its lookalike fix
+  assumes the AAAA-123 shape, and its near matches assume 7 characters. A list of plates of
+  another length gets exact matches only.
+- A camera visit that merges into an earlier one keeps the first visit's photos.
