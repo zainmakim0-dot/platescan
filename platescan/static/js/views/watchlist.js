@@ -1,13 +1,500 @@
-// Watchlist (stub): replaced by rules and alert history in a later task.
-import { setTitle } from '../app.js';
-import { emptyState } from '../ui.js';
+// Watchlist: the plates and patterns to hear about, the "not on my list" alarm, and the
+// history of every alert with its photo.
+import { get, send } from '../api.js';
+import { bus, setTitle } from '../app.js';
+import { debounce, dialog, emptyState, fmtTime, h, icon, pairs, plateChip, timeAgo, toast, uid } from '../ui.js';
 
-export function mount(root, params) {
+const REASONS = {
+  watchlist: { text: 'Watchlist', tone: 'stop' },
+  'watchlist-possible': { text: 'Possible match', tone: 'amber' },
+  unlisted: { text: 'Not on your list', tone: 'stop' },
+};
+const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
+const ALERT_LIMIT = 100; // the server's default page for GET /api/alerts
+const WILDCARD = /[*?]/;
+
+// "webhook url must ..." -> "Webhook url must ...": server messages read as sentences.
+function sentence(msg) {
+  const s = String(msg || 'Something went wrong').trim();
+  const t = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+// The server keeps letters, digits, * and ? (upper case); do the same so duplicates are caught here.
+const patternKey = raw => String(raw || '').toUpperCase().replace(/[^\p{L}\p{N}*?]/gu, '');
+
+/** A rule's pattern: the plate chip when it names one plate, the pattern text otherwise. */
+function patternView(pattern, size = 'sm') {
+  if (!WILDCARD.test(pattern)) return plateChip({ display: pattern, size });
+  return h('span', { class: 'wl-pattern', title: '* is any run of characters, ? is any one character' },
+    [...pattern].map(ch => (ch === '*' || ch === '?' ? h('span', { class: 'wl-wild' }, ch) : ch)));
+}
+
+/** Re-render inside `box` and put keyboard focus back on the control with the same data-focus. */
+function keepFocus(box, fallback, fn) {
+  const active = document.activeElement;
+  const key = active && box.contains(active) ? active.dataset.focus : null;
+  fn();
+  if (!key) return;
+  const again = box.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+  const target = again && !again.disabled ? again : typeof fallback === 'function' ? fallback() : fallback;
+  if (target) target.focus({ preventScroll: true });
+}
+
+export function mount(root) {
   setTitle('Watchlist');
-  root.append(emptyState({
-    icon: 'watch',
-    title: 'No plates watched',
-    body: 'Add a plate, or a pattern like AXJL*, to hear about it the moment it is read.',
-  }));
-  return () => {};
+  let alive = true;
+  let rules = null; // null while loading
+  let alerts = null;
+  let rulesError = null;
+  let alertsError = null;
+  let listCount = null;
+  const cameraNames = new Map();
+  let camerasLoaded = false;
+  const dialogs = new Set();
+  const timers = new Set();
+  const offs = [];
+  let rulesSeq = 0;
+  let alertsSeq = 0;
+
+  const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
+
+  // ---- add form ----------------------------------------------------------------------
+  const ids = { pattern: uid('wl-pattern'), label: uid('wl-label'), hint: uid('wl-hint'), err: uid('wl-err'),
+    fuzzyHint: uid('wl-fuzzy'), unlistedHint: uid('wl-unl') };
+  const patternInput = h('input', {
+    id: ids.pattern, class: 'wl-plate-input', type: 'text', name: 'pattern', autocomplete: 'off', spellcheck: 'false',
+    autocapitalize: 'characters', maxlength: 16, placeholder: 'AXJL*', 'aria-describedby': `${ids.hint} ${ids.err}`,
+    'data-focus': 'pattern',
+  });
+  const labelInput = h('input', {
+    id: ids.label, type: 'text', name: 'label', maxlength: 80, autocomplete: 'off',
+    placeholder: 'Who it is, like Neighbour’s van',
+  });
+  const fuzzyInput = h('input', { type: 'checkbox', role: 'switch', name: 'fuzzy', checked: true, 'aria-describedby': ids.fuzzyHint });
+  const patternError = h('p', { class: 'error', id: ids.err, role: 'alert' });
+  const formStatus = h('p', { class: 'wl-form-status', role: 'status' });
+  const addBtn = h('button', { type: 'submit', class: 'btn primary' }, icon('watch'), 'Add to watchlist');
+
+  function setPatternError(msg) {
+    patternError.textContent = msg || '';
+    if (msg) patternInput.setAttribute('aria-invalid', 'true');
+    else patternInput.removeAttribute('aria-invalid');
+  }
+
+  patternInput.addEventListener('input', () => {
+    const { selectionStart: s, selectionEnd: e } = patternInput;
+    const up = patternInput.value.toUpperCase();
+    if (up !== patternInput.value) {
+      patternInput.value = up;
+      try { patternInput.setSelectionRange(s, e); } catch { /* not a text selection */ }
+    }
+    setPatternError('');
+    formStatus.textContent = '';
+  });
+
+  async function onAdd(e) {
+    e.preventDefault();
+    const key = patternKey(patternInput.value);
+    if (!key.replace(/[*?]/g, '')) {
+      setPatternError('Enter a plate, or a pattern with at least one letter or digit.');
+      patternInput.focus();
+      return;
+    }
+    if (rules && rules.some(r => r.pattern === key)) {
+      setPatternError(`${key} is already on your watchlist.`);
+      patternInput.focus();
+      return;
+    }
+    addBtn.disabled = true;
+    try {
+      const rule = await send('POST', '/api/watchlist', { pattern: key, label: labelInput.value.trim(), fuzzy: fuzzyInput.checked });
+      if (!alive) return;
+      rules = [rule, ...(rules || []).filter(r => r.id !== rule.id)];
+      rulesError = null;
+      renderRules();
+      patternInput.value = '';
+      labelInput.value = '';
+      fuzzyInput.checked = true;
+      setPatternError('');
+      formStatus.textContent = `Added ${rule.pattern} to your watchlist.`;
+      patternInput.focus();
+    } catch (err) {
+      if (alive) { setPatternError(sentence(err.message)); patternInput.focus(); }
+    } finally {
+      addBtn.disabled = false;
+    }
+  }
+
+  const form = h('form', { class: 'panel wl-add', novalidate: true, onSubmit: onAdd, 'aria-labelledby': 'wl-add-title' },
+    h('h2', { id: 'wl-add-title' }, 'Watch a plate'),
+    h('div', { class: 'field' },
+      h('label', { for: ids.pattern }, 'Plate or pattern'),
+      h('span', { class: 'wl-plate-frame' }, patternInput),
+      h('p', { class: 'hint', id: ids.hint }, 'Use * for any run of characters and ? for one, like AXJL*.'),
+      patternError),
+    h('div', { class: 'field' },
+      h('label', { for: ids.label }, 'Label'),
+      labelInput),
+    h('div', { class: 'wl-fuzzy' },
+      h('label', { class: 'switch' }, fuzzyInput, h('span', null, 'Also alert on lookalike reads')),
+      h('p', { class: 'hint', id: ids.fuzzyHint },
+        'A read one lookalike character away, like 0 for O or 8 for B, alerts as a possible match.')),
+    h('div', { class: 'wl-add-foot' }, addBtn, formStatus));
+
+  // ---- "not on my list" --------------------------------------------------------------
+  const unlistedInput = h('input', {
+    type: 'checkbox', role: 'switch', disabled: true, 'aria-describedby': ids.unlistedHint, 'data-focus': 'unlisted',
+  });
+  const unlistedSaved = h('span', { class: 'wl-saved', role: 'status' });
+  const unlistedError = h('p', { class: 'error', role: 'alert' });
+  const unlistedNote = h('p', { class: 'hint wl-note' });
+
+  function renderUnlistedNote() {
+    unlistedNote.replaceChildren();
+    if (listCount === 0) {
+      unlistedNote.append('Your plate list is empty, so every read would alert. ',
+        h('a', { href: '/settings' }, 'Add a plate list in Settings'), '.');
+    }
+    unlistedNote.hidden = listCount !== 0;
+  }
+
+  unlistedInput.addEventListener('change', async () => {
+    const want = unlistedInput.checked;
+    unlistedError.textContent = '';
+    unlistedSaved.replaceChildren();
+    try {
+      const r = await send('PATCH', '/api/settings', { alert_unlisted: want });
+      if (!alive) return;
+      unlistedInput.checked = !!(r && r.settings && r.settings.alert_unlisted);
+      unlistedSaved.replaceChildren(icon('check'), 'Saved');
+      later(() => unlistedSaved.replaceChildren(), 2500);
+    } catch (err) {
+      if (!alive) return;
+      unlistedInput.checked = !want;
+      unlistedError.textContent = sentence(err.message);
+    }
+  });
+
+  const unlistedPanel = h('section', { class: 'panel wl-unlisted', 'aria-label': 'Plates not on your list' },
+    h('div', { class: 'wl-unlisted-row' },
+      h('label', { class: 'switch' }, unlistedInput, h('span', null, 'Alert on any plate not on my list')),
+      unlistedSaved),
+    h('p', { class: 'hint', id: ids.unlistedHint }, 'For a lot where only listed vehicles belong.'),
+    unlistedNote, unlistedError);
+  unlistedNote.hidden = true;
+
+  // ---- rules table -------------------------------------------------------------------
+  const rulesCount = h('span', { class: 'wl-count' });
+  const rulesBody = h('div', { class: 'wl-rules-body' }, h('p', { class: 'muted' }, 'Loading your watchlist…'));
+  const rulesSection = h('section', { class: 'wl-rules', 'aria-labelledby': 'wl-rules-title' },
+    h('div', { class: 'wl-head' }, h('h2', { id: 'wl-rules-title' }, 'Watched plates'), rulesCount),
+    rulesBody);
+
+  async function patchRule(rule, field, input, onText) {
+    const want = input.checked;
+    input.disabled = true;
+    try {
+      const updated = await send('PATCH', `/api/watchlist/${rule.id}`, { [field]: want });
+      if (!alive) return;
+      Object.assign(rule, updated);
+      input.checked = !!rule[field];
+      onText();
+    } catch (err) {
+      if (!alive) return;
+      input.checked = !want;
+      onText();
+      toast(`${rule.pattern} was not changed: ${err.message}`, { kind: 'error' });
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  function toggleCell(rule, field, onWord, offWord, name) {
+    const text = h('span', { class: 'wl-toggle-text' });
+    const input = h('input', {
+      type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': `${name} for ${rule.pattern}`,
+      'data-focus': `${field}-${rule.id}`,
+    });
+    const setText = () => {
+      text.textContent = rule[field] ? onWord : offWord;
+      if (field === 'active') input.closest('tr')?.classList.toggle('is-paused', !rule.active);
+    };
+    input.addEventListener('change', () => patchRule(rule, field, input, setText));
+    setText();
+    return h('label', { class: 'switch wl-toggle' }, input, text);
+  }
+
+  function confirmDelete(rule) {
+    const d = dialog({
+      title: 'Delete this rule?',
+      body: [
+        h('div', { class: 'wl-dialog-rule' }, patternView(rule.pattern, 'md'), rule.label ? h('span', null, rule.label) : null),
+        h('p', null, 'platescan stops alerting on it. Past alerts stay in the history.'),
+      ],
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Delete rule', kind: 'danger', icon: 'trash',
+          fn: async ({ close }) => {
+            await send('DELETE', `/api/watchlist/${rule.id}`);
+            if (!alive) return;
+            // Focus moves to the next rule's delete button, or to the form when none is left.
+            const idx = rules.findIndex(r => r.id === rule.id);
+            rules = rules.filter(r => r.id !== rule.id);
+            const next = rules[Math.min(idx, rules.length - 1)];
+            renderRules();
+            close();
+            const target = next ? rulesBody.querySelector(`[data-focus="delete-${next.id}"]`) : patternInput;
+            (target || patternInput).focus();
+            toast(`Deleted the rule for ${rule.pattern}.`, { kind: 'ok' });
+          },
+        },
+      ],
+      onClose: () => dialogs.delete(d),
+    });
+    dialogs.add(d);
+  }
+
+  function ruleRow(rule) {
+    const del = h('button', {
+      type: 'button', class: 'icon-btn sm wl-delete', 'aria-label': `Delete the rule for ${rule.pattern}`,
+      title: 'Delete rule', 'data-focus': `delete-${rule.id}`,
+    }, icon('trash'));
+    del.addEventListener('click', () => confirmDelete(rule));
+    const hits = Number(rule.hits) || 0;
+    const row = h('tr', { class: rule.active ? null : 'is-paused' },
+      h('td', { class: 'wl-pattern-cell' }, patternView(rule.pattern)),
+      h('td', { class: 'wrap wl-label' }, rule.label ? rule.label : h('span', { class: 'muted' }, 'No label')),
+      h('td', { class: 'wl-fuzzy-cell', 'data-label': 'Lookalikes' }, toggleCell(rule, 'fuzzy', 'On', 'Off', 'Lookalike reads')),
+      h('td', { class: 'wl-active-cell', 'data-label': 'Active' }, toggleCell(rule, 'active', 'Watching', 'Paused', 'Active')),
+      h('td', { class: 'num wl-hits', 'data-label': 'Hits' }, hits ? String(hits) : h('span', { class: 'muted' }, '0')),
+      h('td', { class: 'wl-last', 'data-label': 'Last hit' }, rule.last_hit
+        ? h('time', { title: fmtTime(rule.last_hit) }, timeAgo(rule.last_hit))
+        : h('span', { class: 'muted' }, 'Never')),
+      h('td', { class: 'wl-actions' }, del));
+    return row;
+  }
+
+  function renderRules() {
+    keepFocus(rulesBody, patternInput, () => {
+      if (rules === null && rulesError) {
+        rulesCount.textContent = '';
+        rulesBody.replaceChildren(h('div', { class: 'wl-error' },
+          h('p', null, `Your watchlist did not load: ${rulesError}`),
+          h('button', { type: 'button', class: 'btn sm', onClick: loadRules }, 'Try again')));
+        return;
+      }
+      if (rules === null) return;
+      rulesCount.textContent = rules.length ? String(rules.length) : '';
+      if (!rules.length) {
+        rulesBody.replaceChildren(emptyState({
+          icon: 'watch', title: 'No plates watched',
+          body: 'Add a plate, or a pattern like AXJL*, to hear about it the moment it is read.',
+        }));
+        return;
+      }
+      rulesBody.replaceChildren(h('div', { class: 'table-wrap' },
+        h('table', { class: 'table wl-table' },
+          h('thead', null, h('tr', null,
+            h('th', { scope: 'col' }, 'Plate or pattern'),
+            h('th', { scope: 'col' }, 'Label'),
+            h('th', { scope: 'col' }, 'Lookalikes'),
+            h('th', { scope: 'col' }, 'Active'),
+            h('th', { scope: 'col', class: 'num' }, 'Hits'),
+            h('th', { scope: 'col' }, 'Last hit'),
+            h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Delete')))),
+          h('tbody', null, rules.map(ruleRow)))));
+    });
+  }
+
+  async function loadRules() {
+    const mine = ++rulesSeq;
+    try {
+      const list = await get('/api/watchlist');
+      if (!alive || mine !== rulesSeq) return;
+      rules = Array.isArray(list) ? list : [];
+      rulesError = null;
+    } catch (err) {
+      if (!alive || mine !== rulesSeq) return;
+      rulesError = err.message;
+      if (rules !== null) { toast(`The watchlist did not refresh: ${err.message}`, { kind: 'error' }); return; }
+    }
+    renderRules();
+  }
+
+  // ---- alert history -----------------------------------------------------------------
+  const openCount = h('span', { class: 'wl-count' });
+  const dismissAllBtn = h('button', { type: 'button', class: 'btn sm', disabled: true, 'data-focus': 'dismiss-all' },
+    icon('check'), 'Dismiss all');
+  const alertsBody = h('div', { class: 'wl-alerts-body' }, h('p', { class: 'muted' }, 'Loading alerts…'));
+  const historyTitle = h('h2', { id: 'wl-history-title', tabindex: -1 }, 'Alert history');
+  const alertsSection = h('section', { class: 'wl-history', 'aria-labelledby': 'wl-history-title' },
+    h('div', { class: 'wl-head' }, historyTitle, openCount,
+      h('div', { class: 'wl-head-actions' }, dismissAllBtn)),
+    alertsBody);
+
+  async function ack(id) {
+    const body = id === undefined ? {} : { id };
+    try {
+      await send('POST', '/api/alerts/ack', body);
+      if (!alive || !alerts) return;
+      for (const a of alerts) if (id === undefined || a.id === id) a.acked = true;
+      renderAlerts();
+    } catch (err) {
+      if (alive) toast(`The alert${id === undefined ? 's are' : ' is'} still open: ${err.message}`, { kind: 'error' });
+    }
+  }
+
+  dismissAllBtn.addEventListener('click', () => ack(undefined));
+
+  function whereOf(a) {
+    if (a.camera_id !== null && a.camera_id !== undefined) {
+      if (!camerasLoaded) loadCameras();
+      return ['Camera', cameraNames.get(a.camera_id) || `Camera ${a.camera_id}`];
+    }
+    return ['Source', SOURCES[a.source] || a.source || 'Unknown'];
+  }
+
+  function alertRow(a) {
+    const reason = REASONS[a.reason] || { text: a.reason || 'Alert', tone: 'fog' };
+    const display = a.display || a.plate || '';
+    const seen = a.created_at || a.first_seen;
+    const label = a.label || (a.watch_id !== null && a.watch_id !== undefined && !a.pattern ? 'Deleted rule' : null);
+    const info = [];
+    if (a.pattern) info.push(['Rule', a.pattern]);
+    info.push(whereOf(a));
+    return h('li', { class: ['wl-alert', a.acked ? 'is-dismissed' : 'is-open'] },
+      a.crop_url
+        ? h('img', { class: 'wl-crop', src: a.crop_url, alt: `Photo of plate ${display}`, loading: 'lazy', decoding: 'async' })
+        : h('span', { class: 'wl-crop is-empty', 'aria-hidden': 'true' }, icon('plates')),
+      h('div', { class: 'wl-alert-plate' },
+        plateChip({ display, size: 'sm', href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined })),
+      h('div', { class: 'wl-alert-what' },
+        h('div', { class: 'wl-alert-title' },
+          h('span', { class: `badge ${reason.tone}` }, reason.text),
+          label ? h('strong', null, label) : null),
+        pairs(info)),
+      h('div', { class: 'wl-alert-when' },
+        h('time', { title: timeAgo(seen) }, fmtTime(seen)),
+        a.acked ? h('span', { class: 'wl-state muted' }, 'Dismissed')
+          : h('span', { class: 'wl-state is-open' }, h('span', { class: 'dot stop' }), 'Open')),
+      h('div', { class: 'wl-alert-act' },
+        a.acked ? null : h('button', {
+          type: 'button', class: 'btn sm', 'data-focus': `ack-${a.id}`, onClick: () => ack(a.id),
+          'aria-label': `Dismiss the alert for ${display}`,
+        }, 'Dismiss')));
+  }
+
+  function renderAlerts() {
+    // A dismissed row loses its button: focus the next open alert, else the section title.
+    const nextFocus = () => alertsBody.querySelector('[data-focus^="ack-"]') || historyTitle;
+    keepFocus(alertsSection, nextFocus, () => {
+      if (alerts === null && alertsError) {
+        openCount.textContent = '';
+        dismissAllBtn.disabled = true;
+        dismissAllBtn.hidden = true;
+        alertsBody.replaceChildren(h('div', { class: 'wl-error' },
+          h('p', null, `Alerts did not load: ${alertsError}`),
+          h('button', { type: 'button', class: 'btn sm', onClick: loadAlerts }, 'Try again')));
+        return;
+      }
+      if (alerts === null) return;
+      const open = alerts.filter(a => !a.acked).length;
+      openCount.textContent = open ? `${open} open` : '';
+      dismissAllBtn.disabled = open === 0;
+      dismissAllBtn.hidden = alerts.length === 0;
+      if (!alerts.length) {
+        alertsBody.replaceChildren(emptyState({
+          icon: 'bell', title: 'No alerts yet',
+          body: 'When a watched plate is read, the alert shows here with its photo.',
+        }));
+        return;
+      }
+      alertsBody.replaceChildren(h('ul', { class: 'wl-alerts' }, alerts.map(alertRow)));
+      if (alerts.length >= ALERT_LIMIT) alertsBody.append(h('p', { class: 'hint wl-more' }, `Showing the latest ${ALERT_LIMIT} alerts.`));
+    });
+  }
+
+  async function loadAlerts() {
+    const mine = ++alertsSeq;
+    try {
+      const list = await get('/api/alerts');
+      if (!alive || mine !== alertsSeq) return;
+      alerts = Array.isArray(list) ? list : [];
+      alertsError = null;
+    } catch (err) {
+      if (!alive || mine !== alertsSeq) return;
+      alertsError = err.message;
+      if (alerts !== null) { toast(`Alerts did not refresh: ${err.message}`, { kind: 'error' }); return; }
+    }
+    renderAlerts();
+  }
+
+  async function loadCameras() {
+    camerasLoaded = true;
+    try {
+      const cams = await get('/api/cameras');
+      if (!alive) return;
+      for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
+      renderAlerts();
+    } catch { /* keep "Camera <id>" */ }
+  }
+
+  // ---- settings and list (for the "not on my list" switch) ---------------------------
+  async function loadSettings() {
+    try {
+      const r = await get('/api/settings');
+      if (!alive || !r || !r.settings) return;
+      if (document.activeElement !== unlistedInput || unlistedInput.disabled) {
+        unlistedInput.checked = !!r.settings.alert_unlisted;
+      }
+      unlistedInput.disabled = false;
+    } catch (err) {
+      if (alive && unlistedInput.disabled) unlistedError.textContent = `This setting did not load: ${err.message}`;
+    }
+  }
+
+  async function loadList() {
+    try {
+      const r = await get('/api/list');
+      if (!alive) return;
+      listCount = Number(r && r.count) || 0;
+      renderUnlistedNote();
+    } catch { /* the note is optional */ }
+  }
+
+  // ---- layout, live updates, cleanup -------------------------------------------------
+  root.append(h('div', { class: 'v-watchlist' },
+    h('div', { class: 'wl-top' },
+      h('div', { class: 'wl-side' }, form, unlistedPanel),
+      rulesSection),
+    alertsSection));
+
+  loadRules();
+  loadAlerts();
+  loadSettings();
+  loadList();
+
+  const refreshAlerts = debounce(() => { loadAlerts(); loadRules(); }, 250);
+  const refreshSettings = debounce(loadSettings, 250);
+  offs.push(
+    bus.on('alert', data => { if (data && !data.test) refreshAlerts(); }),
+    bus.on('alerts.ack', () => refreshAlerts()),
+    bus.on('data.cleared', () => refreshAlerts()),
+    bus.on('settings', () => refreshSettings()),
+    bus.on('list', () => loadList()),
+    bus.on('connection', s => { if (s && s.online) { refreshAlerts(); refreshSettings(); loadList(); } }),
+  );
+
+  return () => {
+    alive = false;
+    offs.forEach(off => off());
+    refreshAlerts.cancel();
+    refreshSettings.cancel();
+    timers.forEach(clearTimeout);
+    timers.clear();
+    dialogs.forEach(d => d.close());
+    dialogs.clear();
+  };
 }

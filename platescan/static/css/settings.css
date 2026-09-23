@@ -1,1 +1,207 @@
 /* settings view: styles owned by static/js/views/settings.js. Shared components live in app.css. */
+
+.v-settings {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 40px;
+  max-width: 1240px;
+}
+
+/* Each group: its name and a line of direction, then the panel of controls. Side by side
+   when there is room, stacked on phones. */
+.v-settings .s-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  scroll-margin-top: 16px;
+}
+.v-settings .s-intro h2 { font-size: 22px; }
+.v-settings .s-lede { margin-top: 4px; color: var(--fog); max-width: 30ch; }
+@container (min-width: 820px) {
+  .v-settings .s-group { grid-template-columns: 220px minmax(0, 1fr); column-gap: 40px; }
+  .v-settings .s-intro { padding-top: 14px; }
+}
+
+.v-settings .s-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 820px;
+  padding: 4px 20px;
+}
+.v-settings .s-row { display: grid; gap: 6px; min-width: 0; padding: 16px 0; }
+.v-settings .s-panel > .s-row + .s-row { border-top: 1px solid var(--line); }
+.v-settings .s-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-height: 40px;
+}
+.v-settings .s-row h3,
+.v-settings .s-label {
+  font: 500 15px/1.5 var(--font-body);
+  letter-spacing: 0;
+}
+.v-settings .switch span { font-weight: 500; }
+.v-settings .s-hint { color: var(--fog); font-size: 13px; }
+.v-settings .is-switch > .s-hint,
+.v-settings .is-switch > .s-error { padding-left: 48px; }
+.v-settings .s-error { color: var(--stop-text); font-size: 13px; }
+.v-settings .s-error:empty { display: none; }
+.v-settings .s-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: color-mix(in srgb, var(--go) 70%, var(--ink));
+  font-size: 13px;
+  white-space: nowrap;
+}
+.v-settings .s-saved:empty { display: none; }
+.v-settings .s-saved .icon { width: 16px; height: 16px; }
+
+/* ---- home regions ---- */
+.v-settings .s-regions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.v-settings .s-region {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.v-settings .s-region:hover { border-color: color-mix(in srgb, var(--fog) 60%, var(--line)); }
+.v-settings .s-region:has(input:checked) {
+  border-color: color-mix(in srgb, var(--amber-fill) 70%, var(--line));
+  background: color-mix(in srgb, var(--amber-fill) 8%, transparent);
+}
+.v-settings .s-region input { width: 18px; height: 18px; margin: 0; }
+.v-settings .s-region-name { display: grid; min-width: 0; line-height: 1.25; }
+.v-settings .s-region-name > :first-child { font-weight: 500; }
+.v-settings .s-region-country { color: var(--fog); font-size: 13px; }
+
+/* ---- minimum confidence ---- */
+.v-settings .s-range-row {
+  display: grid;
+  grid-template-columns: minmax(0, 420px) auto;
+  align-items: start;
+  gap: 16px;
+}
+.v-settings .s-range-col { display: grid; gap: 2px; }
+.v-settings .s-range { width: 100%; height: 24px; margin: 8px 0 0; }
+.v-settings .s-range-scale { display: flex; justify-content: space-between; color: var(--fog); font-size: 13px; }
+.v-settings .s-range-value {
+  min-width: 4ch;
+  font: 600 30px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- a number inside a sentence ---- */
+/* inline flow, so a narrow screen wraps between words, not around the whole field */
+.v-settings .s-sentence {
+  display: block;
+  font-weight: 500;
+}
+.v-settings .s-num {
+  margin: 2px 6px;
+  vertical-align: middle;
+  width: calc(var(--w, 5ch) + 44px);
+  padding: 0 8px 0 12px;
+  font: 600 17px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.v-settings :is(.s-num, .s-url)[aria-invalid="true"] { border-color: var(--stop); }
+
+/* ---- storage ---- */
+.v-settings .s-usage dd { font: 600 17px/1.3 var(--font-display); font-variant-numeric: tabular-nums; }
+.v-settings .s-danger .btn { justify-self: start; }
+
+/* ---- notifications ---- */
+.v-settings .s-url { max-width: 520px; }
+.v-settings .s-segs {
+  display: inline-flex;
+  justify-self: start;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--road);
+}
+.v-settings .s-seg { position: relative; display: block; }
+.v-settings .s-seg input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.v-settings .s-seg span {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 6px;
+  color: var(--fog);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.v-settings .s-seg:hover span { color: var(--ink); }
+.v-settings .s-seg input:checked + span { background: var(--road-3); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.v-settings .s-seg input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 1px; }
+@media (pointer: coarse) { .v-settings .s-seg span { min-height: 40px; } }
+
+.v-settings .s-test-result { display: grid; gap: 4px; }
+.v-settings .s-test-result:empty { display: none; }
+.v-settings .s-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.v-settings .s-result-icon { display: inline-flex; color: var(--fog); }
+.v-settings .s-result-icon .icon { width: 16px; height: 16px; }
+.v-settings .s-result.is-ok .s-result-icon { color: var(--go); }
+.v-settings .s-result.is-bad .s-result-icon { color: var(--stop); }
+.v-settings .s-result.is-bad { color: var(--stop-text); }
+.v-settings .s-result-what { min-width: 10ch; font-weight: 500; }
+
+/* ---- plate list ---- */
+.v-settings .s-count { font-weight: 500; }
+.v-settings .s-count strong {
+  margin-right: 2px;
+  font: 600 30px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.v-settings .s-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.v-settings .s-list-result { color: var(--fog); font-size: 13px; }
+.v-settings .s-list-result:empty { display: none; }
+
+/* ---- vehicle lookup ---- */
+.v-settings .s-lookup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.v-settings .s-lookup-name { font: 600 22px/1.2 var(--font-display); }
+.v-settings .s-lookup .muted { flex-basis: 100%; font-size: 13px; }
+
+/* ---- data export ---- */
+.v-settings .s-line > .btn:only-child { flex: none; }
+
+/* ---- about ---- */
+.v-settings .s-about-list { display: grid; gap: 12px; margin: 0; }
+.v-settings .s-about-list > div { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 2px 16px; }
+.v-settings .s-about-list dt { color: var(--fog); }
+.v-settings .s-about-list dd { margin: 0; }
+.v-settings .s-models { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+@container (max-width: 560px) {
+  .v-settings .s-panel { padding: 0 16px; }
+  .v-settings .s-about-list > div { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .s-range-value { font-size: 22px; }
+  .v-settings .s-line > .btn { white-space: normal; text-align: left; }
+}
+
+/* the typed confirmation in the delete dialog (the dialog lives outside the view) */
+.dialog .s-confirm-input { font: 600 17px/1 var(--font-display); letter-spacing: .08em; }
