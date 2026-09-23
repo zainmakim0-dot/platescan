@@ -34,7 +34,7 @@ def _shown(svc, rule: dict) -> dict:
     p = rule["pattern"]
     display = p
     if not any(ch in p for ch in "*?"):
-        rec = svc.registry.lookup(p) if svc.registry is not None else None
+        rec = svc.registry.lookup_exact(p) if svc.registry is not None else None
         if rec is not None:
             display = rec.plate
         else:

@@ -832,3 +832,23 @@ def test_ctrl_c_with_a_tab_open_ends_the_streams_without_a_traceback(app_svc, mo
     messages = [r.getMessage() for r in records]
     assert not any("Exception in ASGI application" in m or "timeout graceful shutdown" in m
                    for m in messages), messages
+
+
+def test_typed_plates_are_never_swapped_for_a_lookalike_on_the_list(app_svc):
+    """RCKW-388 is on the list. RCKW38B typed into the watchlist, a correction or the plate page
+    is a different plate: it is shown as typed and carries no record from the list."""
+    c, s = app_svc
+    s.paths.plates_csv.write_text("id,plate,special_code\n7,RCKW-388,C7\n")
+    s.reload_registry()
+    rule = c.post("/api/watchlist", json={"pattern": "RCKW38B"}).json()
+    assert rule["display"] == "RCKW38B"
+    assert [w["display"] for w in c.get("/api/watchlist").json()] == ["RCKW38B"]
+    assert c.post("/api/watchlist", json={"pattern": "RCKW388"}).json()["display"] == "RCKW-388"
+    eid = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()["plates"][0]["event_id"]
+    e = c.patch(f"/api/events/{eid}", json={"plate": "RCKW38B"}).json()
+    assert (e["plate"], e["display"], e["record_id"], e["special_code"], e["match_kind"]) == \
+        ("RCKW38B", "RCKW38B", None, None, None)
+    page = c.get("/api/plates/RCKW38B").json()
+    assert page["record"] is None and page["display"] == "RCKW38B" and page["record_id"] is None
+    never = c.get("/api/plates/RCKW-388").json()
+    assert never["record"]["record_id"] == "7" and never["display"] == "RCKW-388"

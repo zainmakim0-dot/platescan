@@ -54,6 +54,7 @@ class Record:
 
 class Registry(Protocol):
     def lookup(self, plate: str) -> Record | None: ...
+    def lookup_exact(self, plate: str) -> Record | None: ...
     def lookup_many(self, plates: list[str]) -> list[Record | None]: ...
 
 
@@ -87,6 +88,9 @@ class MockRegistry:
             rec = self._generate(key)
             self._cache[key] = rec
         return rec
+
+    def lookup_exact(self, plate: str) -> Record | None:
+        return self.lookup(plate)  # no lookalike repair here to leave out
 
     def lookup_many(self, plates: list[str]) -> list[Record | None]:
         return [self.lookup(p) for p in plates]
@@ -266,10 +270,16 @@ class CsvRegistry:
         return self._by_key.values()
 
     def lookup(self, plate: str) -> Record | None:
+        """The plate on file, repairing lookalike characters from the plate's shape (a read)."""
         key = clean_plate(plate)
         if not key:
             return None
         return self._by_key.get(key) or self._by_key.get(correct_plate(key))
+
+    def lookup_exact(self, plate: str) -> Record | None:
+        """The plate on file with exactly these characters. For plates people type: RCKW38B
+        is what they mean, never RCKW-388 on the list."""
+        return self._by_key.get(clean_plate(plate))
 
     def lookup_many(self, plates: list[str]) -> list[Record | None]:
         return [self.lookup(p) for p in plates]

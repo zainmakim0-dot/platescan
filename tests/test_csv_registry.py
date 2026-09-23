@@ -42,3 +42,12 @@ def test_lookup_many_is_fast():
     plates = [r.plate for r in list(reg.records())[:5000]]
     t0 = time.perf_counter(); reg.lookup_many(plates); dt = time.perf_counter() - t0
     assert dt < 0.2
+
+
+def test_lookup_exact_never_repairs_a_typed_plate(tmp_path):
+    p = tmp_path / "plates.csv"
+    p.write_text("id,plate,special_code\n7,RCKW-388,C7\n")
+    reg = CsvRegistry(p)
+    assert reg.lookup("RCKW38B").plate == "RCKW-388"      # a read: B in a digit slot is an 8
+    assert reg.lookup_exact("RCKW38B") is None             # typed: a different plate
+    assert reg.lookup_exact("rckw-388").record_id == "7" and reg.lookup_exact("") is None

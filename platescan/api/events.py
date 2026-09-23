@@ -108,7 +108,7 @@ def _patch_event(svc, event_id: int, body: dict) -> dict:
             raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
         if key != e["plate"]:
             res = formats.resolve(key, (1.0,) * len(key), svc.settings()["home_regions"])
-            rec = svc.registry.lookup(key) if svc.registry is not None else None
+            rec = svc.registry.lookup_exact(key) if svc.registry is not None else None  # as typed
             fields.update(plate=key, display=rec.plate if rec else res.display, region=res.region, corrected=True,
                           original=e["original"] or e["plate"], record_id=rec.record_id if rec else None,
                           special_code=rec.special_code if rec else None, match_kind="exact" if rec else None)
@@ -137,7 +137,7 @@ def plate(request: Request, plate: str):
     if not key or len(key) > 10:
         raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
     summary = svc.store.plate_summary(key)
-    rec = svc.registry.lookup(key) if svc.registry is not None else None
+    rec = svc.registry.lookup_exact(key) if svc.registry is not None else None  # the plate asked for, as typed
     found = summary is not None
     if summary is None:  # never seen: the same keys as store.plate_summary
         display = rec.plate if rec else formats.resolve(key, (1.0,) * len(key), svc.settings()["home_regions"]).display
