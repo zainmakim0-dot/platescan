@@ -75,9 +75,13 @@ def _medians(samples) -> tuple[float, float, float]:
 
 
 class MotionGate:
-    """Fraction of a small blurred grayscale frame that differs from a running background."""
+    """Fraction of a small blurred grayscale frame that differs from a running background.
 
-    def __init__(self, threshold: float = 0.004, size: int = 160, alpha: float = 0.05) -> None:
+    threshold 0.01 (1% of the 160 px frame): a car close enough to read covers well over that
+    as it moves. 0.004 and 0.006 also woke on the demo lot's flicker and missed the CPU target
+    (docs/superpowers/plans/cpu-and-video-results.md)."""
+
+    def __init__(self, threshold: float = 0.01, size: int = 160, alpha: float = 0.05) -> None:
         self.threshold, self.size, self.alpha = threshold, size, alpha
         self._bg: np.ndarray | None = None
 
@@ -179,7 +183,7 @@ class Track:
 class Watcher:
     def __init__(self, source, recognizer, *, name: str = "camera", loop: bool = False, max_fps: float = 8.0,
                  min_frames: int = 3, min_conf: float = 0.6, forget_after: float = 3.0, upscale_below: int = 900,
-                 zone=None, min_plate_px: int = 0, reverify_s: float = 5.0, motion_threshold: float = 0.004,
+                 zone=None, min_plate_px: int = 0, reverify_s: float = 5.0, motion_threshold: float = 0.01,
                  gate: bool = True, on_confirm=None, on_update=None, on_leave=None, sync_every: float = 2.0,
                  settle_reads: int = 12, max_misses: int = 2, publish: bool = True) -> None:
         self.source, self.recognizer, self.name, self.loop = source, recognizer, name, loop

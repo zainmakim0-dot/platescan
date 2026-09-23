@@ -81,14 +81,17 @@ def run_new(args) -> None:
     else:
         reader = make_reader("frame", min_confidence=0.3)  # exactly what a camera uses
     reader.load()
-    print(f"new watcher: {reader.detector} + {reader.ocr}  providers={reader.providers}"
-          f"  CONFIDENT={PlateReader.CONFIDENT}  gate={'off' if args.no_gate else args.threshold}"
-          f"  publish={args.publish}  loops={args.loops}", flush=True)
+    # the Watcher's own default threshold unless --threshold overrides it (what a camera uses)
+    gate_kw = {} if args.threshold is None else {"motion_threshold": args.threshold}
     rec = Recognizer(reader, CsvRegistry(str(ROOT / "data/plates.csv")))
-    for p in args.videos:
+    for i, p in enumerate(args.videos):
         got: set[str] = set()
         w = Watcher(p, rec, min_frames=3, publish=args.publish, gate=not args.no_gate,
-                    motion_threshold=args.threshold, on_confirm=lambda tr, res, f, now: got.add(res.key))
+                    on_confirm=lambda tr, res, f, now: got.add(res.key), **gate_kw)
+        if i == 0:
+            print(f"new watcher: {reader.detector} + {reader.ocr}  providers={reader.providers}"
+                  f"  CONFIDENT={PlateReader.CONFIDENT}  gate={'off' if w.gate is None else w.gate.threshold}"
+                  f"  publish={args.publish}  loops={args.loops}", flush=True)
         n, ms, cpu, fps = drive(w, p, args.loops)
         w.stop()
         report(p, n, ms, cpu, fps, w.frames_skipped, w.reads_run, got)
@@ -122,7 +125,7 @@ if __name__ == "__main__":
     ap.add_argument("videos", nargs="*", default=["samples/lot.mp4", "samples/driving.mp4", "samples/driving_night.mp4"])
     ap.add_argument("--loops", type=int, default=1, help="replay each video N times on one continuous clock")
     ap.add_argument("--no-gate", action="store_true", help="turn the motion gate off (read every frame)")
-    ap.add_argument("--threshold", type=float, default=0.004, help="MotionGate threshold (default 0.004)")
+    ap.add_argument("--threshold", type=float, help="MotionGate threshold (default: the Watcher's)")
     ap.add_argument("--publish", action="store_true", help="encode the annotated JPEG as a live camera does")
     ap.add_argument("--old", metavar="DIR", help="drive the pre-overhaul watcher extracted into DIR")
     ap.add_argument("--pair", help="det:ocr (default: engine.FRAME_MODELS, the live-camera pair)")
