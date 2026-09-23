@@ -1,11 +1,15 @@
+import time
+from pathlib import Path
+
 import cv2
 import numpy as np
+import pytest
 
 from platescan.alerts import AlertService
 from platescan.engine import PlateRead
 from platescan.pipeline import Recognizer
 from platescan.store import DEFAULT_SETTINGS, Store
-from platescan.videojobs import VideoJobs
+from platescan.videojobs import RESTART_ERROR, VideoJobs, sample_step
 
 
 class FrameIndexReader:
@@ -31,7 +35,7 @@ def test_video_job_end_to_end(tmp_path):
     jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
                      AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
     clip(tmp_path / "c.mp4")
-    t0 = __import__("time").time()
+    t0 = time.time()
     jid = jobs.submit(tmp_path / "c.mp4", "c.mp4")
     job = jobs.wait(jid, timeout=20)
     assert job["status"] == "done" and job["progress"] == 1.0 and job["plates"] == 1
@@ -56,4 +60,95 @@ def test_bad_video_fails_cleanly(tmp_path):
     (tmp_path / "bad.mp4").write_bytes(b"not a video")
     job = jobs.wait(jobs.submit(tmp_path / "bad.mp4", "bad.mp4"), timeout=10)
     assert job["status"] == "failed" and job["error"]
+    jobs.shutdown()
+
+
+# -- Fix round 1 (review findings) -------------------------------------------------------
+
+
+@pytest.mark.parametrize("fps, expected_step", [(10, 1), (14, 2), (24, 3), (25, 3), (30, 3), (60, 6)])
+def test_sample_step_never_exceeds_the_fps_cap(fps, expected_step):
+    # round(25 / 10) == 2 would sample at 12.5 fps, over the 10 fps cap; ceil must be used instead.
+    assert sample_step(fps) == expected_step
+    assert fps / sample_step(fps) <= 10.0 + 1e-9
+
+
+class _FrameCountZeroCapture:
+    """Wraps a real VideoCapture but always reports FRAME_COUNT 0, the way some containers do,
+    to exercise the path where the frame count can't be trusted but frames still decode fine."""
+    _real_video_capture = cv2.VideoCapture  # captured before any monkeypatch replaces cv2.VideoCapture
+
+    def __init__(self, path):
+        self._cap = self._real_video_capture(path)
+
+    def isOpened(self):
+        return self._cap.isOpened()
+
+    def get(self, prop):
+        return 0.0 if prop == cv2.CAP_PROP_FRAME_COUNT else self._cap.get(prop)
+
+    def set(self, prop, value):
+        return self._cap.set(prop, value)
+
+    def grab(self):
+        return self._cap.grab()
+
+    def retrieve(self):
+        return self._cap.retrieve()
+
+    def release(self):
+        return self._cap.release()
+
+
+def test_unreliable_frame_count_still_completes(tmp_path, monkeypatch):
+    st = Store(tmp_path / "v.db")
+    s = dict(DEFAULT_SETTINGS)
+    jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    clip(tmp_path / "c.mp4")
+    monkeypatch.setattr(cv2, "VideoCapture", lambda path: _FrameCountZeroCapture(path))
+    jid = jobs.submit(tmp_path / "c.mp4", "c.mp4")
+    job = jobs.wait(jid, timeout=20)
+    assert job["status"] == "done" and job["progress"] == 1.0 and job["plates"] == 1
+    # duration wasn't knowable up front (FRAME_COUNT lied); it's derived at the end from how many
+    # frames were actually grabbed / fps, which should still land close to the real 3s clip.
+    assert abs(job["duration"] - 3.0) < 0.2
+    jobs.shutdown()
+
+
+def test_worker_survives_a_failed_upload_cleanup(tmp_path, monkeypatch):
+    st = Store(tmp_path / "v.db")
+    s = dict(DEFAULT_SETTINGS)
+    jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    real_unlink = Path.unlink
+    calls = {"n": 0}
+
+    def flaky_unlink(self, missing_ok=False):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError("file is locked")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    clip(tmp_path / "c1.mp4")
+    job1 = jobs.wait(jobs.submit(tmp_path / "c1.mp4", "c1.mp4"), timeout=20)
+    assert job1["status"] == "done"  # the job's own outcome isn't affected by a cleanup failure
+    clip(tmp_path / "c2.mp4")
+    job2 = jobs.wait(jobs.submit(tmp_path / "c2.mp4", "c2.mp4"), timeout=20)
+    assert job2["status"] == "done"  # and the worker thread is still alive to run the next job
+    jobs.shutdown()
+
+
+def test_stale_jobs_from_a_previous_process_are_marked_failed(tmp_path):
+    st = Store(tmp_path / "v.db")
+    queued_id = st.add_job("queued.mp4")
+    running_id = st.add_job("running.mp4")
+    st.update_job(running_id, status="running", progress=0.4)
+    s = dict(DEFAULT_SETTINGS)
+    jobs = VideoJobs(st, lambda: Recognizer(FrameIndexReader(), None, None, lambda: s),
+                     AlertService(st, None, [], lambda: s), lambda: s, tmp_path / "uploads")
+    queued_job, running_job = st.get_job(queued_id), st.get_job(running_id)
+    assert queued_job["status"] == "failed" and queued_job["error"] == RESTART_ERROR
+    assert running_job["status"] == "failed" and running_job["error"] == RESTART_ERROR
     jobs.shutdown()
