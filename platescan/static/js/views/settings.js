@@ -467,9 +467,20 @@ export function mount(root) {
   const hookHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'platescan posts each alert here as JSON. Leave it empty to turn the webhook off.');
   describe(hookInput, hookHint.id, hookError.id);
   let hookCommitted = '';
+  // The server's own rule (http or https, with a host), checked here first so a typo
+  // is answered at once instead of by a refused request.
+  const hookProblem = v => {
+    if (!v) return null;
+    let u = null;
+    try { u = new URL(v); } catch { /* not an address at all */ }
+    return u && (u.protocol === 'http:' || u.protocol === 'https:') && u.host ? null
+      : 'The webhook address must start with http:// or https://, like https://example.com/platescan.';
+  };
   async function commitHook() {
     const v = hookInput.value.trim();
     if (v === hookCommitted && hookInput.getAttribute('aria-invalid') !== 'true') return;
+    const problem = hookProblem(v);
+    if (problem) { hookSaved.clear(); setError(hookError, [hookInput], problem); return; }
     const confirmed = await save({ webhook_url: v }, { saved: hookSaved, error: hookError, controls: [hookInput] });
     if (confirmed) hookCommitted = v;
   }
@@ -533,7 +544,8 @@ export function mount(root) {
     const hook = r && r.webhook;
     if (!hook) lines.push(resultLine(null, 'Webhook', 'No address saved, so nothing was sent.'));
     else if (hook[0]) lines.push(resultLine(true, 'Webhook', `Delivered (${hook[1]}).`));
-    else lines.push(resultLine(false, 'Webhook', `Not delivered: ${sentence(hook[1])}`));
+    // "[Errno 61] Connection refused" -> "Connection refused."
+    else lines.push(resultLine(false, 'Webhook', `Not delivered: ${sentence(String(hook[1] || '').replace(/^\[Errno -?\d+\]\s*/, ''))}`));
     lines.push(r && r.macos ? resultLine(true, 'Mac', 'Notification sent.') : resultLine(null, 'Mac', 'Mac notifications are off.'));
     lines.push(resultLine(true, 'This browser', 'A test alert banner is showing at the top.'));
     return lines;
@@ -732,17 +744,20 @@ export function mount(root) {
 
   // ---- vehicle lookup ----------------------------------------------------------------
   const lookupStatus = h('p', { class: 's-lookup' });
+  const lookupHint = h('p', { class: 's-hint' });
   function renderLookup(v) {
     const name = (v && v.provider) || null; // the service's own name, such as Auto.dev
     fill(lookupStatus,
       h('span', { class: `dot ${name ? 'go' : 'fog'}` }),
       h('span', { class: 's-lookup-name' }, name || 'Off'),
       name ? h('span', { class: 'muted' }, 'Looks up make and model for plates in photos you scan on the Scan page. The results show there and are not saved to your history.') : null);
+    // The "how to turn it on" steps only make sense while it is off.
+    lookupHint.textContent = name
+      ? `If ${name} refuses the key or the plan, lookup turns off until platescan restarts.`
+      : 'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.';
   }
   const lookup = group('lookup', 'Vehicle lookup', 'Make and model from an online service.',
-    h('div', { class: 's-row' }, lookupStatus,
-      h('p', { class: 's-hint' },
-        'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.')));
+    h('div', { class: 's-row' }, lookupStatus, lookupHint));
 
   // ---- data export -------------------------------------------------------------------
   const exportsGroup = group('export', 'Data export', 'Your history as files.',

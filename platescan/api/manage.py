@@ -13,7 +13,7 @@ import segno
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from .. import security
+from .. import formats, security
 from ..formats import region_choices
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
@@ -27,9 +27,26 @@ STORAGE_TTL = 30.0  # seconds: walking the media folder on every settings read i
 PRIVATE_SETTINGS = ("access_code",)
 
 
+def _shown(svc, rule: dict) -> dict:
+    """A rule with `display`: an exact plate as every other view writes it (RCKW386 ->
+    RCKW-386, from the plate list or a home-region shape, never changing a character); a
+    pattern with * or ? as typed."""
+    p = rule["pattern"]
+    display = p
+    if not any(ch in p for ch in "*?"):
+        rec = svc.registry.lookup(p) if svc.registry is not None else None
+        if rec is not None:
+            display = rec.plate
+        else:
+            r = formats.resolve(p, (1.0,) * len(p), svc.settings()["home_regions"])
+            display = r.display if r.key == p else p
+    return {**rule, "display": display}
+
+
 @router.get("/api/watchlist")
 def watchlist(request: Request):
-    return services(request).store.list_watch()
+    svc = services(request)
+    return [_shown(svc, w) for w in svc.store.list_watch()]
 
 
 @router.post("/api/watchlist")
@@ -47,7 +64,7 @@ async def add_watch(request: Request):
 
     def add():
         wid = svc.store.add_watch(pattern, label, fuzzy)
-        return next(w for w in svc.store.list_watch() if w["id"] == wid)
+        return _shown(svc, next(w for w in svc.store.list_watch() if w["id"] == wid))
 
     return await run_in_threadpool(add)
 
@@ -70,7 +87,7 @@ async def patch_watch(request: Request, watch_id: int):
     w = await run_in_threadpool(patch)
     if w is None:
         raise HTTPException(404, "No such rule.")
-    return w
+    return _shown(svc, w)
 
 
 @router.delete("/api/watchlist/{watch_id}")

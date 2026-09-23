@@ -263,10 +263,12 @@
 .pd-entry-body { display: grid; gap: 10px; min-width: 0; }
 .pd-read { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .pd-crop {
+  /* One box for every crop, so the chips beside them line up down the timeline. */
   display: block;
-  width: auto;
+  flex: none;
+  width: 84px;
   height: 40px;
-  max-width: 160px;
+  object-fit: contain;
   border-radius: 6px;
   background: var(--road-3);
 }

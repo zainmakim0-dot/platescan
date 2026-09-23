@@ -16,6 +16,9 @@ const WILDCARD = /[*?]/;
 // The server keeps letters, digits, * and ? (upper case); do the same so duplicates are caught here.
 const patternKey = raw => String(raw || '').toUpperCase().replace(/[^\p{L}\p{N}*?]/gu, '');
 
+/** How a rule is written: an exact plate as the server formats it (RCKW-386), a pattern as typed. */
+const shown = rule => rule.display || rule.pattern;
+
 /** A rule's pattern: the plate chip when it names one plate, the pattern text otherwise. */
 function patternView(pattern, size = 'sm') {
   if (!WILDCARD.test(pattern)) return plateChip({ display: pattern, size });
@@ -124,7 +127,7 @@ export function mount(root) {
       labelInput.value = '';
       fuzzyInput.checked = true;
       setPatternError('');
-      formStatus.textContent = `Added ${rule.pattern} to your watchlist.`;
+      formStatus.textContent = `Added ${shown(rule)} to your watchlist.`;
       patternInput.focus();
     } catch (err) {
       if (alive) { setPatternError(sentence(err.message)); patternInput.focus(); }
@@ -212,7 +215,7 @@ export function mount(root) {
       Object.assign(rule, updated);
     } catch (err) {
       if (!alive) return;
-      toast(`${rule.pattern} was not changed: ${err.message}`, { kind: 'error' });
+      toast(`${shown(rule)} was not changed: ${err.message}`, { kind: 'error' });
     } finally {
       release();
     }
@@ -224,7 +227,7 @@ export function mount(root) {
   function toggleCell(rule, field, onWord, offWord, name) {
     const text = h('span', { class: 'wl-toggle-text' });
     const input = guard(h('input', {
-      type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': `${name} for ${rule.pattern}`,
+      type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': `${name} for ${shown(rule)}`,
       'data-focus': `${field}-${rule.id}`,
     }));
     const setText = () => {
@@ -240,7 +243,7 @@ export function mount(root) {
     const d = dialog({
       title: 'Delete this rule?',
       body: [
-        h('div', { class: 'wl-dialog-rule' }, patternView(rule.pattern, 'md'), rule.label ? h('span', null, rule.label) : null),
+        h('div', { class: 'wl-dialog-rule' }, patternView(shown(rule), 'md'), rule.label ? h('span', null, rule.label) : null),
         h('p', null, 'platescan stops alerting on it. Past alerts stay in the history.'),
       ],
       actions: [
@@ -258,7 +261,7 @@ export function mount(root) {
             close();
             const target = next ? rulesBody.querySelector(`[data-focus="delete-${next.id}"]`) : patternInput;
             (target || patternInput).focus();
-            toast(`Deleted the rule for ${rule.pattern}.`, { kind: 'ok' });
+            toast(`Deleted the rule for ${shown(rule)}.`, { kind: 'ok' });
           },
         },
       ],
@@ -269,13 +272,13 @@ export function mount(root) {
 
   function ruleRow(rule) {
     const del = h('button', {
-      type: 'button', class: 'icon-btn sm wl-delete', 'aria-label': `Delete the rule for ${rule.pattern}`,
+      type: 'button', class: 'icon-btn sm wl-delete', 'aria-label': `Delete the rule for ${shown(rule)}`,
       title: 'Delete rule', 'data-focus': `delete-${rule.id}`,
     }, icon('trash'));
     del.addEventListener('click', () => confirmDelete(rule));
     const hits = Number(rule.hits) || 0;
     const row = h('tr', { class: rule.active ? null : 'is-paused' },
-      h('td', { class: 'wl-pattern-cell' }, patternView(rule.pattern)),
+      h('td', { class: 'wl-pattern-cell' }, patternView(shown(rule))),
       h('td', { class: 'wrap wl-label' }, rule.label ? rule.label : h('span', { class: 'muted' }, 'No label')),
       h('td', { class: 'wl-fuzzy-cell', 'data-label': 'Lookalikes' }, toggleCell(rule, 'fuzzy', 'On', 'Off', 'Lookalike reads')),
       h('td', { class: 'wl-active-cell', 'data-label': 'Active' }, toggleCell(rule, 'active', 'Watching', 'Paused', 'Active')),
@@ -373,7 +376,10 @@ export function mount(root) {
     const seen = a.created_at || a.first_seen;
     const label = a.label || (a.watch_id !== null && a.watch_id !== undefined && !a.pattern ? 'Deleted rule' : null);
     const info = [];
-    if (a.pattern) info.push(['Rule', a.pattern]);
+    if (a.pattern) {
+      const rule = (rules || []).find(r => r.pattern === a.pattern);
+      info.push(['Rule', rule ? shown(rule) : a.pattern]);
+    }
     info.push(whereOf(a));
     return h('li', { class: ['wl-alert', a.acked ? 'is-dismissed' : 'is-open'] },
       a.crop_url

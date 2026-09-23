@@ -4,7 +4,7 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  btn, copyText, dialog, fmtDuration, fmtTime, h, icon, isTyping, modKey, pairs, pct, plateChip, swatch, toast, uid,
+  btn, copyText, dialog, fmtDuration, fmtTime, h, icon, isTyping, modKey, pairs, pct, plateChip, sentence, swatch, toast, uid,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -301,7 +301,6 @@ export function mount(root) {
       prepare(item); // scale every photo now: thumbnails show at once, reads wait their turn
       return item;
     });
-    batch.hidden = false;
     select({ kind: 'photo', item: added[0] });
     strip.scrollLeft = strip.scrollWidth;
     updateSummary();
@@ -359,7 +358,10 @@ export function mount(root) {
       item.status = 'done';
       if (res.lookup_error && !lookupWarned) {
         lookupWarned = true;
-        toast(`Vehicle lookup is off: ${res.lookup_error}`, { kind: 'info' });
+        // The server says "Auto.dev: <why>"; name the service once and say what changed.
+        const [service, ...why] = String(res.lookup_error).split(': ');
+        const reason = why.length ? `${service} refused the lookup: ${sentence(why.join(': '))}` : sentence(service);
+        toast(`${reason} Vehicle lookup is off until platescan restarts.`, { kind: 'info', timeout: 9000 });
       }
     } catch (err) {
       if (disposed || isAbort(err)) return;
@@ -437,6 +439,9 @@ export function mount(root) {
     hover = null;
     pinned = null;
     for (const p of photos) p.el.firstElementChild.setAttribute('aria-pressed', String(isSelected(p)));
+    // One photo on the stage needs no strip: its header already names it. The strip shows
+    // with a second photo, or to get back to the photo from a video.
+    batch.hidden = photos.length === 0 || (photos.length === 1 && isSelected(photos[0]));
     renderRecent();
     renderStage();
     if (next.kind === 'video') pollVideo(next.v);

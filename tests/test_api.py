@@ -132,6 +132,18 @@ def test_watchlist_and_alert_flow(app_svc):
     assert c.post("/api/watchlist", json={"pattern": ""}).status_code == 400
 
 
+def test_watchlist_rules_carry_display(app_svc):
+    c, s = app_svc
+    listed = c.post("/api/watchlist", json={"pattern": "axjl595"}).json()     # on the plate list
+    shaped = c.post("/api/watchlist", json={"pattern": "RCKW386"}).json()     # an Ontario shape
+    odd = c.post("/api/watchlist", json={"pattern": "0BC123"}).json()         # never repaired
+    wild = c.post("/api/watchlist", json={"pattern": "LVJY*"}).json()
+    assert (listed["display"], shaped["display"], odd["display"], wild["display"]) == \
+        ("AXJL-595", "RCKW-386", "0BC123", "LVJY*")
+    assert {w["pattern"]: w["display"] for w in c.get("/api/watchlist").json()}["RCKW386"] == "RCKW-386"
+    assert c.patch(f"/api/watchlist/{shaped['id']}", json={"active": False}).json()["display"] == "RCKW-386"
+
+
 def test_live_session_confirms(app_svc):
     c, s = app_svc
     new = []

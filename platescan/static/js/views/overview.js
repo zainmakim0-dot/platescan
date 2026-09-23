@@ -4,7 +4,7 @@
 // the page is a single welcome panel instead.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { btn, emptyState, fmtTime, h, icon, pairs, pct, readChip, svg, timeAgo, toast } from '../ui.js';
+import { btn, emptyState, fmtTime, h, icon, pairs, pct, plateChip, readChip, svg, timeAgo, toast } from '../ui.js';
 
 const RANGES = [
   { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
@@ -343,7 +343,7 @@ export function mount(root, params = {}) {
         h('p', null, 'Every plate platescan reads lands here, next to the photo it came from, so you can check it at a glance.'),
         h('div', { class: 'actions' },
           btn({ label: 'Scan a photo', kind: 'primary', icon: 'scan', href: '/scan' }),
-          btn({ label: 'Add a camera', kind: 'primary', icon: 'camera', href: '/cameras' }))),
+          btn({ label: 'Add a camera', icon: 'camera', href: '/cameras' }))),
       h('aside', { class: 'ov-key', 'aria-labelledby': 'ov-key-h' },
         h('h3', { id: 'ov-key-h' }, 'Reading a plate'),
         plateChip({ display: 'ABCD-123', chars: [0.99, 0.99, 0.98, 0.99, 0.99, 0.9, 0.62], size: 'md' }),

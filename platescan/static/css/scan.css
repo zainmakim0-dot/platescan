@@ -210,18 +210,18 @@
 }
 .v-scan .read.is-hi .read-num { border-color: transparent; background: var(--amber-fill); color: var(--amber-ink); }
 .v-scan .read-crop {
+  /* One box for every crop (they come in many shapes), so rows keep one rhythm. */
   grid-area: crop;
   display: block;
   width: 120px;
-  height: auto;
+  height: 64px;
   border-radius: 6px;
   background: var(--road-3);
-  object-fit: cover;
+  object-fit: contain;
 }
 .v-scan .read-crop.none {
   display: grid;
   place-items: center;
-  height: 48px;
   color: var(--fog);
   font-size: 13px;
 }
