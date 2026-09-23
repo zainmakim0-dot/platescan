@@ -1,0 +1,212 @@
+"""Cameras and sessions: turn watcher tracks into stored visits, run many cameras, and
+serve browser-webcam frames through the same tracker."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+import cv2
+
+from .watcher import Watcher
+
+log = logging.getLogger("platescan")
+
+
+class VisitRecorder:
+    """Watcher callbacks -> events. One event per visit: a plate that comes back to the same
+    camera within `revisit_gap_s` of its last sighting extends the earlier event."""
+
+    def __init__(self, store, recognizer, alerts, settings, source: str = "camera", camera_id=None,
+                 job_id=None, time_base: float | None = None) -> None:
+        self.store, self.recognizer, self.alerts, self.settings = store, recognizer, alerts, settings
+        self.source, self.camera_id, self.job_id, self.time_base = source, camera_id, job_id, time_base
+        self.created: list[int] = []
+
+    def _t(self, now: float) -> float:
+        return self.time_base + now if self.time_base is not None else now
+
+    def confirm(self, track, result, frame, now) -> int:
+        when = self._t(now)
+        first = self._t(track.first_seen)
+        gap = float(self.settings().get("revisit_gap_s", 600))
+        prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
+        if prev is not None and self.source != "video":
+            self.store.update_event(prev["id"], last_seen=when, frames=prev["frames"] + track.frames)
+            ev = self.store.get_event(prev["id"])
+            self.alerts.event(ev, "update")
+            return prev["id"]
+        video_ts = track.first_seen if self.time_base is not None else None
+        [eid] = self.recognizer.save(self.store, [result], frame, self.source, when=first,
+                                     camera_id=self.camera_id, job_id=self.job_id, video_ts=video_ts)
+        self.store.update_event(eid, last_seen=when, frames=track.frames,
+                                direction=track.direction(frame.shape[1]))
+        self.created.append(eid)
+        ev = self.store.get_event(eid)
+        self.alerts.event(ev, "new")
+        self.alerts.check(ev, result.read.chars, [c["plate"] for c in result.candidates])
+        return eid
+
+    def update(self, track, now) -> None:
+        # last_seen is when the plate was last actually seen, not when this callback fired
+        # (on_leave fires forget_after seconds later, and stop() fires on wall-clock time).
+        if track.event_id is None:
+            return
+        self.store.update_event(track.event_id, last_seen=self._t(track.last_seen), frames=track.frames,
+                                direction=track.direction(track.frame_w or 1))
+
+    def leave(self, track, now) -> None:
+        if track.event_id is None:
+            return
+        self.update(track, track.last_seen)
+        ev = self.store.get_event(track.event_id)
+        if ev:
+            self.alerts.event(ev, "update")
+
+
+def probe_source(source: str, timeout: float = 5.0) -> dict:
+    out = {"ok": False, "width": 0, "height": 0, "error": "timed out"}
+
+    def run():
+        src = int(source) if str(source).isdigit() else source
+        cap = cv2.VideoCapture(src)
+        try:
+            if not cap.isOpened():
+                out["error"] = f"cannot open {source!r}"
+                return
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                out["error"] = "opened, but no frame arrived"
+                return
+            out.update(ok=True, width=int(frame.shape[1]), height=int(frame.shape[0]), error=None)
+        finally:
+            cap.release()
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    return out
+
+
+class CameraManager:
+    def __init__(self, store, make_recognizer, alerts, settings) -> None:
+        self.store, self.make_recognizer, self.alerts, self.settings = store, make_recognizer, alerts, settings
+        self._watchers: dict[int, Watcher] = {}
+        self._lock = threading.Lock()
+
+    def _build(self, cam: dict) -> Watcher:
+        cfg = cam.get("config") or {}
+        rec = self.make_recognizer()
+        vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "camera", cam["id"])
+        return Watcher(cam["source"], rec, name=cam["name"], loop=cam["loop"],
+                       max_fps=float(cfg.get("max_fps", 8.0)), zone=cfg.get("zone"),
+                       min_plate_px=int(cfg.get("min_plate_px", 0)),
+                       on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+
+    def start(self, camera_id: int) -> None:
+        cam = self.store.get_camera(camera_id)
+        if cam is None:
+            return
+        self.stop(camera_id)
+        w = self._build(cam)
+        with self._lock:
+            self._watchers[camera_id] = w
+        w.start()
+
+    def stop(self, camera_id: int) -> None:
+        with self._lock:
+            w = self._watchers.pop(camera_id, None)
+        if w is not None:
+            w.stop()
+
+    def restart(self, camera_id: int) -> None:
+        self.start(camera_id)
+
+    def start_all(self) -> None:
+        for cam in self.store.list_cameras():
+            if cam["enabled"]:
+                try:
+                    self.start(cam["id"])
+                except Exception:
+                    log.exception("camera %s failed to start", cam["name"])
+
+    def shutdown(self) -> None:
+        for cid in list(self._watchers):
+            self.stop(cid)
+
+    def add(self, name: str, source: str, loop: bool = False, enabled: bool = True, config=None) -> dict:
+        cid = self.store.add_camera(name, source, loop=loop, enabled=enabled, config=config)
+        if enabled:
+            self.start(cid)
+        return self.store.get_camera(cid)
+
+    def update(self, camera_id: int, **fields) -> dict | None:
+        self.store.update_camera(camera_id, **fields)
+        cam = self.store.get_camera(camera_id)
+        if cam is None:
+            return None
+        if cam["enabled"]:
+            self.restart(camera_id)
+        else:
+            self.stop(camera_id)
+        return cam
+
+    def remove(self, camera_id: int) -> bool:
+        self.stop(camera_id)
+        return self.store.delete_camera(camera_id)
+
+    def watcher(self, camera_id: int) -> Watcher | None:
+        with self._lock:
+            return self._watchers.get(camera_id)
+
+    def states(self) -> list[dict]:
+        out = []
+        for cam in self.store.list_cameras():
+            w = self.watcher(cam["id"])
+            st = w.state() if w else {"running": False, "connected": False, "frames": 0, "skipped": 0, "fps": 0.0,
+                                      "frame_ms": 0.0, "error": None, "width": 0, "height": 0, "in_view": []}
+            out.append({**cam, **st, "name": cam["name"], "source": cam["source"]})
+        return out
+
+
+class LiveSessions:
+    """Browser webcam frames, one tracker per tab, same confirmation rules as a camera."""
+
+    def __init__(self, make_recognizer, store, alerts, settings, ttl: float = 60.0) -> None:
+        self.make_recognizer, self.store, self.alerts, self.settings, self.ttl = make_recognizer, store, alerts, settings, ttl
+        self._sessions: dict[str, tuple[Watcher, VisitRecorder, list[float], threading.Lock]] = {}
+        self._lock = threading.Lock()
+        self._rec = None
+
+    def _get(self, sid: str, now: float):
+        with self._lock:
+            s = self._sessions.get(sid)
+            if s is None:
+                if self._rec is None:
+                    self._rec = self.make_recognizer()
+                vr = VisitRecorder(self.store, self._rec, self.alerts, self.settings, "live", None)
+                w = Watcher(f"live-{sid}", self._rec, gate=False, min_frames=3, forget_after=2.0,
+                            publish=False, on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+                s = (w, vr, [now], threading.Lock())
+                self._sessions[sid] = s
+            s[2][0] = now
+            return s
+
+    def frame(self, session_id: str, image, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        w, vr, _, lock = self._get(session_id, now)
+        with lock:  # process_frame is single-caller; a tab can have two requests in flight
+            before = len(vr.created)
+            t0 = time.perf_counter()
+            w.process_frame(image, now=now)
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+        new = [self.store.get_event(i) for i in vr.created[before:]]
+        return {"in_view": w.state()["in_view"], "new_events": [e for e in new if e], "ms": ms}
+
+    def expire(self, now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        with self._lock:
+            dead = [k for k, (_, _, seen, _) in self._sessions.items() if now - seen[0] > self.ttl]
+            for k in dead:
+                self._sessions.pop(k)
+        return len(dead)
