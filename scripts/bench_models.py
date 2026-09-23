@@ -1,6 +1,7 @@
 """Compare detector / OCR model pairs on the degradation set and the demo videos.
 
-usage: uv run python scripts/bench_models.py [--pairs det:ocr ...] [--videos] [--photo-only]
+usage: uv run python scripts/bench_models.py [--pairs det:ocr ...] [--photo-only]
+                                             [--providers auto|cpu|coreml] [--confident X]
 
 Prints, per pair: raw and list-snapped accuracy on the degraded stills (robust + tiled, the
 photo path), mean ms per still, and mean ms per plain frame read (the live path).
@@ -39,8 +40,8 @@ DEFAULT_PAIRS = [
 ]
 
 
-def bench_pair(det: str, ocr: str, reg: CsvRegistry, photo_only: bool) -> dict:
-    reader = engine.PlateReader(min_confidence=0.0, detector=det, ocr=ocr)
+def bench_pair(det: str, ocr: str, reg: CsvRegistry, photo_only: bool, providers: str = "auto") -> dict:
+    reader = engine.PlateReader(min_confidence=0.0, detector=det, ocr=ocr, providers=providers)
     reader.load()
     ok = snap = n = 0
     ms_still = 0.0
@@ -78,12 +79,17 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pairs", nargs="*", default=DEFAULT_PAIRS)
     ap.add_argument("--photo-only", action="store_true")
+    ap.add_argument("--providers", default=getattr(engine, "PROVIDERS", "auto"))
+    ap.add_argument("--confident", type=float, help="override PlateReader.CONFIDENT (robust ladder)")
     args = ap.parse_args()
+    if args.confident is not None:
+        engine.PlateReader.CONFIDENT = args.confident
     reg = CsvRegistry(ROOT / "data" / "plates.csv")
+    print(f"providers={args.providers} CONFIDENT={engine.PlateReader.CONFIDENT}")
     print(f"{'detector':38} {'ocr':24} {'raw':>6} {'+list':>6} {'ms/still':>9} {'ms/frame':>9}")
     for pair in args.pairs:
         det, ocr = pair.split(":")
-        r = bench_pair(det, ocr, reg, args.photo_only)
+        r = bench_pair(det, ocr, reg, args.photo_only, args.providers)
         print(f"{det:38} {ocr:24} {r['raw']:6.1%} {r['list']:6.1%} {r['ms_still']:9.0f} {r['ms_frame']:9.1f}", flush=True)
         print(f"   misses: {' '.join(r['misses'][:40])}", flush=True)
 

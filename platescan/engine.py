@@ -11,8 +11,13 @@ import numpy as np
 
 from .normalize import clean_plate, confidence_score
 
-DETECTOR = "yolo-v9-t-384-license-plate-end2end"
-OCR = "cct-xs-v1-global-model"
+# Chosen by measurement: docs/superpowers/plans/model-choice.md has the tables and the rule.
+# PHOTO: highest real-photo accuracy in photo mode (tiled + robust).
+# FRAME: highest plain-mode accuracy at <= 25 ms per image (live cameras).
+PHOTO_MODELS = ("yolo-v9-t-384-license-plate-end2end", "cct-s-v2-global-model")
+FRAME_MODELS = ("yolo-v9-t-384-license-plate-end2end", "cct-s-v2-global-model")
+PROVIDERS = "auto"  # detector on CoreML when available, OCR on CPU (PlateReader._provider_lists)
+DETECTOR, OCR = PHOTO_MODELS  # kept for callers that import the old names
 
 
 @dataclass(frozen=True)
@@ -171,18 +176,31 @@ class PlateReader:
             import onnxruntime as ort
             from fast_alpr import ALPR
 
-            prov = {"auto": None, "cpu": ["CPUExecutionProvider"],
-                    "coreml": ["CoreMLExecutionProvider", "CPUExecutionProvider"]}[self.providers]
+            det_prov, ocr_prov = self._provider_lists(self.providers)
             opts = None
             if self.threads:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = self.threads
                 opts.inter_op_num_threads = 1
             self._alpr = ALPR(detector_model=self.detector, ocr_model=self.ocr,
-                              detector_providers=prov, ocr_providers=prov,
+                              detector_providers=det_prov, ocr_providers=ocr_prov,
                               detector_sess_options=opts, ocr_sess_options=opts)
             from .ocr import BatchOcr
             self._ocr = BatchOcr(self._alpr.ocr.ocr_model)
+
+    @staticmethod
+    def _provider_lists(providers: str) -> tuple[list[str] | None, list[str]]:
+        """(detector, OCR) execution providers; None means onnxruntime's default (CoreML
+        first on a Mac).
+
+        "auto" puts only the detector on CoreML. Its input is a fixed size, and it runs 3-4x
+        faster there. The OCR stays on CPU. The OCR batch is one crop per plate, and CoreML
+        rebuilds the model every time that batch size changes. That takes about 3 s for
+        cct-s-v2, and CoreML is no faster than CPU even at a fixed batch size
+        (docs/superpowers/plans/model-choice.md)."""
+        cpu = ["CPUExecutionProvider"]
+        coreml = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+        return {"auto": (None, cpu), "cpu": (cpu, cpu), "coreml": (coreml, coreml)}[providers]
 
     CONFIDENT = 0.90
 
@@ -330,6 +348,15 @@ class PlateReader:
                 continue
             reads.append(PlateRead(o.text, conf, box, o.chars, o.country, o.country_conf, o.alts))
         return reads
+
+
+def make_reader(kind: str = "photo", min_confidence: float = 0.0, threads: int = 2) -> PlateReader:
+    """A reader with the measured defaults: `kind` is "photo" (stills) or "frame" (live video)."""
+    if kind not in ("photo", "frame"):
+        raise ValueError(f"kind must be 'photo' or 'frame', not {kind!r}")
+    det, ocr = PHOTO_MODELS if kind == "photo" else FRAME_MODELS
+    return PlateReader(min_confidence=min_confidence, detector=det, ocr=ocr,
+                       providers=PROVIDERS, threads=threads)
 
 
 class FrameVoter:

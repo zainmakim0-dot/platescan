@@ -37,7 +37,23 @@ def run(path: str, reader: PlateReader, reg: CsvRegistry) -> None:
 
 
 if __name__ == "__main__":
-    reader = PlateReader(min_confidence=0.3); reader.load()
+    import argparse
+
+    from platescan import engine
+    ap = argparse.ArgumentParser()
+    ap.add_argument("videos", nargs="*", default=["samples/lot.mp4", "samples/driving.mp4", "samples/driving_night.mp4"])
+    ap.add_argument("--pair", help="det:ocr (default: engine.FRAME_MODELS, the live-camera pair)")
+    ap.add_argument("--providers", help="auto|cpu|coreml (default: engine.PROVIDERS)")
+    ap.add_argument("--confident", type=float, help="override PlateReader.CONFIDENT (robust ladder)")
+    args = ap.parse_args()
+    if args.confident is not None:
+        engine.PlateReader.CONFIDENT = args.confident
+    det, ocr = args.pair.split(":") if args.pair else engine.FRAME_MODELS
+    providers = args.providers or engine.PROVIDERS
+    # same settings as make_reader("frame", min_confidence=0.3)
+    reader = PlateReader(min_confidence=0.3, detector=det, ocr=ocr, providers=providers, threads=2)
+    reader.load()
+    print(f"{det} + {ocr}  providers={providers}  CONFIDENT={PlateReader.CONFIDENT}")
     reg = CsvRegistry("data/plates.csv")
-    for p in sys.argv[1:] or ["samples/lot.mp4", "samples/driving.mp4", "samples/driving_night.mp4"]:
+    for p in args.videos:
         run(p, reader, reg)

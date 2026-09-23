@@ -6,7 +6,7 @@ The images are not in the repo (AGPL, benchmark use only). Fetch them once with:
     git -C data/bench/openalpr sparse-checkout set endtoend/us endtoend/eu
 
 usage: uv run python scripts/bench_real.py [--pairs det:ocr ...] [--providers auto|cpu|coreml]
-                                           [--mode plain|photo] [--limit N]
+                                           [--mode plain|photo] [--limit N] [--calibration]
 
 A photo counts as correct when any plate read in it equals the labelled plate.
 """
@@ -56,6 +56,23 @@ def run(reader: "engine.PlateReader", items, mode: str) -> tuple[int, float, lis
     return ok, ms / max(1, len(items)), misses
 
 
+def calibration(reader: "engine.PlateReader", items) -> None:
+    """How far to trust the OCR's confidence: for each threshold, the share of photos whose
+    best plain read reaches it and how often those reads are right. Compare OCR models here
+    before reusing PlateReader.CONFIDENT (the robust ladder's "good enough" bar)."""
+    rows = []
+    for img_path, truth in items:
+        reads = reader.read(cv2.imread(str(img_path)))
+        if reads:
+            rows.append((reads[0].confidence, clean_plate(reads[0].text) == truth))
+    for t in (0.80, 0.85, 0.90, 0.95):
+        above = [ok for c, ok in rows if c >= t]
+        below = [ok for c, ok in rows if c < t]
+        print(f"   conf>={t:.2f}: {len(above) / max(1, len(rows)):5.1%} of best reads, "
+              f"{sum(above) / max(1, len(above)):5.1%} right; below: {len(below):3} reads, "
+              f"{sum(below) / max(1, len(below)):5.1%} right", flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pairs", nargs="*", default=[f"{engine.DETECTOR}:{engine.OCR}"])
@@ -64,6 +81,7 @@ def main() -> None:
     ap.add_argument("--limit", type=int)
     ap.add_argument("--sets", nargs="*", default=["us", "eu"])
     ap.add_argument("--show-misses", action="store_true")
+    ap.add_argument("--calibration", action="store_true", help="also print confidence calibration")
     args = ap.parse_args()
     sets = {s: load_set(s, args.limit) for s in args.sets}
     print(f"mode={args.mode} providers={args.providers}")
@@ -83,6 +101,8 @@ def main() -> None:
         print(f"{det:38} {ocr:24} " + " ".join(f"{c:>14}" for c in cols) + f" {total_ms / max(1, n):8.1f}", flush=True)
         if args.show_misses:
             print("   " + " ".join(all_misses), flush=True)
+        if args.calibration:
+            calibration(reader, [it for items in sets.values() for it in items])
 
 
 if __name__ == "__main__":
