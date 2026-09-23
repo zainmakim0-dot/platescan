@@ -1,45 +1,74 @@
 # Camera watcher CPU and video accuracy (Plan 2, Task 8)
 
 Measured on 2026-09-22 on an Apple M4 (10 cores, 32 GB), macOS 26.5.2, onnxruntime 1.30.0,
-OpenCV 5.0.0. "Old" is `platescan/watch.py` from branch `main` (`t-384` + `cct-xs-v1`,
-fast-alpr's default providers, so CoreML for both models, and ONNX Runtime's default thread
-count). "New" is `platescan/watcher.py` on `overhaul` with `make_reader("frame")`
-(`t-384` on CoreML + `cct-xs-v2` on CPU, 2 threads), the motion gate at its default
-threshold of 0.004, and the four watcher tuning items below.
+OpenCV 5.0.0.
+
+- **Old** is `platescan/watch.py` from branch `main`:
+  - models: `t-384` + `cct-xs-v1`
+  - providers: fast-alpr's defaults, so CoreML runs both models
+  - threads: ONNX Runtime's default count
+- **New** is `platescan/watcher.py` on `overhaul`, as of commit `4707ca9`:
+  - reader: `make_reader("frame")`, which runs `t-384` on CoreML and `cct-xs-v2` on the CPU
+    with 2 threads
+  - the four watcher tuning items and review fix round 1 (both described below)
+  - the motion gate's default threshold, which is now **0.01**
 
 ## Result
 
 | acceptance check | result |
 |---|---|
-| CPU per video-second on `lot.mp4` looped 3 times is at least 80% lower than old | **met**: 0.53 to 0.83 s/s new against 7.07 to 8.24 s/s old, 88% to 94% lower in every pairing (median runs: 0.555 against 7.807, 93% lower) |
-| each video confirms at least 9/10 | **met**: 9/10 on all three, for old and new alike |
+| CPU per video-second on `lot.mp4` looped 3 times is at least 80% lower than old | **met at gate threshold 0.01**. New runs measured 0.295 to 0.427 s/s. The session's 19 old runs measured 6.104 to 9.375 s/s, including the 6.185 run under a load of 17.8 → 39.3. The worst new run against the lowest old run (0.427 against 6.104) is still 93.0% lower. Every interleaved pairing is 95.1% to 96.2% lower. |
+| each video confirms at least 9/10 | **met**: 9/10 on all three videos, for old and new alike, at every threshold tried |
 | no wrong confirmations beyond `AXJL555` → `AXJL595` | **met**: that list snap on `lot.mp4` is the only wrong plate, for old and new alike |
-| `MotionGate.threshold` tuning | not needed; 0.004 is the only value tried |
+| `MotionGate.threshold` tuning | Tried 0.004, then 0.006, then 0.01. Only 0.01 meets the target in every pairing, so 0.01 is now the default. |
 
-Before the tuning items the new watcher only managed 1.87 to 2.69 s/s on the same test,
-65% to 75% lower than old, which misses the target. The items, especially counting read
-passes rather than sightings, are what got it to the target.
+Every threshold tried, on `lot.mp4` looped 3 times, with old and new runs interleaved. Each
+"reduction" compares a new run with the old run beside it.
+
+| gate threshold | new cpu s/s (3 runs) | old cpu s/s (3 runs) | reduction per pairing | worst new run against the lowest old run (6.104) | reads | skipped | confirmed |
+|---|---|---|---|---|---|---|---|
+| 0.004 (the old default) | 1.231 / 1.584 / 1.809 | 7.222 / 8.666 / 7.567 | 83.0% / 81.7% / **76.1%** | **70.4%** | 244 | 32% | 9/10 |
+| 0.006 | 1.212 / 1.624 / 1.265 | 7.558 / 7.669 / 9.247 | 84.0% / **78.8%** / 86.3% | **73.4%** | 168 | 53% | 9/10 |
+| 0.01 (the new default) | 0.427 / 0.359 / 0.384 | 8.888 / 9.163 / 9.375 | 95.2% / 96.1% / 95.9% | 93.0% | 54 | 85% | 9/10 |
+| 0.01, final run at defaults | 0.295 / 0.339 / 0.405 | 6.631 / 8.988 / 8.300 | 95.6% / 96.2% / 95.1% | 93.4% | 54 | 85% | 9/10 |
+
+**Why 0.01 is safe:**
+
+- At 0.004 and 0.006, the gate woke about 7 and 3 times per 12 s play of the static lot.
+- Each wake-up changed only 0.41% to 0.74% of the 160 px frame, as scattered pixels across
+  its whole width. That is flicker, not a moving object.
+- Every such wake-up forces a full-rate read until each plate in view is seen again. An
+  intermittently read plate can take a few seconds to be seen again.
+- A car close enough to read covers well over 1% of the frame as it moves, so 0.01 still
+  wakes the gate for real arrivals and departures.
+- Departures that slip past the gate are still caught by the re-verify misses.
 
 ## How it was measured
 
 `scripts/bench_video.py` feeds every frame of a video to `Watcher.process_frame` on the
-video's own clock. `--loops N` plays the video N times back to back on one continuous clock,
-so the static lot reaches its steady state. `--old DIR` drives the old watcher instead, set up
-exactly as `main` ran it: a robust read of every frame and a JPEG encoded for every frame.
-`--publish` makes the new watcher encode its MJPEG frame the way a live camera does. The old
-watcher always does this.
+video's own clock. Its options:
 
-`cpu` is `time.process_time()` measured around each `process_frame` call. This covers every
-thread in the process, and video decoding is left out. It is divided by the video's length
-in seconds, so above 1.0 the watcher needs more than one core to keep up at this frame rate.
+- `--loops N` plays the video N times back to back on one continuous clock, so the static
+  lot reaches its steady state.
+- `--old DIR` drives the old watcher instead, set up exactly as `main` ran it: a robust read
+  of every frame and a JPEG encoded for every frame.
+- `--publish` makes the new watcher encode its MJPEG frame the way a live camera does. The
+  old watcher always does this.
+- Without `--threshold`, the new watcher uses the Watcher's default gate threshold, which is
+  what a camera uses. The bench prints the value in effect.
+
+`cpu` is `time.process_time()` measured around each `process_frame` call. It covers every
+thread in the process and leaves out video decoding. It is divided by the video's length in
+seconds, so above 1.0 the watcher needs more than one core to keep up at this frame rate.
 Both watchers read every frame of the file: 10 fps for `lot.mp4` and 15 fps for the driving
 videos. A live camera is capped at 8 fps (new) or 12 fps (old).
 
 ```bash
 mkdir -p /tmp/platescan-old && git archive main platescan | tar -x -C /tmp/platescan-old
-uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish          # new, CPU
+uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish                  # new, CPU
 uv run python scripts/bench_video.py --old /tmp/platescan-old samples/lot.mp4 --loops 3   # old, CPU
-uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish --no-gate  # new, gate off
+uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish --threshold 0.004  # a trial value
+uv run python scripts/bench_video.py samples/lot.mp4 --loops 3 --publish --no-gate        # new, gate off
 uv run python scripts/bench_video.py samples/lot.mp4 samples/driving.mp4 samples/driving_night.mp4
 uv run python scripts/bench_video.py --old /tmp/platescan-old samples/lot.mp4 samples/driving.mp4 samples/driving_night.mp4
 ```
@@ -47,83 +76,78 @@ uv run python scripts/bench_video.py --old /tmp/platescan-old samples/lot.mp4 sa
 **Load caveat:**
 
 - Other agents were running tests, dev servers and benchmarks at the same time. The 1-minute
-  load average ranged from 3 to 27 during these runs.
-- `process_time` is less sensitive to load than wall time, but it is not immune to it: the
-  same new run measured anywhere from 0.53 to 0.83 s/s.
-- Old and new runs were interleaved so both saw the same load. Every pairing clears the
-  target, including the worst new run against the best old run (0.833 against 7.071, 88%).
+  load average ranged from 3 to 44 during these runs.
+- `process_time` is less sensitive to load than wall time, but it is not immune to it. The
+  same code at 0.004 measured anywhere from 1.11 to 1.81 s/s.
+- Old and new runs were interleaved so both saw the same load.
+- The results above therefore come in two forms: per interleaved pairing, and the worst new
+  run against the lowest of all 19 old runs in the session. The lowest was 6.104 s/s, next
+  6.185 s/s, which was measured under a load of 17.8 → 39.3.
 - `process_time` does not count work done on the Neural Engine or GPU, or in other
-  processes. This favors the old watcher, which runs its OCR on CoreML as well. The
-  system's `ANECompilerService` gained about 1.4 s of CPU time per run for old and new
-  alike. The one exception, 17 s during an old run, coincided with a load spike from other
-  agents.
+  processes. This favors the old watcher, which also runs its OCR on CoreML.
+  - The system's `ANECompilerService` gained 1.3 to 2.9 s of CPU time per run, for old and
+    new alike.
+  - The exceptions were 6 to 17 s during a few runs, all during load spikes from other
+    agents. This service is shared with the rest of the machine, so these gains can't be
+    fully attributed to the benchmark.
+- Commit `399fb59` from another agent (watcher labels and `in_view` fields) landed at 23:02
+  local time, partway through the 0.004 rounds. It only touches drawing and the state
+  output, so its effect on CPU is negligible.
 
-## CPU: `lot.mp4` looped 3 times (360 frames, 36 s of video)
+## CPU at the final defaults: `lot.mp4` looped 3 times (360 frames, 36 s of video)
 
 Interleaved, in the order shown. "Per play" splits the CPU figure across the three plays of
 the video. The first play includes the start-up reads that confirm the ten plates.
 
 | round | load (1 min) | watcher | ms/frame | cpu s/s | per play | skipped | reads | reduction |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 7.0 | new | 20.9 | **0.555** | 0.634 / 0.575 / 0.457 | 69% | 112 | |
-| 1 | 6.7 → 21.8 | old | 118.1 | **7.807** | 8.060 / 7.548 / 7.815 | 0% | 360 | 92.9% |
-| 2 | 21.8 | new | 19.6 | **0.528** | 0.690 / 0.462 / 0.433 | 69% | 112 | |
-| 2 | 20.5 → 15.7 | old | 110.7 | **8.238** | 8.164 / 8.357 / 8.193 | 0% | 360 | 93.6% |
-| 3 | 15.7 | new | 23.2 | **0.614** | 0.814 / 0.525 / 0.503 | 69% | 112 | |
-| 3 | 14.4 → 27.0 | old | 130.7 | **7.071** | 8.114 / 7.192 / 5.908 | 0% | 360 | 91.3% |
-| later | 13.6 → 18.3 | new | 39.5 | **0.833** | 1.240 / 0.666 / 0.592 | 69% | 112 | 88.2% against the lowest old |
+| 1 | 7.4 | new | 10.9 | **0.295** | 0.809 / 0.043 / 0.032 | 85% | 54 | |
+| 1 | 7.0 → 19.9 | old | 135.3 | **6.631** | 7.153 / 7.156 / 5.584 | 0% | 360 | 95.6% |
+| 2 | 19.9 | new | 12.5 | **0.339** | 0.951 / 0.037 / 0.029 | 85% | 54 | |
+| 2 | 18.9 → 19.7 | old | 141.5 | **8.988** | 8.791 / 9.035 / 9.137 | 0% | 360 | 96.2% |
+| 3 | 19.7 | new | 15.3 | **0.405** | 1.128 / 0.049 / 0.039 | 85% | 54 | |
+| 3 | 20.6 → 20.4 | old | 149.8 | **8.300** | 7.918 / 8.728 / 8.254 | 0% | 360 | 95.1% |
+| — | 20.4 | new, gate off | 231.5 | 4.095 | 4.004 / 3.960 / 4.320 | 0% | 360 | |
 
-For reference, from the same session:
+In the steady state (plays 2 and 3), the new watcher at 0.01 makes only its re-verify reads,
+one per `reverify_s`. That costs about 0.03 to 0.05 CPU s per video-second.
 
-| variant | load | cpu s/s | skipped | reads | confirmed |
-|---|---|---|---|---|---|
-| new, gate off (`--no-gate`) | 27.0 | 2.594 | 0% | 360 | 9/10 |
-| new before the tuning items (HEAD `019bd0c`), first run | 7.6 → 17.8 | 2.688 | 24% | 274 | 9/10 |
-| new before the tuning items (HEAD `019bd0c`), rerun | 19.5 → 15.4 | 1.872 | 24% | 274 | 9/10 |
-| new with items a to d only (before the after-motion part of item b) | 3.4 to 16.6 | 1.052 / 1.150 / 1.297 | 32% | 246 | 9/10 |
-| old, first run (heavy load) | 17.8 → 39.3 | 6.185 | 0% | 360 | 9/10 |
+**History of the new watcher on this test** (all at gate threshold 0.004 unless stated):
 
-**Where the new watcher still reads, per 12 s play.** Each read is classified by the
-watcher's state just before it:
+| version | cpu s/s | reads | skipped |
+|---|---|---|---|
+| before the tuning items (HEAD `019bd0c`) | 1.87 to 2.69 | 274 | 24% |
+| with tuning items a to d | 1.05 to 1.30 | 246 | 32% |
+| items a to d, plus the rule that expired settled unconfirmed tracks unread after motion (`38c4602`); reverted in fix round 1 | 0.53 to 0.83 | 112 | 69% |
+| fix round 1 at 0.004 | 1.11 to 1.81 | 244 | 32% |
+| fix round 1 at 0.006 | 1.21 to 1.62 | 168 | 53% |
+| fix round 1 at 0.01 (final) | 0.30 to 0.43 | 54 | 85% |
 
-| play | reads (of 120 frames) | gate saw motion | still, waiting to see a confirmed plate again | still, an unconfirmed track settling | re-verify only |
-|---|---|---|---|---|---|
-| 1 | 42 | 15 | 11 | 16 | 0 |
-| 2 | 35 | 7 | 20 | 8 | 0 |
-| 3 | 35 | 7 | 20 | 8 | 0 |
-
-- `lot.mp4` has a few moving frames in every play, and the loop seam adds one more. After
-  each of them, every confirmed plate has to be seen again before stillness vouches for it.
-  This is by design, so that a car that left while the scene was moving is noticed.
-- Intermittently detected plates, `RHNP855` above all, take several reads to be seen again.
-- The motion also produces new garbled tracks (`1LFW824`, `MXR113`), which get their settle
-  passes.
-- Motion comes every few seconds, so `reverify_s` (5 s) never runs out on its own. The pure
-  re-verify pace would be 2.4 reads per play, and a real lot with less motion should come
-  closer to it than this demo video does.
-
-## Accuracy: every video, one play each
+## Accuracy: every video, one play each, final defaults
 
 | video | watcher | load | ms/frame | cpu s/s | skipped | reads | confirmed | wrong | missed |
 |---|---|---|---|---|---|---|---|---|---|
-| lot.mp4 | new | 18.6 | 30.3 | 0.798 | 65% | 42 | **9/10** | AXJL595 (list snap) | AXJL555 |
-| driving.mp4 | new | 18.6 | 66.2 | 2.773 | 0% | 120 | **9/10** | none | AXJL555 |
-| driving_night.mp4 | new | 18.6 | 72.7 | 3.081 | 0% | 120 | **9/10** | none | AXJL555 |
-| lot.mp4 | old | 14.3 | 105.0 | 7.883 | 0% | 120 | 9/10 | AXJL595 (list snap) | AXJL555 |
-| driving.mp4 | old | 14.3 | 69.8 | 8.164 | 0% | 120 | 9/10 | none | AXJL555 |
-| driving_night.mp4 | old | 14.3 | 73.2 | 8.212 | 0% | 120 | 9/10 | none | AXJL555 |
-| lot.mp4 | new before the tuning items | 15.4 | 81.8 | 2.028 | 17% | 100 | 9/10 | AXJL595 (list snap) | AXJL555 |
-| driving.mp4 | new before the tuning items | 15.4 | 91.5 | 3.433 | 0% | 120 | 9/10 | none | AXJL555 |
-| driving_night.mp4 | new before the tuning items | 15.4 | 58.9 | 2.629 | 0% | 120 | 9/10 | none | AXJL555 |
+| lot.mp4 | new | 32.4 | 64.3 | 1.557 | 59% | 49 | **9/10** | AXJL595 (list snap) | AXJL555 |
+| driving.mp4 | new | 32.4 | 78.3 | 3.263 | 0% | 120 | **9/10** | none | AXJL555 |
+| driving_night.mp4 | new | 32.4 | 83.0 | 3.585 | 0% | 120 | **9/10** | none | AXJL555 |
+| lot.mp4 | old | 27.3 | 152.4 | 7.189 | 0% | 120 | 9/10 | AXJL595 (list snap) | AXJL555 |
+| driving.mp4 | old | 27.3 | 103.3 | 7.178 | 0% | 120 | 9/10 | none | AXJL555 |
+| driving_night.mp4 | old | 27.3 | 94.3 | 6.796 | 0% | 120 | 9/10 | none | AXJL555 |
 
+- The new watcher gives the same 9/10, with the same single list snap on `lot.mp4`, at
+  thresholds 0.004 and 0.006, and on every looped run.
 - `AXJL555` is read as `AXJL595` on the lot and snapped to that list entry, which is the
-  known list snap. On the driving videos it is never confirmed at all. Old and new behave
-  the same way here.
-- The looped runs in the CPU table also confirmed 9/10, with the same single list snap.
+  known list snap. On the driving videos it is never confirmed at all.
 - The dashcam videos move all the time, so the gate never skips a frame there. The new
-  watcher still uses about a third of the old CPU on them. It gets this from the 2-thread
+  watcher still uses 35% to 55% of the old CPU on them, across this session's runs. It gets this from the 2-thread
   reader with the OCR on the CPU, and from the cheap read path once every plate in view is
   confirmed.
+- A wrong confirmation found during fix round 1:
+  - Carrying reads let a strong misread in a confirmed plate's box (`MXR113` over
+    `MXHR133`) build up agreement across expiries. On the looped lot it confirmed as a
+    second plate, `MXH113`.
+  - The fix: reads are never carried into a track in a confirmed plate's box (`7705a33`).
+    The looped lot is back to the single list snap.
 
 ## Watcher tuning items (from the Task 3 review)
 
@@ -145,30 +169,99 @@ Each item has a focused test in `tests/test_watcher.py`. Each of those tests fai
   | one re-verify read per 5 s for 60 s | 94.9% | 100% |
   | a 12-read burst, then one read per 5 s | 94.3% | 99.9% |
 
-- A parked car that then pulls away still reads as leaving or left-to-right. Existing tests
-  for approaching, left-to-right, and a car that drove in and sat still are unchanged.
+- A parked car that then pulls away still reads as leaving or left-to-right.
 
-**b. Settling counts read passes, not sightings.**
-- `Track.attempts` counts the read passes run while the track was in view, whether or not
-  the plate was seen. An unconfirmed plate settles after `settle_reads` passes.
-- A plate first found by a re-verify read gets only `min_frames` passes. Nothing moved since
-  the last full read, so it was there all along and simply missed. Without this rule, every
-  re-find after an expiry restarted a full set of robust reads.
-- After motion, a settled unconfirmed track no longer holds the scene at the full frame rate
-  until it is seen again. Stillness only vouches for a plate that has been read since the
-  last motion, so a garble that doesn't reappear simply expires.
-- Confirmed tracks keep the old rule: they are read until seen again or expired, so a
-  visit ends when the car really leaves.
-- The after-motion part goes slightly beyond the review item. On this video it cut reads
-  from 246 to 112 and CPU from about 1.1 to about 0.55 s/s, with the same accuracy.
-- A still scene over 60 s with a never-confirming plate that the detector finds on only a
-  fraction of reads (40 seeds; the re-verify pace alone is 12 reads):
+**b. Settling counts read passes, not sightings, and makes progress-aware exceptions.**
+- An unconfirmed plate settles to the re-verify pace after `settle_reads` (12) read passes.
+  A pass counts whether or not the plate was seen.
+- Fix round 1 added two exceptions:
+  - A plate one agreeing read short of `min_frames` gets `SETTLE_EXTRA` (6) more passes.
+  - A plate first found by a re-verify read gets only `min_frames` passes. Nothing moved
+    since the last full read, so it was there and simply missed. With a gate blip every 4 s
+    (p=.25, q=.3), giving it the full 12 passes did not change confirmation by 60 s (0.95),
+    but it raised the cost of a never-confirming plate by about 50%. That is why this rule
+    stays.
+- Fix round 1 also added carried reads:
+  - When an unconfirmed track expires, its reads are remembered for `CARRY_S` (30 s).
+  - A new track whose first read is at an overlapping box (IoU > 0.3 or containment > 0.6)
+    and within one edit of those reads inherits them, so agreement continues across
+    expiries.
+  - Reads are never carried into a track in a confirmed plate's box.
+- `38c4602` let a settled unconfirmed track expire unread after motion. Fix round 1 reverted
+  that rule because it hurt gate latency.
+- A never-confirming plate that the detector finds on only a fraction of reads, over 60 s of
+  a still scene (40 seeds; the re-verify pace alone is 12 reads):
 
-  | detection rate | reads before (avg / max) | reads after (avg / max) |
+  | detection rate | reads before (avg / max) | reads now (avg / max) |
   |---|---|---|
   | 100% | 23 / 23 | 23 / 23 |
-  | 50% | 53 / 86 | 20 / 27 |
-  | 25% | 79 / 165 | 18 / 27 |
+  | 50% | 53 / 86 | 21 / 27 |
+  | 25% | 79 / 165 | 20 / 30 |
+
+- The test checks 10 seeds with a cap of 30 reads. The worst of those 10 seeds is 27.
+
+**Confirmation latency at a gate** (the reviewer's simulation, `/tmp/rv8/gate_sim.py`, 300
+seeds):
+
+- The plate is found on a fraction p of reads. A fraction q of those read it correctly
+  (0.7), and the rest garble one character (0.55).
+- The car pulls up for the arrival time shown (motion throughout), then waits. It sits
+  either still or with a 1-frame motion blip every 4 s.
+- Each cell is the share confirmed by 10 s / 30 s / 60 s, with the mean number of reads
+  until confirmation in parentheses.
+- The new watcher's rows are the same with or without the threshold change, because the
+  simulation scripts the gate.
+
+| p | q | arrival | blips | old `72a207c` | before fix `38c4602` | after fix round 1 |
+|---|---|---|---|---|---|---|
+| 1.00 | 0.5 | 1 s | none | 0.99 / 1.00 / 1.00 (6) | 0.99 / 1.00 / 1.00 (6) | 1.00 / 1.00 / 1.00 (6) |
+| 1.00 | 0.5 | 3 s | none | 1.00 / 1.00 / 1.00 (6) | 1.00 / 1.00 / 1.00 (6) | 1.00 / 1.00 / 1.00 (6) |
+| 1.00 | 0.3 | 1 s | none | 0.82 / 0.90 / 0.98 (10) | 0.82 / 0.90 / 0.98 (10) | 0.89 / 0.95 / 0.99 (10) |
+| 1.00 | 0.3 | 1 s | every 4 s | 0.84 / 0.93 / 0.99 (10) | 0.84 / 0.93 / 0.99 (10) | 0.91 / 0.97 / 0.99 (10) |
+| 0.50 | 0.5 | 1 s | none | 0.98 / 1.00 / 1.00 (12) | 0.75 / 0.83 / 0.90 (13) | 0.88 / 0.95 / 0.98 (12) |
+| 0.50 | 0.5 | 3 s | none | 0.99 / 1.00 / 1.00 (12) | 0.96 / 0.97 / 0.98 (12) | 0.97 / 0.99 / 1.00 (12) |
+| 0.50 | 0.5 | 1 s | every 4 s | 0.99 / 1.00 / 1.00 (12) | 0.80 / 0.97 / 1.00 (14) | 0.93 / 0.99 / 1.00 (12) |
+| 0.50 | 0.5 | 3 s | every 4 s | 0.99 / 0.99 / 1.00 (12) | 0.97 / 0.99 / 1.00 (12) | 0.97 / 0.99 / 1.00 (12) |
+| 0.50 | 0.3 | 1 s | none | 0.83 / 0.90 / 0.98 (21) | 0.39 / 0.50 / 0.59 (19) | 0.58 / 0.74 / 0.87 (18) |
+| 0.50 | 0.3 | 3 s | none | 0.85 / 0.91 / 0.98 (20) | 0.76 / 0.79 / 0.81 (20) | 0.79 / 0.88 / 0.93 (19) |
+| 0.50 | 0.3 | 1 s | every 4 s | 0.88 / 0.93 / 0.98 (20) | 0.43 / 0.69 / 0.90 (28) | 0.67 / 0.85 / 0.95 (19) |
+| 0.50 | 0.3 | 3 s | every 4 s | 0.87 / 0.93 / 0.98 (20) | 0.76 / 0.88 / 0.95 (24) | 0.80 / 0.91 / 0.98 (20) |
+| 0.25 | 0.5 | 1 s | none | 0.89 / 0.96 / 0.99 (25) | 0.26 / 0.32 / 0.36 (22) | 0.44 / 0.55 / 0.73 (21) |
+| 0.25 | 0.5 | 3 s | none | 0.97 / 0.99 / 1.00 (25) | 0.57 / 0.60 / 0.63 (25) | 0.70 / 0.81 / 0.91 (24) |
+| 0.25 | 0.5 | 1 s | every 4 s | 0.91 / 0.97 / 0.99 (25) | 0.30 / 0.48 / 0.66 (34) | 0.59 / 0.92 / 0.99 (25) |
+| 0.25 | 0.5 | 3 s | every 4 s | 0.98 / 1.00 / 1.00 (25) | 0.58 / 0.71 / 0.82 (31) | 0.77 / 0.98 / 1.00 (25) |
+| 0.25 | 0.3 | 1 s | none | 0.72 / 0.84 / 0.94 (41) | 0.10 / 0.12 / 0.15 (25) | 0.17 / 0.28 / 0.48 (26) |
+| 0.25 | 0.3 | 3 s | none | 0.79 / 0.86 / 0.96 (42) | 0.28 / 0.29 / 0.32 (32) | 0.37 / 0.53 / 0.68 (33) |
+| 0.25 | 0.3 | 1 s | every 4 s | 0.76 / 0.91 / 0.98 (39) | 0.13 / 0.22 / 0.34 (45) | 0.30 / 0.67 / 0.91 (38) |
+| 0.25 | 0.3 | 3 s | every 4 s | 0.81 / 0.94 / 0.99 (40) | 0.29 / 0.39 / 0.50 (48) | 0.45 / 0.80 / 0.96 (39) |
+
+Two regression tests pin the ruling's targets, each over 100 seeds with the same random
+streams:
+
+- `test_a_plate_read_half_the_time_at_a_gate_confirms_within_10_s`: p=.5, q=.5, 3 s arrival,
+  no blips. 99 of 100 runs confirm within 10 s, against a threshold of 90.
+- `test_a_rarely_read_plate_at_a_gate_still_confirms_within_60_s`: p=.25, q=.3, 3 s arrival,
+  a blip every 4 s. 95 of 100 runs confirm within 60 s, against a threshold of 90.
+
+**Residual regression:** a plate that is rarely read (p=.25) on a scene that stays perfectly
+still after arrival still confirms more slowly than with the old watcher.
+
+- By 60 s: 0.68 to 0.91, against the old watcher's 0.96 to 1.00.
+- On a still scene only the re-verify reads come, one per 5 s.
+- The old watcher read 12 *sightings* (about 48 passes at p=.25) before settling. It paid for
+  that with 53 to 79 reads a minute on never-confirming plates.
+- Variants tried during the fix, on 100 seeds, confirmation by 60 s for p=.25, q=.3, 3 s
+  arrival, no blips:
+
+  | variant | confirmed by 60 s | never-confirming flaky plate, reads avg / max |
+  |---|---|---|
+  | `SETTLE_EXTRA` 6 (chosen) | 0.68 | 21 / 27 at p=.5 |
+  | `SETTLE_EXTRA` 12 | 0.73 | 21 / 27 at p=.5; a varying garble costs 28 / 54 |
+  | no re-verify-born budget | 0.76 | 33 / 45 |
+  | both | 0.80 | 33 / 45, and 43 / 73 for a varying garble |
+
+- None of them closes the gap without giving back much of the settling saving, so the
+  ruled values stay.
 
 **c. A weak garble over a confirmed plate counts as seen.**
 - On a re-verify read, a weak read (below `min_conf`) that is dropped because it
@@ -176,10 +269,7 @@ Each item has a focused test in `tests/test_watcher.py`. Each of those tests fai
   counter resets.
 - `last_seen` is left alone, so a real newcomer that is only read weakly still gets its own
   track once the old one expires.
-- Before this change, a parked car whose re-verify reads came back garbled was let go after
-  two re-verifies (13.2 s in the test).
 
 **d. An old track with fewer than 3 samples in its window reads `parked`.**
 - This used to return `None`.
 - A track's age is now `last_seen - first_seen`, the same as the dwell time the UI shows.
-  It used to be the time of the last sample in the direction window minus `first_seen`.
