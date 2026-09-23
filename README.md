@@ -176,7 +176,9 @@ A failed notification is logged and never stops reading. The webhook is not retr
 The webhook body for an alert looks like this. `reason` is `watchlist`, `watchlist-possible`,
 or `unlisted` (then `watch_id` is null), and the title starts with "Possible match:" for a
 lookalike hit. `event` is the whole event, as `GET /api/events/{id}` returns it (shortened
-here). `frame_url` and `crop_url` are paths on the platescan server.
+here). `frame_url` and `crop_url` are relative `/media/...` paths on this Mac, not full
+addresses. With `--host 0.0.0.0` they also need the sign-in cookie, so a webhook receiver
+elsewhere can't fetch the pictures. It gets the plate text and the other details only.
 
 ```json
 {
@@ -271,7 +273,10 @@ samples/ten_cars.jpg  AXJL-555  100% sure  not on list  blue car  [Ontario]
   clip. Output is one line per plate, `--json` (one object per file), or `--csv`.
 - Without `--save`, `scan` writes nothing and sends no alerts. With it, reads go to your
   history and alerts fire as in the app.
-- `--min-confidence X` drops reads below X (0 to 1).
+- `--min-confidence X` (0 to 1) works differently for photos and videos. For photos it can
+  only raise the bar: reads below the **Minimum confidence** setting (50% by default) are
+  already dropped. For videos it replaces the tracker's confirmation threshold (60% by
+  default), so it can also lower it, down to the camera reader's own floor of 30%.
 - `search` matches a pattern (`*`, `?`; plain text matches anywhere in the plate) in the last
   `--since 24h|7d|30d|all` (default 7d), optionally `--camera NAME`, `--lookalike`, and
   `--limit N` (default 50).
