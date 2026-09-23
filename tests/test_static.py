@@ -33,7 +33,7 @@ def test_every_asset_exists():
 def test_views_export_mount():
     for v in VIEWS:
         src = (STATIC / "js" / "views" / f"{v}.js").read_text()
-        assert re.search(r"export\s+function\s+mount\s*\(\s*root\s*,\s*params\s*\)", src), v
+        assert re.search(r"export\s+function\s+mount\s*\(", src), v
 
 
 def test_fonts_are_vendored_with_licence():

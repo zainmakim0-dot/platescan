@@ -32,6 +32,8 @@
   --tint: color-mix(in srgb, var(--ink) 5%, transparent);
   /* secondary text on raised surfaces (dialogs, sheet, banner) keeps 4.5:1 */
   --fog-raised: color-mix(in srgb, var(--fog) 80%, var(--ink));
+  /* red text (danger buttons, field errors): the badge mix, 4.5:1 on every surface */
+  --stop-text: color-mix(in srgb, var(--stop) 60%, var(--ink));
   --shadow-dialog: 0 20px 50px rgba(0, 0, 0, .35);
   --rail-w: 208px;
   --tabs-h: 64px;
@@ -48,7 +50,7 @@
     --line: #cdd3da;
     --ink: #18202a;
     --fog: #5a6573;
-    --amber: #b7790a;
+    --amber: #a86f09;
     --go: #1f8a4c;
     --stop: #c9383d;
     --scrim: rgba(24, 32, 42, .38);
@@ -64,7 +66,7 @@
   --line: #cdd3da;
   --ink: #18202a;
   --fog: #5a6573;
-  --amber: #b7790a;
+  --amber: #a86f09;
   --go: #1f8a4c;
   --stop: #c9383d;
   --scrim: rgba(24, 32, 42, .38);
@@ -512,7 +514,7 @@ a.plate:hover { box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emb
 .btn.ghost:hover { background: var(--tint); }
 .btn.danger {
   border-color: color-mix(in srgb, var(--stop) 55%, var(--line));
-  color: var(--stop);
+  color: var(--stop-text);
 }
 .btn.danger:hover { background: color-mix(in srgb, var(--stop) 12%, var(--road-3)); border-color: var(--stop); }
 .btn.sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
@@ -542,7 +544,7 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .field { display: grid; gap: 6px; }
 .field > label, .field > .label { font-weight: 500; }
 .field .hint { color: var(--fog); font-size: 13px; }
-.field .error { color: var(--stop); font-size: 13px; }
+.field .error { color: var(--stop-text); font-size: 13px; }
 
 .switch {
   display: inline-flex;

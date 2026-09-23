@@ -73,6 +73,9 @@ function match(pathname) {
 
 let unmount = null;
 let renderToken = 0;
+let rendered = null; // pathname + search of the mounted view; a #fragment alone never remounts
+
+const currentPage = () => location.pathname + location.search;
 
 function markNav(name) {
   for (const a of document.querySelectorAll('[data-route]')) {
@@ -102,6 +105,7 @@ async function render({ focus = true } = {}) {
     toast(`There is no page at ${missing}. Showing the overview.`);
   }
   const { route, params } = found;
+  rendered = currentPage();
 
   if (unmount) {
     const fn = unmount;
@@ -140,9 +144,13 @@ export function navigate(path, { replace = false } = {}) {
     return;
   }
   closeSheet();
-  const target = url.pathname + url.search + url.hash;
-  if (target === location.pathname + location.search + location.hash) return;
-  history[replace ? 'replaceState' : 'pushState'](null, '', target);
+  const page = url.pathname + url.search;
+  if (page === currentPage()) {
+    // Same view: at most move to a fragment. The popstate this fires does not remount.
+    if (url.hash && url.hash !== location.hash) location.hash = url.hash;
+    return;
+  }
+  history[replace ? 'replaceState' : 'pushState'](null, '', page + url.hash);
   window.scrollTo(0, 0);
   render();
 }
@@ -157,7 +165,18 @@ document.addEventListener('click', e => {
   navigate(href);
 });
 
-window.addEventListener('popstate', () => { closeSheet(); render(); });
+window.addEventListener('popstate', () => {
+  if (currentPage() === rendered) return; // only the #fragment changed
+  closeSheet();
+  window.scrollTo(0, 0); // Back/Forward land at the top, like a fresh visit
+  render();
+});
+
+// The skip link moves focus to the content; it is not a navigation.
+$('.skip').addEventListener('click', e => {
+  e.preventDefault();
+  viewEl.focus();
+});
 
 // ---- live stream (SSE) ---------------------------------------------------------------
 
@@ -237,7 +256,7 @@ function setAlertCount(n) {
   openAlerts = Math.max(0, Math.floor(Number(n) || 0));
   for (const el of document.querySelectorAll('[data-alert-count]')) {
     el.hidden = openAlerts === 0;
-    el.replaceChildren(openAlerts > 99 ? '99+' : String(openAlerts),
+    el.replaceChildren(h('span', { class: 'sr-only' }, ', '), openAlerts > 99 ? '99+' : String(openAlerts),
       h('span', { class: 'sr-only' }, openAlerts === 1 ? ' open alert' : ' open alerts'));
   }
 }

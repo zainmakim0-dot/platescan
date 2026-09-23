@@ -24,8 +24,9 @@ function build(ns, tag, attrs, kids) {
   const props = [];
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === undefined || v === null) continue;
-    if (k.startsWith('on') && typeof v === 'function') {
-      el.addEventListener(k.slice(2).toLowerCase(), v);
+    if (/^on/i.test(k)) {
+      // Listeners only: a string here would become an inline handler, so it is dropped.
+      if (typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
     } else if (k === 'style' && typeof v === 'object') {
       for (const [p, val] of Object.entries(v)) {
         if (val === undefined || val === null) continue;
