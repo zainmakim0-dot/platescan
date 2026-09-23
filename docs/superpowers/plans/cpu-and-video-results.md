@@ -7,17 +7,17 @@ OpenCV 5.0.0.
   - models: `t-384` + `cct-xs-v1`
   - providers: fast-alpr's defaults, so CoreML runs both models
   - threads: ONNX Runtime's default count
-- **New** is `platescan/watcher.py` on `overhaul`, as of commit `4707ca9`:
+- **New** is `platescan/watcher.py` on `overhaul`, as of commit `80db274`:
   - reader: `make_reader("frame")`, which runs `t-384` on CoreML and `cct-xs-v2` on the CPU
     with 2 threads
-  - the four watcher tuning items and review fix round 1 (both described below)
+  - the four watcher tuning items and review fix rounds 1 and 2 (described below)
   - the motion gate's default threshold, which is now **0.01**
 
 ## Result
 
 | acceptance check | result |
 |---|---|
-| CPU per video-second on `lot.mp4` looped 3 times is at least 80% lower than old | **met at gate threshold 0.01**. New runs measured 0.295 to 0.427 s/s. The session's 19 old runs measured 6.104 to 9.375 s/s, including the 6.185 run under a load of 17.8 → 39.3. The worst new run against the lowest old run (0.427 against 6.104) is still 93.0% lower. Every interleaved pairing is 95.1% to 96.2% lower. |
+| CPU per video-second on `lot.mp4` looped 3 times is at least 80% lower than old | **met at gate threshold 0.01**. New runs measured 0.295 to 0.427 s/s. The session's 20 old runs (all listed below) measured 6.104 to 9.375 s/s, including the 6.185 run under a load of 17.8 → 39.3. The worst new run against the lowest old run (0.427 against 6.104) is still 93.0% lower. Every interleaved pairing is 95.1% to 96.2% lower. |
 | each video confirms at least 9/10 | **met**: 9/10 on all three videos, for old and new alike, at every threshold tried |
 | no wrong confirmations beyond `AXJL555` → `AXJL595` | **met**: that list snap on `lot.mp4` is the only wrong plate, for old and new alike |
 | `MotionGate.threshold` tuning | Tried 0.004, then 0.006, then 0.01. Only 0.01 meets the target in every pairing, so 0.01 is now the default. |
@@ -81,7 +81,7 @@ uv run python scripts/bench_video.py --old /tmp/platescan-old samples/lot.mp4 sa
   same code at 0.004 measured anywhere from 1.11 to 1.81 s/s.
 - Old and new runs were interleaved so both saw the same load.
 - The results above therefore come in two forms: per interleaved pairing, and the worst new
-  run against the lowest of all 19 old runs in the session. The lowest was 6.104 s/s, next
+  run against the lowest of all 20 old runs in the session. The lowest was 6.104 s/s, next
   6.185 s/s, which was measured under a load of 17.8 → 39.3.
 - `process_time` does not count work done on the Neural Engine or GPU, or in other
   processes. This favors the old watcher, which also runs its OCR on CoreML.
@@ -121,7 +121,35 @@ one per `reverify_s`. That costs about 0.03 to 0.05 CPU s per video-second.
 | items a to d, plus the rule that expired settled unconfirmed tracks unread after motion (`38c4602`); reverted in fix round 1 | 0.53 to 0.83 | 112 | 69% |
 | fix round 1 at 0.004 | 1.11 to 1.81 | 244 | 32% |
 | fix round 1 at 0.006 | 1.21 to 1.62 | 168 | 53% |
-| fix round 1 at 0.01 (final) | 0.30 to 0.43 | 54 | 85% |
+| fix round 1 at 0.01 | 0.30 to 0.43 | 54 | 85% |
+| fix round 2 at 0.01 (final; one check run, old beside it 6.849) | 0.293 | 54 | 85% |
+
+**Every old-watcher run in the session** (`lot.mp4` looped 3 times). Each run is listed with
+the new run beside it, so the figures can be traced. Times are local; the load is the
+1-minute average before and after the old run.
+
+| time | load | old cpu s/s | new run beside it (cpu s/s, gate threshold, version) |
+|---|---|---|---|
+| 22:03 | 17.8 → 39.3 | 6.185 | 2.688, 0.004, HEAD `019bd0c` before the tuning items |
+| 22:15 | 3.2 → 7.6 | **6.104** (lowest) | 1.052, 0.004, items a to d |
+| 22:15 | 6.5 → 16.6 | 6.562 | 1.150, 0.004, items a to d |
+| 22:16 | 12.9 → 11.0 | 8.573 | 1.297, 0.004, items a to d |
+| 22:20 | 6.7 → 21.8 | 7.807 | 0.555, 0.004, `38c4602` |
+| 22:21 | 20.5 → 15.7 | 8.238 | 0.528, 0.004, `38c4602` |
+| 22:22 | 14.4 → 27.0 | 7.071 | 0.614, 0.004, `38c4602` |
+| 23:01 | 8.6 → 17.4 | 7.222 | 1.231, 0.004, fix round 1 |
+| 23:02 | 17.5 → 13.8 | 8.666 | 1.584, 0.004, fix round 1 |
+| 23:03 | 11.8 → 16.8 | 7.567 | 1.809, 0.004, fix round 1 |
+| 23:10 | 13.2 → 17.1 | 7.558 | 1.212, 0.006, fix round 1 |
+| 23:11 | 25.2 → 37.9 | 7.669 | 1.624, 0.006, fix round 1 |
+| 23:12 | 28.9 → 20.9 | 9.247 | 1.265, 0.006, fix round 1 |
+| 23:14 | 13.1 → 16.8 | 8.888 | 0.427, 0.01, fix round 1 |
+| 23:15 | 15.7 → 17.4 | 9.163 | 0.359, 0.01, fix round 1 |
+| 23:16 | 16.4 → 18.3 | 9.375 | 0.384, 0.01, fix round 1 |
+| 23:18 | 7.0 → 19.9 | 6.631 | 0.295, 0.01, fix round 1 (final defaults) |
+| 23:19 | 18.9 → 19.7 | 8.988 | 0.339, 0.01, fix round 1 (final defaults) |
+| 23:20 | 20.6 → 20.4 | 8.300 | 0.405, 0.01, fix round 1 (final defaults) |
+| 23:48 | 15.3 → 100.3 | 6.849 | 0.293, 0.01, fix round 2 |
 
 ## Accuracy: every video, one play each, final defaults
 
@@ -133,6 +161,9 @@ one per `reverify_s`. That costs about 0.03 to 0.05 CPU s per video-second.
 | lot.mp4 | old | 27.3 | 152.4 | 7.189 | 0% | 120 | 9/10 | AXJL595 (list snap) | AXJL555 |
 | driving.mp4 | old | 27.3 | 103.3 | 7.178 | 0% | 120 | 9/10 | none | AXJL555 |
 | driving_night.mp4 | old | 27.3 | 94.3 | 6.796 | 0% | 120 | 9/10 | none | AXJL555 |
+| lot.mp4 | new, fix round 2 | 20.3 | 45.1 | 1.180 | 59% | 49 | **9/10** | AXJL595 (list snap) | AXJL555 |
+| driving.mp4 | new, fix round 2 | 20.3 | 61.6 | 2.626 | 0% | 120 | **9/10** | none | AXJL555 |
+| driving_night.mp4 | new, fix round 2 | 20.3 | 59.4 | 2.641 | 0% | 120 | **9/10** | none | AXJL555 |
 
 - The new watcher gives the same 9/10, with the same single list snap on `lot.mp4`, at
   thresholds 0.004 and 0.006, and on every looped run.
@@ -187,6 +218,33 @@ Each item has a focused test in `tests/test_watcher.py`. Each of those tests fai
     and within one edit of those reads inherits them, so agreement continues across
     expiries.
   - Reads are never carried into a track in a confirmed plate's box.
+- Fix round 2 made sure carried reads never decide a plate on their own:
+  - A track holding carried reads confirms only a voted text that one of its own reads
+    states exactly.
+  - The carried reads are dropped once the track's own reads agree (2 or more) on a text
+    other than the carried reads' voted text.
+  - An unconfirmed track that expires in a confirmed plate's box is not remembered.
+  - Without these rules, a car one edit apart from the last one in the same spot (fleet
+    plates at a depot gate) could confirm the last car's plate. In the reviewer's repro, car
+    A's two strong `ABC1234` reads outweighed car B's `ABC1235` reads in the character
+    vote, and B's track confirmed `ABC1234`.
+  - The reviewer's depot-gate simulation (`/tmp/rv8fix/fleet.py`, 200 seeds): A is read
+    rarely, waits 20 s and leaves; B arrives 2 s or 10 s later and waits 30 s (p=.5, q=.5).
+    Each cell is the count of B windows, out of 200, that confirmed A's plate, then the count
+    that confirmed B's own plate:
+
+    | plates | A reads | fix round 1 | fix round 2 | no carry at all |
+    |---|---|---|---|---|
+    | one edit apart | p=.25, q=.3 | 32 / 147 | 0 / 199 | 0 / 199 |
+    | one edit apart | p=.5, q=.3 | 21 / 173 | 0 / 198 | 0 / 197 |
+    | distinct | p=.25, q=.3 | 0 / 199 | 0 / 199 | not run |
+    | distinct | p=.5, q=.3 | 0 / 198 | 0 / 198 | not run |
+
+    Each row is the same at a 2 s and a 10 s gap. Carrying still helps car A itself: with
+    carry, A confirmed during its stay in 93 of 200 runs, against 81 without it
+    (p=.25, q=.3).
+  - With fix round 2, the latency table below is unchanged except for one cell: p=.25,
+    q=.3, 3 s arrival, no blips, by 60 s went from 0.68 to 0.67, which is one seed in 300.
 - `38c4602` let a settled unconfirmed track expire unread after motion. Fix round 1 reverted
   that rule because it hurt gate latency.
 - A never-confirming plate that the detector finds on only a fraction of reads, over 60 s of
