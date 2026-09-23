@@ -2,231 +2,75 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plate scanner</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
-<style>
-  :root {
-    --asphalt: #1c2430; --asphalt-2: #242e3c; --asphalt-3: #2d3947;
-    --plate-cream: #f1ecdc; --plate-blue: #1e3a8a; --sign-amber: #f2b33d;
-    --fog: #8d97a6; --mist: #d5dae2; --ok: #4ec27a; --warn: #ff6b6f;
-    --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
-    --font-body: "Barlow", "Helvetica Neue", Arial, sans-serif;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; min-height: 100%; }
-  body { background: var(--asphalt); color: var(--mist); font-family: var(--font-body); font-size: 16px; line-height: 1.45; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 20px 24px 0; max-width: 1100px; margin: 0 auto; }
-  header h1 { font-family: var(--font-display); font-weight: 700; font-size: 28px; letter-spacing: .03em; margin: 0; }
-  header .sub { color: var(--fog); }
-  header .spacer { flex: 1; }
-  header a { color: var(--mist); text-decoration: none; border-bottom: 1px solid rgba(255,255,255,.25); }
-  header a:hover { border-color: var(--sign-amber); }
-  .nav { display: flex; gap: 18px; }
-  .nav a[aria-current] { border-color: var(--sign-amber); color: #fff; }
-  main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
-  @media (max-width: 700px) { header, main { padding-left: 16px; padding-right: 16px; } }
-
-  /* Drop zone / photo */
-  .stage {
-    position: relative; background: #0f141b; border-radius: 12px; overflow: hidden;
-    outline: 2px dashed rgba(255,255,255,.18); min-height: 320px; display: grid; place-items: center;
-  }
-  .stage.has-image { outline-color: transparent; aspect-ratio: 3 / 2; min-height: 0; }
-  .stage.dragover { outline: 2px dashed var(--sign-amber); background: #131a23; }
-  .stage img, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .stage img { object-fit: contain; display: none; }
-  .stage.has-image img { display: block; }
-  .prompt { text-align: center; padding: 48px 24px; display: grid; gap: 14px; justify-items: center; }
-  .prompt strong { font-family: var(--font-display); font-weight: 600; font-size: 30px; letter-spacing: .02em; color: #fff; }
-  .prompt p { margin: 0; color: var(--fog); max-width: 44ch; }
-  .stage.has-image .prompt { display: none; }
-  button, label.file { font: inherit; font-weight: 500; color: var(--mist); background: var(--asphalt-2);
-    border: 1px solid rgba(255,255,255,.12); border-radius: 8px; padding: 10px 16px; cursor: pointer; }
-  .primary { background: var(--sign-amber); color: #1a1405; border-color: transparent; }
-  button:focus-visible, label.file:focus-within { outline: 2px solid var(--sign-amber); outline-offset: 2px; }
-  label.file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-  .bar .spacer { flex: 1; }
-  .status { color: var(--fog); min-height: 1.4em; }
-  .status.warn { color: var(--warn); }
-
-  /* Results */
-  .results { display: grid; gap: 10px; }
-  .row {
-    display: grid; grid-template-columns: 36px auto 1fr auto; gap: 16px; align-items: center;
-    background: var(--asphalt-2); border-radius: 10px; padding: 12px 16px;
-  }
-  @media (max-width: 700px) { .row { grid-template-columns: 36px auto 1fr; } .row .conf { grid-column: 2 / -1; } }
-  .row .n { width: 28px; height: 28px; border-radius: 50%; background: var(--sign-amber); color: #1a1405;
-    display: grid; place-items: center; font-family: var(--font-display); font-weight: 700; font-size: 17px; }
-  .plate {
-    background: var(--plate-cream); color: var(--plate-blue); border-radius: 6px; padding: 4px 12px;
-    font-family: var(--font-display); font-weight: 700; font-size: 28px; letter-spacing: .08em; line-height: 1.1;
-    box-shadow: inset 0 0 0 2px #d9d2bd, inset 0 0 0 3px var(--plate-cream); white-space: nowrap;
-  }
-  .veh { display: grid; gap: 2px; min-width: 0; }
-  .veh .car { font-size: 18px; color: #fff; font-weight: 500; }
-  .veh .car.none { color: var(--fog); font-weight: 400; }
-  .veh .meta { color: var(--fog); font-size: 14px; }
-  .veh .meta b { color: var(--mist); font-weight: 500; }
-  .conf { color: var(--fog); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .notice { background: var(--asphalt-3); border-left: 5px solid var(--sign-amber); border-radius: 8px; padding: 12px 16px; }
-  .notice.bad { border-left-color: var(--warn); }
-  .notice b { color: #fff; font-weight: 500; }
-  .empty { color: var(--fog); }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>platescan</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/barlow-condensed-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+<script>
+  // Apply a stored theme before first paint, so a light choice never flashes dark.
+  try {
+    var t = localStorage.getItem('platescan.theme');
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  } catch (e) { /* storage blocked: follow the system */ }
+</script>
 </head>
 <body>
-<header>
-  <h1>Plate scanner</h1>
-  <span class="sub">Photo in, make and model out.</span>
-  <span class="spacer"></span>
-  <nav class="nav"><a href="/" aria-current="page">Photo</a><a href="/live">Live camera</a><a href="/lot">Parking lot</a></nav>
+<a class="skip" href="#view">Skip to content</a>
+
+<nav class="rail" aria-label="Main">
+  <a class="wordmark" href="/"><img src="/static/favicon.svg" alt="" width="28" height="28">platescan</a>
+  <ul class="nav">
+    <li><a href="/" data-route="overview"><span data-icon="overview"></span>Overview</a></li>
+    <li><a href="/scan" data-route="scan"><span data-icon="scan"></span>Scan</a></li>
+    <li><a href="/live" data-route="live"><span data-icon="live"></span>Live</a></li>
+    <li><a href="/cameras" data-route="cameras"><span data-icon="camera"></span>Cameras</a></li>
+    <li><a href="/plates" data-route="plates"><span data-icon="plates"></span>Plates</a></li>
+    <li><a href="/watchlist" data-route="watchlist"><span data-icon="watch"></span>Watchlist<span class="count" data-alert-count hidden></span></a></li>
+    <li><a href="/settings" data-route="settings"><span data-icon="settings"></span>Settings</a></li>
+  </ul>
+  <p class="conn" id="conn" data-conn data-state="connecting"><span class="dot"></span><span class="conn-label">Connecting…</span></p>
+</nav>
+
+<header class="top">
+  <h1 id="title">platescan</h1>
+  <p class="conn conn-mini" data-conn data-state="connecting" hidden><span class="dot"></span><span class="conn-label">Connecting…</span></p>
+  <button class="search-btn" id="search-btn" type="button" aria-label="Search plates" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K /">
+    <span data-icon="search"></span><span class="search-label">Search plates</span><kbd id="search-kbd">⌘K</kbd>
+  </button>
+  <button class="icon-btn" id="theme-btn" type="button" aria-label="Theme: follows the system"><span data-icon="contrast"></span></button>
 </header>
-<main>
-  <section class="stage" id="stage">
-    <img id="photo" alt="">
-    <canvas id="overlay"></canvas>
-    <div class="prompt">
-      <strong>Drop a photo of a car here</strong>
-      <p>Or paste one, or choose a file. Every plate in the picture is read on this Mac, then the vehicle is looked up on Auto.dev.</p>
-      <label class="file primary" tabindex="0">Choose photo<input type="file" id="file" accept="image/*"></label>
+
+<main id="view" tabindex="-1"></main>
+
+<nav class="tabs" aria-label="Main">
+  <a href="/" data-route="overview"><span class="tab-icon" data-icon="overview"></span>Overview</a>
+  <a href="/scan" data-route="scan"><span class="tab-icon" data-icon="scan"></span>Scan</a>
+  <a href="/cameras" data-route="cameras"><span class="tab-icon" data-icon="camera"></span>Cameras</a>
+  <a href="/plates" data-route="plates"><span class="tab-icon" data-icon="plates"></span>Plates</a>
+  <button type="button" id="more-btn" aria-haspopup="dialog" aria-controls="more-sheet" aria-expanded="false"><span class="tab-icon" data-icon="more"></span>More<span class="count" data-alert-count hidden></span></button>
+</nav>
+
+<dialog class="sheet" id="more-sheet" aria-labelledby="more-title">
+  <div class="sheet-inner">
+    <div class="sheet-head">
+      <h2 id="more-title">More</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Close"><span data-icon="x"></span></button>
     </div>
-  </section>
-
-  <div class="bar">
-    <label class="file" tabindex="0">Choose another photo<input type="file" id="file2" accept="image/*"></label>
-    <button id="clear">Clear</button>
-    <span class="spacer"></span>
-    <span class="status" id="status"></span>
+    <ul class="sheet-nav">
+      <li><a href="/live" data-route="live"><span data-icon="live"></span>Live</a></li>
+      <li><a href="/watchlist" data-route="watchlist"><span data-icon="watch"></span>Watchlist<span class="count" data-alert-count hidden></span></a></li>
+      <li><a href="/settings" data-route="settings"><span data-icon="settings"></span>Settings</a></li>
+    </ul>
+    <p class="conn" data-conn data-state="connecting"><span class="dot"></span><span class="conn-label">Connecting…</span></p>
   </div>
+</dialog>
 
-  <div class="notice" id="notice" hidden></div>
-  <section class="results" id="results">
-    <p class="empty" id="empty">Results appear here, one row per plate, numbered to match the boxes on the photo.</p>
-  </section>
-</main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="alert-banner" class="alert-banner" role="alert" hidden></div>
 
-<script>
-(() => {
-  const $ = id => document.getElementById(id);
-  const stage = $('stage'), photo = $('photo'), overlay = $('overlay'), status = $('status');
-  const results = $('results'), empty = $('empty'), notice = $('notice');
-  const capture = document.createElement('canvas');
-  const MAX_SIDE = 1600;
-  let last = null;
-
-  function setStatus(msg, warn = false) { status.textContent = msg || ''; status.classList.toggle('warn', warn); }
-
-  function showNotice(msg, bad) {
-    if (!msg) { notice.hidden = true; notice.textContent = ''; return; }
-    notice.hidden = false; notice.className = 'notice' + (bad ? ' bad' : ''); notice.innerHTML = '';
-    const b = document.createElement('b'); b.textContent = 'Vehicle lookup: ';
-    notice.append(b, document.createTextNode(msg));
-  }
-
-  function amber() { return getComputedStyle(document.documentElement).getPropertyValue('--sign-amber').trim(); }
-
-  function drawBoxes(res) {
-    const rect = stage.getBoundingClientRect();
-    overlay.width = rect.width; overlay.height = rect.height;
-    const ctx = overlay.getContext('2d'); ctx.clearRect(0, 0, overlay.width, overlay.height);
-    if (!res) return;
-    const s = Math.min(rect.width / res.width, rect.height / res.height);
-    const ox = (rect.width - res.width * s) / 2, oy = (rect.height - res.height * s) / 2;
-    ctx.lineWidth = 3; ctx.strokeStyle = amber(); ctx.fillStyle = amber();
-    ctx.font = '700 15px "Barlow Condensed", sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
-    res.plates.forEach((p, i) => {
-      const [x1, y1, x2, y2] = p.box;
-      const x = ox + x1 * s, y = oy + y1 * s, w = (x2 - x1) * s, h = (y2 - y1) * s;
-      ctx.strokeRect(x, y, w, h);
-      const cx = x + w / 2, cy = Math.max(12, y - 14);
-      ctx.beginPath(); ctx.arc(cx, cy, 11, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#1a1405'; ctx.fillText(String(i + 1), cx, cy + 1); ctx.fillStyle = amber();
-    });
-  }
-
-  function vehicleText(v) {
-    if (!v) return null;
-    const car = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
-    return car || null;
-  }
-
-  function render(res) {
-    results.querySelectorAll('.row').forEach(r => r.remove());
-    empty.hidden = res.plates.length > 0;
-    if (!res.plates.length) { empty.textContent = 'No plate found in that photo. Try a closer or sharper shot.'; return; }
-    empty.textContent = '';
-    res.plates.forEach((p, i) => {
-      const row = document.createElement('div'); row.className = 'row';
-      const n = document.createElement('span'); n.className = 'n'; n.textContent = i + 1;
-      const plate = document.createElement('span'); plate.className = 'plate';
-      plate.textContent = p.record ? p.record.plate : p.text.replace(/^([A-Z]{4})(\d{3})$/, '$1-$2');
-      const veh = document.createElement('div'); veh.className = 'veh';
-      const car = document.createElement('div'); car.className = 'car';
-      const t = vehicleText(p.vehicle);
-      if (t) { car.textContent = t; }
-      else { car.classList.add('none'); car.textContent = res.vehicle_lookup ? (res.vehicle_error ? 'Vehicle lookup unavailable' : 'No vehicle record on Auto.dev') : 'Vehicle lookup is off'; }
-      const meta = document.createElement('div'); meta.className = 'meta';
-      const bits = [];
-      if (p.vehicle && p.vehicle.color) bits.push(`Color <b>${esc(p.vehicle.color)}</b>`);
-      if (p.vehicle && p.vehicle.vin) bits.push(`VIN <b>${esc(p.vehicle.vin)}</b>`);
-      if (p.record && p.record.match === 'near') bits.push(`Read as <b>${esc(p.record.read)}</b>, matched to the only plate on file within ${p.record.distance} character${p.record.distance === 1 ? '' : 's'}`);
-      if (p.record && p.record.special_code) bits.push(`Special code <b>${esc(p.record.special_code)}</b> (record ${esc(p.record.record_id)})`);
-      else if (p.record === null) bits.push('Not in the plate list');
-      meta.innerHTML = bits.join(' · ');
-      veh.append(car, meta);
-      const conf = document.createElement('span'); conf.className = 'conf';
-      conf.textContent = Math.round(p.confidence * 100) + '% sure';
-      row.append(n, plate, veh, conf);
-      results.appendChild(row);
-    });
-  }
-  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-
-  function toBlob(img) {
-    const s = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-    capture.width = Math.round(img.naturalWidth * s); capture.height = Math.round(img.naturalHeight * s);
-    capture.getContext('2d').drawImage(img, 0, 0, capture.width, capture.height);
-    return new Promise(res => capture.toBlob(res, 'image/jpeg', 0.9));
-  }
-
-  async function scanFile(file) {
-    if (!file || !file.type.startsWith('image/')) { setStatus('That is not an image file.', true); return; }
-    const url = URL.createObjectURL(file);
-    await new Promise((ok, bad) => { photo.onload = ok; photo.onerror = bad; photo.src = url; });
-    stage.classList.add('has-image'); drawBoxes(null); showNotice(null);
-    setStatus('Reading plates…');
-    try {
-      const fd = new FormData(); fd.append('image', await toBlob(photo), 'photo.jpg');
-      const r = await fetch('/scan?tiled=true', { method: 'POST', body: fd });
-      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-      const res = await r.json();
-      res.plates.sort((a, b) => a.box[0] - b.box[0]);   // number left to right
-      last = res; drawBoxes(res); render(res);
-      setStatus(`${res.plates.length} plate${res.plates.length === 1 ? '' : 's'} read in ${res.ms} ms`);
-      if (res.vehicle_error) showNotice(res.vehicle_error, true);
-      else if (!res.vehicle_lookup) showNotice('Off. Add your Auto.dev key to apikey.txt in the platescan folder and restart.', false);
-    } catch (e) { setStatus('Scan failed: ' + e.message, true); }
-  }
-
-  $('file').addEventListener('change', e => scanFile(e.target.files[0]));
-  $('file2').addEventListener('change', e => scanFile(e.target.files[0]));
-  ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); stage.classList.add('dragover'); }));
-  ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); stage.classList.remove('dragover'); }));
-  document.addEventListener('drop', e => scanFile(e.dataTransfer.files[0]));
-  document.addEventListener('paste', e => { const f = [...e.clipboardData.files][0]; if (f) scanFile(f); });
-  window.addEventListener('resize', () => drawBoxes(last));
-  $('clear').addEventListener('click', () => {
-    last = null; photo.src = ''; stage.classList.remove('has-image'); drawBoxes(null); showNotice(null);
-    results.querySelectorAll('.row').forEach(r => r.remove()); empty.hidden = false;
-    empty.textContent = 'Results appear here, one row per plate, numbered to match the boxes on the photo.'; setStatus('');
-  });
-})();
-</script>
+<script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

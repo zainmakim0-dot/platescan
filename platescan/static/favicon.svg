@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <radialGradient id="rivet" cx=".35" cy=".3" r=".75">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".45" stop-color="#b7b09a"/>
+      <stop offset="1" stop-color="#6f6957"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="5" width="30" height="22" rx="4" fill="#f2eee0"/>
+  <rect x="1.75" y="5.75" width="28.5" height="20.5" rx="3.25" fill="none" stroke="#1f3b8f" stroke-opacity=".32" stroke-width="1.5"/>
+  <circle cx="7" cy="10" r="1.7" fill="url(#rivet)"/>
+  <circle cx="25" cy="10" r="1.7" fill="url(#rivet)"/>
+  <path d="M12 23.5V9.5h4.4a4 4 0 0 1 0 8H12" fill="none" stroke="#1f3b8f" stroke-width="3.2" stroke-linejoin="round"/>
+</svg>

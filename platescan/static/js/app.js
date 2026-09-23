@@ -1,0 +1,605 @@
+// The shell: routing, the live event stream and its bus, alerts, global plate search,
+// the theme toggle and the phone "More" sheet. Views live in ./views/*.js and export
+// mount(root, params) -> cleanup.
+import { get, send } from './api.js';
+import {
+  debounce, emptyState, fmtTime, h, icon, modKey, onKey, pairs, plateChip, timeAgo, toast,
+} from './ui.js';
+
+const $ = sel => document.querySelector(sel);
+const viewEl = $('#view');
+const titleEl = $('#title');
+const bannerEl = $('#alert-banner');
+const sheetEl = $('#more-sheet');
+const moreBtn = $('#more-btn');
+
+// ---- event bus -----------------------------------------------------------------------
+
+const listeners = new Map();
+
+/** bus.on(type, fn) -> off. Types: the SSE messages (alert, event.new, event.update,
+ *  alerts.ack, settings, list, data.cleared) plus connection {online}. */
+export const bus = {
+  on(type, fn) {
+    let set = listeners.get(type);
+    if (!set) listeners.set(type, (set = new Set()));
+    set.add(fn);
+    return () => set.delete(fn);
+  },
+  emit(type, data) {
+    for (const fn of [...(listeners.get(type) || [])]) {
+      try { fn(data); } catch (err) { console.error(`bus "${type}" listener failed`, err); }
+    }
+  },
+};
+
+// ---- title ---------------------------------------------------------------------------
+
+export function setTitle(text) {
+  const t = String(text || '').trim() || 'platescan';
+  titleEl.textContent = t;
+  document.title = t === 'platescan' ? t : `${t} · platescan`;
+}
+
+// ---- router --------------------------------------------------------------------------
+
+const ROUTES = [
+  { re: /^\/$/, view: 'overview', title: 'Overview', nav: 'overview' },
+  { re: /^\/scan$/, view: 'scan', title: 'Scan', nav: 'scan' },
+  { re: /^\/live$/, view: 'live', title: 'Live', nav: 'live' },
+  { re: /^\/cameras$/, view: 'cameras', title: 'Cameras', nav: 'cameras' },
+  { re: /^\/plates$/, view: 'plates', title: 'Plates', nav: 'plates' },
+  { re: /^\/plates\/([^/]+)$/, view: 'plate', title: 'Plate', nav: 'plates', keys: ['plate'] },
+  { re: /^\/watchlist$/, view: 'watchlist', title: 'Watchlist', nav: 'watchlist' },
+  { re: /^\/settings$/, view: 'settings', title: 'Settings', nav: 'settings' },
+];
+const SHEET_ROUTES = new Set(['live', 'watchlist', 'settings']);
+// Paths that are files or API calls, never app pages.
+const NOT_PAGES = /^\/(api|static|media)(\/|$)/;
+
+function match(pathname) {
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  for (const route of ROUTES) {
+    const m = route.re.exec(path);
+    if (!m) continue;
+    const params = {};
+    (route.keys || []).forEach((k, i) => {
+      try { params[k] = decodeURIComponent(m[i + 1]); } catch { params[k] = m[i + 1]; }
+    });
+    return { route, params };
+  }
+  return null;
+}
+
+let unmount = null;
+let renderToken = 0;
+
+function markNav(name) {
+  for (const a of document.querySelectorAll('[data-route]')) {
+    if (a.dataset.route === name) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  moreBtn.classList.toggle('is-current', SHEET_ROUTES.has(name));
+}
+
+function failed(err) {
+  console.error(err);
+  viewEl.replaceChildren(emptyState({
+    icon: 'x',
+    title: 'This page did not load',
+    body: `${err && err.message ? err.message : err}. Reload to try again.`,
+    action: { label: 'Reload', kind: 'primary', fn: () => location.reload() },
+  }));
+}
+
+async function render({ focus = true } = {}) {
+  const token = ++renderToken;
+  let found = match(location.pathname);
+  if (!found) {
+    const missing = location.pathname;
+    history.replaceState(null, '', '/');
+    found = match('/');
+    toast(`There is no page at ${missing}. Showing the overview.`);
+  }
+  const { route, params } = found;
+
+  if (unmount) {
+    const fn = unmount;
+    unmount = null;
+    try { fn(); } catch (err) { console.error('view cleanup failed', err); }
+  }
+  viewEl.replaceChildren();
+  viewEl.setAttribute('aria-busy', 'true');
+  markNav(route.nav);
+  setTitle(route.view === 'plate' ? params.plate : route.title);
+
+  let mod;
+  try {
+    mod = await import(`./views/${route.view}.js`);
+  } catch (err) {
+    if (token === renderToken) { failed(err); viewEl.removeAttribute('aria-busy'); }
+    return;
+  }
+  if (token !== renderToken) return; // a newer navigation won
+
+  try {
+    const cleanup = mod.mount(viewEl, { ...params, query: new URLSearchParams(location.search) });
+    unmount = typeof cleanup === 'function' ? cleanup : null;
+  } catch (err) {
+    failed(err);
+  }
+  viewEl.removeAttribute('aria-busy');
+  if (focus) viewEl.focus({ preventScroll: true });
+}
+
+/** Go to an app path ("/plates?q=AXJL"). Pushes a history entry unless {replace: true}. */
+export function navigate(path, { replace = false } = {}) {
+  const url = new URL(path, location.href);
+  if (url.origin !== location.origin || NOT_PAGES.test(url.pathname)) {
+    location.assign(url.href);
+    return;
+  }
+  closeSheet();
+  const target = url.pathname + url.search + url.hash;
+  if (target === location.pathname + location.search + location.hash) return;
+  history[replace ? 'replaceState' : 'pushState'](null, '', target);
+  window.scrollTo(0, 0);
+  render();
+}
+
+document.addEventListener('click', e => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target instanceof Element ? e.target.closest('a[href^="/"]') : null;
+  if (!a || a.hasAttribute('download') || a.hasAttribute('target')) return;
+  const href = a.getAttribute('href');
+  if (href.startsWith('//') || NOT_PAGES.test(new URL(href, location.href).pathname)) return;
+  e.preventDefault();
+  navigate(href);
+});
+
+window.addEventListener('popstate', () => { closeSheet(); render(); });
+
+// ---- live stream (SSE) ---------------------------------------------------------------
+
+const SSE_TYPES = ['alert', 'event.new', 'event.update', 'alerts.ack', 'settings', 'list', 'data.cleared'];
+const CONN_LABELS = { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…' };
+let source = null;
+let retryTimer = null;
+let retryDelay = 2000;
+let online = null;
+
+function setConn(state) {
+  for (const el of document.querySelectorAll('[data-conn]')) {
+    el.dataset.state = state;
+    el.querySelector('.conn-label').textContent = CONN_LABELS[state];
+    if (el.classList.contains('conn-mini')) el.hidden = state !== 'reconnecting';
+  }
+}
+
+function setOnline(value) {
+  if (online === value) return;
+  const reconnected = value && online === false;
+  online = value;
+  setConn(value ? 'live' : 'reconnecting');
+  bus.emit('connection', { online: value });
+  if (reconnected) { loadSettings(); refreshAlertCount(); } // catch up on what changed while away
+}
+
+function connect() {
+  clearTimeout(retryTimer);
+  if (!('EventSource' in window)) { setConn('reconnecting'); return; }
+  source = new EventSource('/api/stream');
+  for (const type of SSE_TYPES) {
+    source.addEventListener(type, e => {
+      let data = {};
+      try { data = e.data ? JSON.parse(e.data) : {}; } catch { /* keep {} for a malformed message */ }
+      bus.emit(type, data);
+    });
+  }
+  source.addEventListener('open', () => { retryDelay = 2000; setOnline(true); });
+  source.addEventListener('error', () => {
+    setOnline(false);
+    // The browser retries a dropped stream by itself; an HTTP error closes it for good,
+    // so reconnect by hand with backoff.
+    if (source && source.readyState === EventSource.CLOSED) {
+      source.close();
+      source = null;
+      retryTimer = setTimeout(connect, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    }
+  });
+}
+
+// ---- settings the shell needs --------------------------------------------------------
+
+let settings = { notify_sound: true, notify_browser: false };
+
+async function loadSettings() {
+  try {
+    const r = await get('/api/settings');
+    if (r && r.settings) settings = { ...settings, ...r.settings };
+  } catch { /* the connection line already says the server is unreachable */ }
+}
+
+/** The last settings the shell fetched (refreshed on every "settings" message). */
+export function getSettings() { return settings; }
+
+// ---- alerts --------------------------------------------------------------------------
+
+const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
+const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
+let openAlerts = 0;
+let alertQueue = []; // newest first; the banner shows alertQueue[0]
+const cameraNames = new Map();
+let audio = null;
+
+function setAlertCount(n) {
+  openAlerts = Math.max(0, Math.floor(Number(n) || 0));
+  for (const el of document.querySelectorAll('[data-alert-count]')) {
+    el.hidden = openAlerts === 0;
+    el.replaceChildren(openAlerts > 99 ? '99+' : String(openAlerts),
+      h('span', { class: 'sr-only' }, openAlerts === 1 ? ' open alert' : ' open alerts'));
+  }
+}
+
+async function refreshAlertCount() {
+  try {
+    const list = await get('/api/alerts', { open: true });
+    setAlertCount(Array.isArray(list) ? list.length : 0);
+  } catch { /* keep the last count */ }
+}
+
+async function loadCameraName(id) {
+  try {
+    const cams = await get('/api/cameras');
+    for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
+  } catch { /* fall back to "Camera <id>" */ }
+  if (!cameraNames.has(id)) cameraNames.set(id, `Camera ${id}`);
+  renderBanner();
+}
+
+function whereOf(ev) {
+  if (ev.camera_id !== undefined && ev.camera_id !== null) {
+    if (!cameraNames.has(ev.camera_id)) {
+      cameraNames.set(ev.camera_id, `Camera ${ev.camera_id}`);
+      loadCameraName(ev.camera_id);
+    }
+    return ['Camera', cameraNames.get(ev.camera_id)];
+  }
+  return ['Source', SOURCES[ev.source] || ev.source || 'Unknown'];
+}
+
+// The banner is fixed at the top of the content column, so it stays in view while the
+// page scrolls; the header moves down by its height so it never hides the title or search.
+function syncBannerSpace() {
+  const space = bannerEl.hidden ? 0 : Math.ceil(bannerEl.getBoundingClientRect().bottom);
+  document.documentElement.style.setProperty('--banner-space', `${space}px`);
+}
+if ('ResizeObserver' in window) new ResizeObserver(syncBannerSpace).observe(bannerEl);
+
+function renderBanner({ pulse = false } = {}) {
+  const a = alertQueue[0];
+  // Re-rendering replaces the buttons; keep keyboard focus on the same action.
+  const focused = bannerEl.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+  if (!a) {
+    bannerEl.hidden = true;
+    bannerEl.replaceChildren();
+    syncBannerSpace();
+    if (focused) viewEl.focus({ preventScroll: true });
+    return;
+  }
+  const ev = a.event || {};
+  const plate = ev.plate || '';
+  const display = ev.display || plate || 'Unknown plate';
+  const label = a.label || REASONS[a.reason] || 'Plate alert';
+  const [whereKey, where] = whereOf(ev);
+  const seen = ev.last_seen || ev.first_seen || Date.now() / 1000;
+  const more = alertQueue.length - 1;
+
+  bannerEl.replaceChildren(
+    h('span', { class: 'alert-icon' }, icon('bell')),
+    h('div', { class: 'alert-body' },
+      h('div', { class: 'alert-head' },
+        plateChip({ display, chars: ev.chars, size: 'sm' }),
+        h('strong', { class: 'alert-label' }, label),
+        a.reason === 'watchlist-possible' && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null,
+        a.test ? h('span', { class: 'badge fog' }, 'Test') : null),
+      pairs([[whereKey, where], ['Seen', fmtTime(seen)]])),
+    h('div', { class: 'alert-actions' },
+      plate ? h('a', {
+        class: 'btn sm primary', href: `/plates/${encodeURIComponent(plate)}`, 'data-action': 'open', onClick: () => dropAlert(a),
+      }, 'Open plate') : null,
+      h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss'),
+      more > 0 ? h('a', { class: 'alert-more', href: '/watchlist' }, more === 1 ? '1 more alert' : `${more} more alerts`) : null),
+  );
+  bannerEl.hidden = false;
+  syncBannerSpace();
+  if (focused) (bannerEl.querySelector(`[data-action="${focused}"]`) || bannerEl.querySelector('button')).focus({ preventScroll: true });
+  if (pulse) {
+    bannerEl.classList.remove('pulse');
+    void bannerEl.offsetWidth; // restart the animation
+    bannerEl.classList.add('pulse');
+  }
+}
+
+function dropAlert(a) {
+  alertQueue = alertQueue.filter(x => x !== a);
+  renderBanner();
+}
+
+async function dismissAlert(a) {
+  dropAlert(a);
+  if (typeof a.alert !== 'number') return; // test alerts have nothing to acknowledge
+  try {
+    await send('POST', '/api/alerts/ack', { id: a.alert });
+  } catch (err) {
+    toast(`The alert is still open: ${err.message}`, { kind: 'error' });
+  }
+}
+
+// Browsers only allow sound after the user has interacted with the page, so the audio
+// context is created (or resumed) inside the first activating click, tap or key press.
+const UNLOCK_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
+function unlockAudio() {
+  if (navigator.userActivation && !navigator.userActivation.isActive) return; // e.g. a lone modifier key
+  try {
+    if (!audio) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audio = new Ctx();
+    }
+    audio.resume().then(() => {
+      if (audio && audio.state === 'running') {
+        for (const type of UNLOCK_EVENTS) document.removeEventListener(type, unlockAudio, true);
+      }
+    }, () => {});
+  } catch { audio = null; }
+}
+for (const type of UNLOCK_EVENTS) document.addEventListener(type, unlockAudio, true);
+
+/** A short two-tone chime (880 Hz then 660 Hz). Returns false when the browser has not
+ *  allowed sound yet (no click or key press on the page so far). */
+export function chime() {
+  if (!audio || audio.state !== 'running') return false;
+  const t0 = audio.currentTime + 0.02;
+  [[880, 0], [660, 0.12]].forEach(([freq, offset]) => {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    const start = t0 + offset;
+    const end = start + 0.12;
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.15, start + 0.01);
+    gain.gain.setValueAtTime(0.15, end - 0.02);
+    gain.gain.linearRampToValueAtTime(0, end);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(start);
+    osc.stop(end + 0.01);
+  });
+  return true;
+}
+
+function notifyBrowser(a) {
+  if (!settings.notify_browser || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const ev = a.event || {};
+  const display = ev.display || ev.plate || '';
+  const title = (a.reason === 'watchlist-possible' ? 'Possible match: ' : 'Plate alert: ') + display;
+  const [whereKey, where] = whereOf(ev);
+  try {
+    const n = new Notification(title, {
+      body: `${a.label || REASONS[a.reason] || 'Plate alert'}\n${whereKey}: ${where}`,
+      tag: `platescan-alert-${a.alert ?? 'test'}`,
+    });
+    n.onclick = () => {
+      window.focus();
+      if (ev.plate) navigate(`/plates/${encodeURIComponent(ev.plate)}`);
+      n.close();
+    };
+  } catch { /* this browser only shows notifications from a service worker */ }
+}
+
+bus.on('alert', data => {
+  if (!data || typeof data !== 'object') return;
+  if (!data.test) setAlertCount(openAlerts + 1);
+  alertQueue = [data, ...alertQueue].slice(0, 20);
+  renderBanner({ pulse: true });
+  if (settings.notify_sound) chime();
+  notifyBrowser(data);
+});
+bus.on('alerts.ack', data => {
+  const id = data && data.id;
+  const before = alertQueue.length;
+  alertQueue = id === undefined || id === null ? alertQueue.filter(a => a.test) : alertQueue.filter(a => a.alert !== id);
+  if (alertQueue.length !== before) renderBanner();
+  refreshAlertCount();
+});
+bus.on('data.cleared', () => { alertQueue = []; renderBanner(); refreshAlertCount(); });
+bus.on('settings', loadSettings);
+
+// ---- global search -------------------------------------------------------------------
+
+const SEARCH_HINT = 'Type part of a plate. Use * for any run of characters and ? for one.';
+let search = null;
+
+function openSearch() {
+  if (search) { search.input.focus(); return; }
+  const opener = document.activeElement;
+  let options = [];
+  let active = -1;
+  let seq = 0;
+  let shownFor = '';
+
+  const input = h('input', {
+    type: 'search', class: 'search-input', placeholder: 'Plate or pattern, like AXJL*', autocomplete: 'off',
+    spellcheck: 'false', autocapitalize: 'characters', enterkeyhint: 'go', role: 'combobox',
+    'aria-label': 'Search plates', 'aria-expanded': 'false', 'aria-controls': 'search-results', 'aria-autocomplete': 'list',
+  });
+  const status = h('p', { class: 'search-status', role: 'status' }, SEARCH_HINT);
+  const list = h('ul', { class: 'search-results', id: 'search-results', role: 'listbox', 'aria-label': 'Plates' });
+  const el = h('dialog', { class: 'dialog search', 'aria-label': 'Search plates' },
+    h('div', { class: 'dialog-inner' },
+      h('div', { class: 'search-field' }, icon('search'), input,
+        h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Close search', onClick: () => close() }, icon('x'))),
+      status, list));
+
+  function close() {
+    if (!search) return;
+    search = null;
+    run.cancel();
+    if (el.open) el.close();
+    el.remove();
+    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
+  }
+
+  function go(href) { close(); navigate(href); }
+
+  function setActive(i) {
+    active = i;
+    list.querySelectorAll('[role="option"]').forEach((li, j) => li.setAttribute('aria-selected', String(j === i)));
+    const current = list.children[i];
+    if (current) {
+      input.setAttribute('aria-activedescendant', current.id);
+      current.scrollIntoView({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function show(q, items, error) {
+    shownFor = q;
+    const latest = new Map();
+    for (const ev of items) {
+      if (!ev || !ev.plate) continue;
+      const prev = latest.get(ev.plate);
+      const seen = ev.last_seen || ev.first_seen || 0;
+      if (!prev || seen > prev.seen) latest.set(ev.plate, { ev, seen });
+    }
+    options = [...latest.values()].map(({ ev, seen }) => ({
+      href: `/plates/${encodeURIComponent(ev.plate)}`,
+      kids: [plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm' }),
+        h('span', { class: 'search-meta' }, 'Last seen ', h('time', { title: fmtTime(seen) }, timeAgo(seen)))],
+    }));
+    options.push({
+      href: `/plates?q=${encodeURIComponent(q)}`,
+      kids: [icon('search'), h('span', { class: 'search-all' }, `Search all plates for “${q}”`)],
+    });
+    list.replaceChildren(...options.map((o, i) => h('li', {
+      id: `search-option-${i}`, role: 'option', 'aria-selected': 'false',
+      onClick: () => go(o.href), onPointerMove: () => { if (active !== i) setActive(i); },
+    }, o.kids)));
+    input.setAttribute('aria-expanded', 'true');
+    status.textContent = error ? `Search is unavailable: ${error}`
+      : latest.size ? '' : `No plate matches “${q}”.`;
+    setActive(0);
+  }
+
+  const run = debounce(async () => {
+    const q = input.value.trim();
+    const mine = ++seq;
+    if (!q) {
+      shownFor = '';
+      options = [];
+      list.replaceChildren();
+      input.setAttribute('aria-expanded', 'false');
+      status.textContent = SEARCH_HINT;
+      setActive(-1);
+      return;
+    }
+    let items = [];
+    let error = null;
+    try {
+      const r = await get('/api/events', { q, limit: 8 });
+      items = r && Array.isArray(r.items) ? r.items : [];
+    } catch (err) {
+      error = err && err.message ? err.message : 'the server did not answer';
+    }
+    if (mine === seq && search) show(q, items, error);
+  }, 150);
+
+  input.addEventListener('input', run);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key === 'ArrowDown' && options.length) { e.preventDefault(); setActive(Math.min(active + 1, options.length - 1)); }
+    else if (e.key === 'ArrowUp' && options.length) { e.preventDefault(); setActive(Math.max(active - 1, 0)); }
+    else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (q && q === shownFor && options[active]) go(options[active].href);
+      else if (q) go(`/plates?q=${encodeURIComponent(q)}`);
+    }
+  });
+  el.addEventListener('close', close);
+  let downOnBackdrop = false;
+  el.addEventListener('pointerdown', e => { downOnBackdrop = e.target === el; });
+  el.addEventListener('click', e => { if (e.target === el && downOnBackdrop) close(); });
+
+  search = { input, close };
+  document.body.append(el);
+  el.showModal();
+  input.focus();
+}
+
+// Shortcuts do not stack the search on top of another open dialog.
+const otherDialogOpen = () => [...document.querySelectorAll('dialog[open]')].some(d => !d.classList.contains('search'));
+$('#search-btn').addEventListener('click', openSearch);
+onKey('mod+k', () => { if (search) search.close(); else if (!otherDialogOpen()) openSearch(); });
+onKey('/', () => { if (!otherDialogOpen()) openSearch(); });
+
+// ---- theme ---------------------------------------------------------------------------
+
+const THEMES = ['system', 'light', 'dark'];
+const THEME_NAMES = { system: 'follows the system', light: 'light', dark: 'dark' };
+const THEME_ICONS = { system: 'contrast', light: 'sun', dark: 'moon' };
+const themeBtn = $('#theme-btn');
+
+function storedTheme() {
+  try {
+    const t = localStorage.getItem('platescan.theme');
+    return THEMES.includes(t) ? t : 'system';
+  } catch { return 'system'; }
+}
+
+function applyTheme(theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  const label = `Theme: ${THEME_NAMES[theme]}. Switch to ${next === 'system' ? 'the system theme' : next}`;
+  themeBtn.replaceChildren(icon(THEME_ICONS[theme]));
+  themeBtn.setAttribute('aria-label', label);
+  themeBtn.title = label;
+  themeBtn.dataset.theme = theme;
+}
+
+themeBtn.addEventListener('click', () => {
+  const current = THEMES.includes(themeBtn.dataset.theme) ? themeBtn.dataset.theme : 'system';
+  const theme = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+  try { localStorage.setItem('platescan.theme', theme); } catch { /* storage blocked: applies for this visit */ }
+  applyTheme(theme);
+});
+
+// ---- phone "More" sheet --------------------------------------------------------------
+
+function closeSheet() { if (sheetEl.open) sheetEl.close(); }
+
+moreBtn.addEventListener('click', () => {
+  sheetEl.showModal();
+  moreBtn.setAttribute('aria-expanded', 'true');
+});
+sheetEl.addEventListener('close', () => moreBtn.setAttribute('aria-expanded', 'false'));
+sheetEl.addEventListener('click', e => {
+  if (e.target === sheetEl || (e.target instanceof Element && e.target.closest('[data-close]'))) closeSheet();
+});
+matchMedia('(min-width: 900px)').addEventListener('change', e => { if (e.matches) closeSheet(); });
+
+// ---- start ---------------------------------------------------------------------------
+
+for (const el of document.querySelectorAll('[data-icon]')) el.append(icon(el.dataset.icon));
+$('#search-kbd').textContent = `${modKey}${modKey.length > 1 ? ' ' : ''}K`;
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+applyTheme(storedTheme());
+setConn('connecting');
+render({ focus: false });
+connect();
+loadSettings();
+refreshAlertCount();
