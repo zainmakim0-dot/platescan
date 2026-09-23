@@ -31,7 +31,7 @@ from platescan.normalize import clean_plate  # noqa: E402
 CPU = ["CPUExecutionProvider"]
 COREML = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
 LAYOUTS = {"all-coreml": ("coreml", COREML, COREML), "all-cpu": ("cpu", CPU, CPU),
-           "split (auto)": ("auto", None, CPU)}
+           "split (auto)": ("auto", COREML, CPU)}
 
 
 def batch_switches(det: str, ocr: str) -> None:

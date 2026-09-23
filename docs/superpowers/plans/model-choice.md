@@ -9,8 +9,8 @@ CoreML, Azure and CPU.
 | setting | value | set in |
 |---|---|---|
 | `PHOTO_MODELS` | `yolo-v9-t-384-license-plate-end2end` + `cct-s-v2-global-model` | `platescan/engine.py` |
-| `FRAME_MODELS` | `yolo-v9-t-384-license-plate-end2end` + `cct-s-v2-global-model` | `platescan/engine.py` |
-| `PROVIDERS` | `"auto"`: the detector runs on CoreML (when available) and the OCR runs on CPU | `PlateReader._provider_lists` |
+| `FRAME_MODELS` | `yolo-v9-t-384-license-plate-end2end` + `cct-xs-v2-global-model` (coordinator ruling, fix round 1) | `platescan/engine.py` |
+| `PROVIDERS` | `"auto"`: the detector gets `["CoreMLExecutionProvider", "CPUExecutionProvider"]` (just CPU when this onnxruntime has no CoreML) and the OCR gets `["CPUExecutionProvider"]` | `PlateReader._provider_lists` |
 | `PlateReader.CONFIDENT` | 0.90 (unchanged) | `platescan/engine.py` |
 | Step 4b ensemble | not adopted | |
 
@@ -19,9 +19,17 @@ values. `DETECTOR, OCR = PHOTO_MODELS` keeps the old names working.
 
 **What changed from the old defaults:**
 
-- The OCR moves from `cct-xs-v1` to `cct-s-v2`, for both photos and frames.
+- For photos, the OCR moves from `cct-xs-v1` to `cct-s-v2`. For frames, it moves to
+  `cct-xs-v2`, by the coordinator's ruling in fix round 1 (see Step 2).
 - The detector stays at `t-384`.
 - `"auto"` no longer puts the OCR on CoreML. The next section explains why.
+
+**Fix round 1 also changed** (details in the sections named):
+
+- `vote_text` and `merge_reads` no longer let partial reads from a tile edge beat the full
+  plate. Photo mode gets back the 4 EU plates it lost, and nothing else changes (Step 1,
+  photo mode).
+- CoreML's harmless empty-frame error is silenced (Follow-ups, item 3).
 
 **Timing caveat:**
 
@@ -41,7 +49,9 @@ about 0.1 to 0.5 s with `cct-xs-v1`. The CPU has no such cost. Even at a fixed b
 CoreML runs the OCR no faster than the CPU. The detector's input size is fixed, so it
 never rebuilds, and it runs 3 to 4 times faster on CoreML.
 
-`uv run python scripts/bench_providers.py` (FRAME pair; ms per OCR call as the batch size changes):
+`uv run python scripts/bench_providers.py --pair yolo-v9-t-384-license-plate-end2end:cct-s-v2-global-model`
+(this was the FRAME pair when it ran, and it is still the PHOTO pair). It prints the ms per
+OCR call as the batch size changes:
 
 ```
 coreml b1:13 b2:1009 b1:830 b2:1108 b3:1205 b1:941 b3:1223 b2:1101 b1:946
@@ -68,6 +78,10 @@ Two earlier runs of the same layout test put the split first every time:
 
 - Load about 3: plain 12.8, 19.5 and 72.3 ms; photo 305, 511 and 1455 ms (split, CPU, CoreML).
 - Load about 10: plain 19.2, 28.2 and 150.6 ms; photo 391, 743 and 2853 ms.
+
+These runs gave the detector onnxruntime's default provider list, which is CoreML, then
+Azure, then CPU. Since fix round 1 the detector gets the explicit list
+`["CoreMLExecutionProvider", "CPUExecutionProvider"]`, which runs on the same provider.
 
 The split is the fastest layout in both modes, and it uses the least CPU time: about 33%
 less than all-CPU. That matters for the spec's CPU-burn goal. In the plain run the split
@@ -139,8 +153,52 @@ Plain mode reads all four correctly. In photo mode, the 2x tiles cut through eac
 and produce partial reads, for example `RK346` and `K346AL` beside the full `RK346AL`. The
 partial reads are as confident as the full read (about 1.0) and just as numerous, so the
 length vote in `vote_text` ties. The tie goes to the most confident read, and that is a
-partial one. This was checked by inspecting the reads before the merge. It is a follow-up
-for the merge and vote logic, not for the model choice.
+partial one. This was checked by inspecting the reads before the merge.
+
+**Fixed in fix round 1.** A read now counts as a truncation of a longer read (see
+`_truncation_of`) when all of these hold:
+
+- its text is a strict substring of the longer text;
+- at least 75% of its box lies inside the longer read's box;
+- its box stops short of the longer box on one side by at least 10% of the longer width.
+
+Truncations of a read at 0.8 × best confidence or more take no part in the length vote. On
+equal votes, a length with a strong read wins, then the longer text. When the most
+confident read was a truncation, the result takes the full read's box. `merge_reads` also
+drops a partial read that ended up in a group of its own, such as `4WP` beside `VW4X4WP`,
+when a confident full read covers it.
+
+A first version counted any narrower box (≤ 95% width) as cut. It regressed two US photos:
+
+- `us7` (`5VCF203`): two reads took the plate frame for a leading `1`. Eight full-width
+  `5VCF203` reads were then treated as truncations of `15VCF203`, so `15VCF203` won. The
+  one-sided 10% cut fixes this, because those boxes span the same plate.
+- `wts-lg-000135` (`CWM3083`): the voted `WH3083` borrowed the confidence of the most
+  confident 6-character read. That made it look confident enough to skip the rest of the
+  robust ladder. The confidence floor again comes only from the most confident read
+  overall.
+
+Both cases are unit tests in `tests/test_vote.py`.
+
+```bash
+uv run python scripts/bench_real.py --mode photo --show-misses --pairs \
+  yolo-v9-t-384-license-plate-end2end:cct-s-v2-global-model
+```
+
+| t-384 + s-v2, photo mode | US | EU | US + EU |
+|---|---|---|---|
+| before the fix | 198 (89%) | 97 (90%) | 295 |
+| **after the fix** | **198 (89%)** | **101 (94%)** | **299** |
+
+Comparing the miss lists before and after the fix:
+
+- The only change is that `RK346AL`, `RK755AJ`, `SI819AK` and `VW4X4WP` are read again.
+- No US miss changed.
+- The 7 remaining EU misses are the label ceiling.
+
+The synthetic guard is also unchanged: 72.7% raw and 76.7% "+list", with an identical miss
+list (`bench_models.py --photo-only --pairs <PHOTO pair>`). Plain mode never reaches
+`vote_text` or `merge_reads`, so the plain tables above still hold.
 
 ## Step 1: synthetic guard (bench_models, "+list")
 
@@ -175,13 +233,17 @@ A first run on the old all-CoreML `"auto"` measured the following:
   - It is the only one of the top 3 that passes the synthetic guard (76.7% ≥ 75.1%).
   - The spec expected t-640 or s-608 for photos. The measurement does not support that:
     both fail the guard, and neither beats t-384 in photo mode.
-- **FRAME_MODELS = t-384 + s-v2.**
-  - It has the highest plain-mode score with both providers (295 on `auto`, 297 on `cpu`).
-  - t-640 + s-v2 ties it at 295 on `auto`. The tie goes to lower ms: preflight shows 15.3
-    against 19.6 ms. On `cpu`, t-640 also exceeds the 25 ms limit (40.1 ms).
-  - Its time per photo with the chosen split providers is 12.8 to 19.2 ms (interleaved,
-    threads=2, under load). The preflight measured 15.3 ms on `auto` and 24.0 ms on `cpu`.
-    All of these are within the 25 ms limit.
+- **FRAME_MODELS = t-384 + xs-v2**, by the coordinator's ruling in fix round 1.
+  - The brief's rule (highest plain-mode accuracy at ≤ 25 ms per photo) first picked
+    t-384 + s-v2: 295 on `auto` and 297 on `cpu`, against 286 and 287 for xs-v2. t-640 +
+    s-v2 tied at 295 and lost on ms.
+  - The ruling overrides the rule for three reasons:
+    - Live cameras vote across frames, so single-frame accuracy matters less.
+    - The rule's ms figure is measured on real photos, which mostly hold one plate.
+    - On the demo videos, with up to 10 plates per frame, xs-v2 confirms as many plates as
+      s-v2 at about 30% of the cost per frame (the Video check table below).
+  - Evidence: `scripts/bench_video.py` with the new frame reader gives 9/10 on each video,
+    the same as s-v2. The ≥ 9/10 bar is met, so the change stands.
 - **PROVIDERS = "auto"**, meaning the detector on CoreML and the OCR on CPU.
   - The rule says to use CoreML unless CPU measures faster for the chosen pairs.
   - Once the batch size changes, CPU is faster for the OCR, and CoreML is 3 to 4 times
@@ -225,22 +287,43 @@ not changed, so the rule does not call for a re-tune.
 Accuracy is the same at all three thresholds. The ms column is not a like-for-like
 comparison, because the load changed between runs. CONFIDENT stays at 0.90.
 
-**Video check.** `uv run python scripts/bench_video.py` runs the old `watch.Watcher` with
-`min_frames=3`. It uses `FRAME_MODELS`, `PROVIDERS` and threads=2 by default. `--pair`
-compares other models. The load was about 4.
+**Video check (first round).** At this point `scripts/bench_video.py` ran the old
+`watch.Watcher` with `min_frames=3`, threads=2 and the providers of the time. The load was
+about 4.
 
 | OCR (t-384) | lot.mp4 | driving.mp4 | driving_night.mp4 | ms/frame (lot / driving / night) |
 |---|---|---|---|---|
 | xs-v1 (old) | 9/10 | 9/10 | 9/10 | 63 / 47 / 44 |
-| **s-v2 (chosen)** | **10/10** | 9/10 | 9/10 | 243 / 180 / 175 |
+| s-v2 | 10/10 | 9/10 | 9/10 | 243 / 180 / 175 |
 | xs-v2 | 10/10 | 9/10 | 9/10 | 69 / 53 / 54 |
 
 - Every pair reports one wrong read on lot.mp4, `AXJL595`, which is the lookalike of
   `AXJL555`. The driving videos miss `AXJL555` with every pair.
-- The chosen pair meets the ≥9/10 target on every video.
 - Each frame in these videos holds up to 10 plates. The s-v2 OCR costs about 13 ms per
-  plate on CPU, against about 2 ms for xs-v1, so a busy frame costs about 3.5 times as
-  much.
+  plate on CPU, against about 2 ms for xs-v1 or xs-v2, so a busy frame costs about 3.5
+  times as much.
+
+**Video check (fix round 1, the ruled frame reader).** Plan 2 has since moved
+`scripts/bench_video.py` to the new `platescan.watcher.Watcher`. That watcher adds motion
+gating and cheap reads for confirmed scenes, and it counts each confirmation's
+`result.key`. By default it uses `make_reader("frame", min_confidence=0.3)`. These runs use
+the fixed `vote_text`, and the load was about 4.
+
+```bash
+uv run python scripts/bench_video.py
+uv run python scripts/bench_video.py --pair yolo-v9-t-384-license-plate-end2end:cct-s-v2-global-model
+```
+
+| OCR (t-384) | lot.mp4 | driving.mp4 | driving_night.mp4 | ms/frame (lot / driving / night) | CPU s per video s (lot / driving / night) |
+|---|---|---|---|---|---|
+| **xs-v2 (FRAME_MODELS)** | **9/10** | **9/10** | **9/10** | 46 / 42 / 44 | 1.26 / 1.87 / 2.02 |
+| s-v2 | 9/10 | 9/10 | 9/10 (+1 wrong `FVZM054`) | 63 / 156 / 171 | 1.38 / 5.31 / 5.93 |
+
+- xs-v2 keeps ≥ 9/10 on every video. It avoids s-v2's extra wrong read on
+  driving_night, and on the driving videos it uses about a third of s-v2's CPU.
+- The motion gate skips 17% of lot.mp4 frames with xs-v2 and 63% with s-v2. With the
+  heavier model, fewer reads run on the still scene.
+- Both miss `AXJL555` and report `AXJL595` on lot.mp4, as every pair did before.
 
 ## Step 4b: optional ensemble (not adopted)
 
@@ -262,12 +345,14 @@ The "+list" score did not rise. The rule requires both the real photo-mode score
 ## Tests
 
 - `uv run pytest tests/test_engine_integration.py tests/test_ocr_decode.py tests/test_vote.py
-  tests/test_tiled.py tests/test_frame_voter.py tests/test_make_reader.py -q` gives 26
-  passed with the new defaults.
+  tests/test_tiled.py tests/test_frame_voter.py tests/test_make_reader.py
+  tests/test_engine_logging.py -q` gives 40 passed after fix round 1 (26 in the first
+  round).
+- After fix round 1, `uv run pytest -q` gives 238 passed.
   - `test_real_model_returns_alternatives` now also checks the OCR's country guess, because
     `cct-s-v2` has a region head.
-- `uv run pytest -q --ignore=tests/test_static.py` gives 138 passed and 2 failed, with
-  `tests/test_watcher.py` also ignored. That file was being edited by another task at the
+- In the first round, `uv run pytest -q --ignore=tests/test_static.py` gave 138 passed and
+  2 failed, with `tests/test_watcher.py` also ignored. That file was being edited by another task at the
   time. Both failures were there before this task: `tests/test_server.py` and
   `tests/test_server_lookup.py` serve `live.html` and `lot.html`, which the new web shell
   removed.
@@ -275,22 +360,31 @@ The "+list" score did not rise. The rule requires both the real photo-mode score
   - PHOTO vs FRAME model selection;
   - `PROVIDERS`;
   - rejection of an unknown `kind`;
-  - the provider split for `"auto"`.
+  - the provider split for `"auto"`, including the CPU fallback without CoreML;
+  - the ruled FRAME and PHOTO pairs.
+- `tests/test_vote.py` covers the tile-truncation cases (`RK346AL`, `VW4X4WP`), the
+  longer-text tie-break, and the two regressions of the first fix attempt (`us7`,
+  `wts-lg-000135`).
+- `tests/test_engine_logging.py` covers:
+  - the empty-frame filter, which drops only that message;
+  - `_quiet_onnx`, which installs the filter once on the detector's own logger;
+  - a subprocess check with CoreML: three flat gray frames print nothing to stderr. The
+    old setup printed 6 lines for them.
 
 ## Follow-ups this measurement surfaced
 
-1. **Tile truncation in photo mode.** Photo mode loses 4 EU plates because partial reads
-   from a tile edge tie the full read on length, and the tie goes to a partial read. One
-   fix is in `vote_text` or `merge_reads`: when a shorter read is a substring of a longer,
-   confident read in the same group, count it toward the longer read, or break length ties
-   toward the longer text.
-2. **Busy live scenes.** With many plates in view, the s-v2 OCR is the main per-frame cost.
-   On these videos, `cct-xs-v2` matched s-v2 at about 30% of the cost. The spec's fallback
-   ("frame mode uses cct-xs-v2 if cct-s is too slow") is still available if Plan 2's watcher
-   budget needs it. The ≤25 ms rule used here is measured on real photos, which mostly hold
-   one plate.
-3. **CoreML log noise.** On a frame with no plates, the CoreML detector's NMS fails with a
-   zero-size tensor. open-image-models catches the error and returns no plates, which is
-   correct. It still logs a WARNING and an onnxruntime error line for each such frame.
-   `open_image_models.detection.core.yolo_v9.inference` sets its own logger to INFO, which
-   overrides `_quiet_onnx`. On an empty live scene this repeats on every frame.
+1. **Tile truncation in photo mode: fixed in fix round 1.** Photo mode read 295/330 and now
+   reads 299/330. See Step 1, photo mode.
+2. **Busy live scenes: resolved in fix round 1.** `FRAME_MODELS` now uses `cct-xs-v2`.
+3. **CoreML log noise: fixed in fix round 1.**
+   - The problem: on some frames with no plates (a flat gray frame reproduces it; an
+     all-black frame does not), the CoreML detector's NMS gets a zero-size tensor.
+     open-image-models catches the error and correctly returns no plates, but it logged a
+     WARNING and onnxruntime printed an E-line for every such frame.
+   - The fix has two parts, both in `_quiet_onnx`:
+     - `_CoreMLEmptyFrameFilter` drops only records that contain both "has a dynamic
+       shape" and "zero elements". It is installed on `open_image_models` and on
+       `open_image_models.detection.core.yolo_v9.inference`, because a filter on a parent
+       logger never sees a child logger's records.
+     - `ort.set_default_logger_severity(4)` hides onnxruntime's C++ E-lines. Real inference
+       errors still raise in Python.

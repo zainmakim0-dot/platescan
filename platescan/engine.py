@@ -11,11 +11,12 @@ import numpy as np
 
 from .normalize import clean_plate, confidence_score
 
-# Chosen by measurement: docs/superpowers/plans/model-choice.md has the tables and the rule.
+# Chosen by measurement: docs/superpowers/plans/model-choice.md has the tables and the rules.
 # PHOTO: highest real-photo accuracy in photo mode (tiled + robust).
-# FRAME: highest plain-mode accuracy at <= 25 ms per image (live cameras).
+# FRAME: live cameras vote across frames, so the cheaper OCR: cct-xs-v2 matched cct-s-v2 on
+#        the demo videos at about 30% of the per-frame cost when many plates are in view.
 PHOTO_MODELS = ("yolo-v9-t-384-license-plate-end2end", "cct-s-v2-global-model")
-FRAME_MODELS = ("yolo-v9-t-384-license-plate-end2end", "cct-s-v2-global-model")
+FRAME_MODELS = ("yolo-v9-t-384-license-plate-end2end", "cct-xs-v2-global-model")
 PROVIDERS = "auto"  # detector on CoreML when available, OCR on CPU (PlateReader._provider_lists)
 DETECTOR, OCR = PHOTO_MODELS  # kept for callers that import the old names
 
@@ -43,12 +44,39 @@ def _moved(r: PlateRead, box) -> PlateRead:
     return replace(r, box=tuple(int(v) for v in box))
 
 
+def _inside(a, b) -> float:
+    """Fraction of box a that lies inside box b."""
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    return inter / float(max(1, (a[2] - a[0]) * (a[3] - a[1])))
+
+
+def _truncation_of(r: "PlateRead", s: "PlateRead") -> bool:
+    """Is r a piece of the plate that s read whole?
+
+    A tile edge that cuts a plate leaves a read whose text is part of the full text and whose
+    box sits inside the full read's box, cut short on one side by a real chunk (at least 10%
+    of the full width). Such a read is often just as confident as the full one. A shorter
+    read whose box spans (nearly) the same plate is not a truncation: that is the OCR
+    disagreeing on the same pixels, for example a longer read that took the plate frame for
+    a leading "1", and the ordinary vote must decide it."""
+    if not (len(r.text) < len(s.text) and r.text in s.text and _inside(r.box, s.box) >= 0.75):
+        return False
+    cut = max(r.box[0] - s.box[0], s.box[2] - r.box[2])
+    return cut >= 0.1 * max(1, s.box[2] - s.box[0])
+
+
 def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     """Combine several reads of the same physical plate.
 
-    If the most common text length wins, vote per character weighted by that character's
-    confidence; otherwise fall back to the most confident single read. The returned box is
-    the most confident read's box."""
+    Reads that are truncations of a confident longer read (see `_truncation_of`) take no part
+    in the length vote. The most common remaining length wins; on equal votes, a length with
+    a confident read beats one without, then the longer text. Then vote per character,
+    weighted by that character's confidence. A lone winner that is much less confident than
+    the best read gives way to the best read. The returned box (and country) is the most
+    confident read's, unless that read was a truncation: then it is the most confident read
+    of the winning length, which covers the whole plate."""
     best = max(reads, key=lambda r: r.confidence)
     if len(reads) == 1:
         return best
@@ -57,11 +85,16 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     # not outvote a single confident read just by being numerous.
     floor = max(0.25, 0.5 * best.confidence)
     reads = [r for r in reads if r.confidence >= floor] or [best]
-    lengths = Counter(len(r.text) for r in reads)
-    L, _ = max(lengths.items(), key=lambda kv: (kv[1], kv[0] == len(best.text)))
-    same = [r for r in reads if len(r.text) == L]
+    strong = [s for s in reads if s.confidence >= 0.8 * best.confidence]
+    whole = [r for r in reads if not any(_truncation_of(r, s) for s in strong)]
+    lengths = Counter(len(r.text) for r in whole)
+    top_conf = {n: max(r.confidence for r in whole if len(r.text) == n) for n in lengths}
+    L = max(lengths, key=lambda n: (lengths[n], top_conf[n] >= 0.8 * best.confidence, n))
+    same = [r for r in whole if len(r.text) == L]
+    top = max(same, key=lambda r: r.confidence)
     if len(same) == 1:
-        return same[0] if same[0].confidence >= best.confidence * 0.8 else best
+        return top if top.confidence >= best.confidence * 0.8 else best
+    anchor = best if any(r is best for r in whole) else top
     text, confs = [], []
     for i in range(L):
         score: dict[str, float] = defaultdict(float)
@@ -74,24 +107,46 @@ def vote_text(reads: list["PlateRead"]) -> "PlateRead":
     voted = "".join(text)
     conf = round(min(confs), 4) if confs else 0.0
     # never report lower confidence than the best single read of the same text
-    if voted == best.text:
-        conf = max(conf, best.confidence)
-    alts = best.alts if len(best.alts) == L and best.text == voted else ()
-    return PlateRead(voted, conf, best.box, tuple(round(c, 4) for c in confs),
-                     best.country, best.country_conf, alts)
+    if voted == anchor.text:
+        conf = max(conf, anchor.confidence)
+    alts = anchor.alts if len(anchor.alts) == L and anchor.text == voted else ()
+    return PlateRead(voted, conf, anchor.box, tuple(round(c, 4) for c in confs),
+                     anchor.country, anchor.country_conf, alts)
 
 
 class Reader(Protocol):
     def read(self, image: np.ndarray) -> list[PlateRead]: ...
 
 
+class _CoreMLEmptyFrameFilter(logging.Filter):
+    """Drops open-image-models' warning about a frame with no plates on CoreML.
+
+    The detector's built-in NMS then yields a zero-size tensor, which CoreML rejects. The
+    library catches the error and returns no detections, which is the right answer, but it
+    logs a warning on every empty frame. Only that message is dropped."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ("has a dynamic shape" in msg and "zero elements" in msg)
+
+
+_EMPTY_FRAME_FILTER = _CoreMLEmptyFrameFilter()
+# A filter on a parent logger does not see its children's records, so the detector's own
+# logger (which sets itself to INFO on import) gets the filter too.
+_OIM_LOGGERS = ("open_image_models", "open_image_models.detection.core.yolo_v9.inference")
+
+
 def _quiet_onnx() -> None:
-    # onnxruntime prints CoreML partition warnings on every model load.
+    # onnxruntime prints CoreML partition warnings on every model load, and an E-line for
+    # every CoreML empty frame (above). Severity 4 (fatal only) hides both; real inference
+    # errors still raise in Python.
     os.environ.setdefault("ORT_LOGGING_LEVEL", "3")
     logging.getLogger("open_image_models").setLevel(logging.ERROR)
+    for name in _OIM_LOGGERS:
+        logging.getLogger(name).addFilter(_EMPTY_FRAME_FILTER)  # no-op when already added
     try:
         import onnxruntime as ort
-        ort.set_default_logger_severity(3)
+        ort.set_default_logger_severity(4)
     except Exception:  # pragma: no cover - logging only
         pass
 
@@ -133,6 +188,12 @@ def merge_reads(reads: list[PlateRead], iou_threshold: float = 0.4,
         else:
             groups.append([r])
     out = [vote_text(g) if vote else g[0] for g in groups]
+    # A tile edge can also leave a piece of a plate in a group of its own (its box did not
+    # overlap the group's most confident box enough); drop it when a confident read of the
+    # whole plate covers it.
+    out = [r for r in out
+           if not any(s is not r and s.confidence >= 0.8 * r.confidence and _truncation_of(r, s)
+                      for s in out)]
     out.sort(key=lambda p: p.confidence, reverse=True)
     return out
 
@@ -189,18 +250,19 @@ class PlateReader:
             self._ocr = BatchOcr(self._alpr.ocr.ocr_model)
 
     @staticmethod
-    def _provider_lists(providers: str) -> tuple[list[str] | None, list[str]]:
-        """(detector, OCR) execution providers; None means onnxruntime's default (CoreML
-        first on a Mac).
+    def _provider_lists(providers: str) -> tuple[list[str], list[str]]:
+        """(detector, OCR) execution providers.
 
-        "auto" puts only the detector on CoreML. Its input is a fixed size, and it runs 3-4x
-        faster there. The OCR stays on CPU. The OCR batch is one crop per plate, and CoreML
-        rebuilds the model every time that batch size changes. That takes about 3 s for
-        cct-s-v2, and CoreML is no faster than CPU even at a fixed batch size
-        (docs/superpowers/plans/model-choice.md)."""
+        "auto" puts only the detector on CoreML (CPU when this onnxruntime has no CoreML).
+        The detector's input is a fixed size, and it runs 3-4x faster there. The OCR stays
+        on CPU. The OCR batch is one crop per plate, and CoreML rebuilds the model every time
+        that batch size changes. That takes about 1-3 s for cct-s-v2, and CoreML is no faster
+        than CPU even at a fixed batch size (docs/superpowers/plans/model-choice.md)."""
+        import onnxruntime as ort
         cpu = ["CPUExecutionProvider"]
         coreml = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
-        return {"auto": (None, cpu), "cpu": (cpu, cpu), "coreml": (coreml, coreml)}[providers]
+        det = coreml if "CoreMLExecutionProvider" in ort.get_available_providers() else cpu
+        return {"auto": (det, cpu), "cpu": (cpu, cpu), "coreml": (coreml, coreml)}[providers]
 
     CONFIDENT = 0.90
 

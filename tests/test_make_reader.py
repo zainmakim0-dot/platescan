@@ -31,14 +31,32 @@ def test_unknown_kind_is_rejected():
         engine.make_reader("video")
 
 
-def test_auto_puts_only_the_detector_on_coreml():
+CPU = ["CPUExecutionProvider"]
+COREML = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+
+
+def test_auto_puts_only_the_detector_on_coreml(monkeypatch):
     """CoreML rebuilds the OCR whenever the batch size (plates per image) changes, so the
-    OCR stays on CPU; the fixed-size detector uses onnxruntime's default (CoreML first)."""
-    cpu = ["CPUExecutionProvider"]
-    assert engine.PlateReader._provider_lists("auto") == (None, cpu)
-    assert engine.PlateReader._provider_lists("cpu") == (cpu, cpu)
-    det, ocr = engine.PlateReader._provider_lists("coreml")
-    assert det == ocr and det[0] == "CoreMLExecutionProvider"
+    OCR stays on CPU; the fixed-size detector gets an explicit CoreML-then-CPU list."""
+    import onnxruntime as ort
+    monkeypatch.setattr(ort, "get_available_providers",
+                        lambda: ["CoreMLExecutionProvider", "AzureExecutionProvider", "CPUExecutionProvider"])
+    assert engine.PlateReader._provider_lists("auto") == (COREML, CPU)
+    assert engine.PlateReader._provider_lists("cpu") == (CPU, CPU)
+    assert engine.PlateReader._provider_lists("coreml") == (COREML, COREML)
+
+
+def test_auto_falls_back_to_cpu_without_coreml(monkeypatch):
+    import onnxruntime as ort
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    assert engine.PlateReader._provider_lists("auto") == (CPU, CPU)
+
+
+def test_frame_models_are_the_ruled_pair():
+    # Coordinator ruling (model-choice.md): live frames vote across frames, and cct-xs-v2
+    # matched cct-s-v2 on the videos at about 30% of the per-frame cost.
+    assert engine.FRAME_MODELS == ("yolo-v9-t-384-license-plate-end2end", "cct-xs-v2-global-model")
+    assert engine.PHOTO_MODELS == ("yolo-v9-t-384-license-plate-end2end", "cct-s-v2-global-model")
 
 
 def test_defaults_are_valid_choices():
