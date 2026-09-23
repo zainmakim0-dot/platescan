@@ -1,3 +1,7 @@
+import random
+import time
+
+import cv2
 import numpy as np
 
 from platescan.engine import PlateRead
@@ -137,9 +141,143 @@ def test_a_car_that_drives_off_is_forgotten_even_when_the_scene_goes_still():
     leaves = []
     w = watcher([[r("ABC1234")]] * 3, min_frames=3, gate=True, forget_after=3.0,
                 on_confirm=lambda *a: 1, on_leave=lambda t, now: leaves.append(now))
-    for i in range(3):
-        w.process_frame(frame(0), now=i * 0.1)
-    for i in range(3, 60):                            # drives off, then 4 s of a still, empty scene
-        w.process_frame(frame(60), now=i * 0.1)
-    assert w.frames_skipped > 0                       # the gate did go quiet before the track expired
+    real, quiet = w.gate.moved, []
+    def spy(f):
+        moved = real(f)
+        quiet.append(not moved)
+        return moved
+    w.gate.moved = spy
+    times = [i * 0.1 for i in range(60)]
+    for now in times[:3]:
+        w.process_frame(frame(0), now=now)
+    for now in times[3:]:                             # drives off, then a still, empty scene
+        w.process_frame(frame(60), now=now)
+    first_quiet = next(t for t, q in zip(times[3:], quiet[3:]) if q)
+    assert first_quiet < 0.2 + 3.0                    # precondition: the gate went quiet while the track lived
     assert len(leaves) == 1 and w.state()["in_view"] == []
+    assert w.frames_skipped > 0                       # and the empty scene idles once it has gone
+
+
+def test_a_plate_that_never_confirms_drops_to_the_reverify_pace_on_a_still_scene():
+    seen = []
+    rec = Recognizer(ScriptedReader([[r("QQQ9999", 0.4)]], repeat_last=True), registry=None)
+    w = Watcher("test", rec, reverify_s=5.0, on_confirm=lambda *a: seen.append(a))
+    f = frame()
+    for i in range(80):                               # 10 s of a still scene at 8 fps
+        w.process_frame(f, now=i / 8)
+    assert seen == [] and w.state()["in_view"][0]["confirmed"] is False
+    assert 12 <= w.reads_run <= 14                    # 12 reads, then one re-read per reverify_s
+
+
+def test_direction_of_a_jittery_parked_plate_is_parked():
+    # a 36x20 px plate, the size of the demo lot's plates, with every edge jittering +-3 px
+    f, parked = frame(), 0
+    for seed in range(50):
+        rnd = random.Random(seed)
+        j = lambda: rnd.randint(-3, 3)
+        script = [[r("ABC1234", box=(600 + j(), 300 + j(), 636 + j(), 320 + j()))] for _ in range(41)]
+        w = watcher(script, min_frames=3, publish=False)
+        for i in range(41):                           # one read a second for 40 s
+            w.process_frame(f, now=float(i))
+        parked += w.state()["in_view"][0]["direction"] == "parked"
+    assert parked >= 49
+
+
+def test_direction_of_a_car_that_drove_in_and_sat_still_becomes_parked():
+    drive_in = [[r("ABC1234", box=(600, 300, 600 + 40 + 10 * i, 320 + 3 * i))] for i in range(8)]
+    w = watcher(drive_in + [[r("ABC1234", box=(600, 300, 710, 341))]] * 60, min_frames=3, publish=False)
+    f = frame()
+    for i in range(68):
+        w.process_frame(f, now=float(i))
+        if i == 12:
+            assert w.state()["in_view"][0]["direction"] == "approaching"
+    assert w.state()["in_view"][0]["direction"] == "parked"
+
+
+def test_a_different_plate_in_a_confirmed_plates_box_gets_its_own_track():
+    seen = []
+    w = watcher([[r("ABC1234")]] * 3 + [[r("ABC1Z34")]] + [[r("XYZ9876")]] * 3, min_frames=3,
+                on_confirm=lambda t, res, f, now: seen.append((res.key, t.id)) or len(seen))
+    for i in range(7):
+        w.process_frame(frame(), now=i * 0.5)
+        if i == 3:                                    # a one-character misread stays on the same track
+            assert len(w.state()["in_view"]) == 1
+    assert [k for k, _ in seen] == ["ABC1234", "XYZ9876"] and seen[0][1] != seen[1][1]
+
+
+def test_a_garbled_low_confidence_read_in_a_confirmed_plates_box_is_not_a_new_plate():
+    # e.g. the demo's JRMH958 (0.44) over a confirmed RJRH958: as a new track it would hold the
+    # motion gate open with robust reads until it expired
+    seen = []
+    w = watcher([[r("ABC1234")]] * 3 + [[r("XBQ1Z99", 0.44)]], min_frames=3,
+                on_confirm=lambda *a: seen.append(a) or len(seen))
+    for i in range(4):
+        w.process_frame(frame(), now=i * 0.5)
+    assert len(seen) == 1 and [v["plate"] for v in w.state()["in_view"]] == ["ABC1234"]
+
+
+def test_stop_flushes_leaves_on_the_frame_clock():
+    leaves = []
+    w = watcher([[r("ABC1234")]] * 3, min_frames=3, on_leave=lambda t, now: leaves.append(now))
+    for i in range(3):                                # video time 0..2 s, not wall-clock time
+        w.process_frame(frame(), now=float(i))
+    w.stop()
+    assert leaves == [2.0]
+
+
+class DeadCapture:
+    """Opens fine but never yields a frame (a wedged device, an undecodable file)."""
+    reads: dict = {}
+
+    def __init__(self, src):
+        self.src = src
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        DeadCapture.reads[self.src] = DeadCapture.reads.get(self.src, 0) + 1
+        return False, None
+
+    def set(self, *a):
+        return True
+
+    def release(self):
+        pass
+
+
+def test_a_source_that_opens_but_gives_no_frames_backs_off(monkeypatch, tmp_path):
+    bogus = tmp_path / "bogus.mp4"
+    bogus.write_bytes(b"\x00" * 64)
+    monkeypatch.setattr(cv2, "VideoCapture", DeadCapture)
+    DeadCapture.reads = {}
+    rec = Recognizer(ScriptedReader([]), MockRegistry())
+    ws = [Watcher(str(bogus), rec, loop=True), Watcher("rtsp://camera.invalid/stream", rec)]
+    for w in ws:
+        w.start()
+    time.sleep(1.5)
+    errors = [w.error for w in ws]
+    for w in ws:
+        w.stop()
+    assert all(errors), errors
+    assert all(1 <= DeadCapture.reads.get(w.source, 0) <= 3 for w in ws), DeadCapture.reads
+
+
+def test_a_parked_car_that_stops_being_read_expires_after_missed_reverifies():
+    # The car leaves without the gate noticing (identical frames): the re-verify reads come back
+    # empty, and after two missed re-verifies stillness stops vouching for it.
+    leaves = []
+    w = watcher([[r("ABC1234")]] * 3, min_frames=3, gate=True, reverify_s=5.0, forget_after=3.0,
+                on_confirm=lambda *a: 1, on_leave=lambda t, now: leaves.append(now))
+    f = frame()
+    for i in range(200):
+        w.process_frame(f, now=i * 0.1)
+        if i == 90:                                   # one missed re-verify (~5.2 s) is not enough
+            assert len(w.state()["in_view"]) == 1
+    assert len(leaves) == 1 and leaves[0] < 14.0 and w.state()["in_view"] == []
+
+
+def test_publish_false_never_encodes_a_jpeg():
+    w = watcher([[r("ABC1234")]], min_frames=1, publish=False)
+    w.process_frame(frame(), now=0.0)
+    assert w.jpeg() is None and w.wait_frame(0, timeout=0.01) == (0, None)

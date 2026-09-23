@@ -1,10 +1,12 @@
 """Continuous plate watcher for a fixed camera, a dashcam, a video file, or browser frames.
 
-Per frame: a cheap motion check first. When nothing moved and every plate in view is already
-confirmed, OCR is skipped and the parked cars just stay "in view" (re-verified every few
-seconds). Otherwise plates are read, matched to tracks, voted across frames, and confirmed
-once enough frames agree. Confirmation, periodic updates and departures are reported through
-callbacks, so this class knows nothing about the database or the UI.
+Per frame: a cheap motion check first. When nothing moved and every plate in view is settled
+(confirmed, or read settle_reads times without confirming, and read since the last motion),
+OCR is skipped and the parked cars just stay "in view", re-verified every reverify_s; a car
+missed by max_misses re-verifies in a row is let go. Otherwise plates are read, matched to
+tracks, voted across frames, and confirmed once enough frames agree. Confirmation, periodic
+updates and departures are reported through callbacks, so this class knows nothing about the
+database or the UI.
 """
 from __future__ import annotations
 
@@ -15,14 +17,27 @@ import time
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from statistics import median
 
 import cv2
 import numpy as np
 
 from .engine import PlateRead, _iou, _overlap_of_smaller, vote_text
+from .normalize import clean_plate
+from .registry import _edit_distance
 
 log = logging.getLogger("platescan")
 _ids = itertools.count(1)
+
+DIRECTION_WINDOW_S = 30.0  # direction is judged on this much recent history
+PARKED_AFTER_S = 30.0      # in view this long without moving: parked
+HISTORY_MAX = 240          # 30 s of reads at 8 fps
+_ENDS = 5                  # samples per end (and per chunk) for the medians direction compares
+_GARBLED = object()        # _match: a weak read that contradicts a confirmed plate at its box; drop it
+
+
+def _medians(samples) -> tuple[float, float, float]:
+    return (median(e[1] for e in samples), median(e[2] for e in samples), median(e[3] for e in samples))
 
 
 class MotionGate:
@@ -59,6 +74,7 @@ class Track:
     event_id: int | None = None
     last_sync: float = 0.0
     frame_w: int = 0                 # width of the frames this track lives in (for direction)
+    misses: int = 0                  # consecutive re-verify reads that did not see this plate
 
     @property
     def confirmed(self) -> bool:
@@ -73,11 +89,37 @@ class Track:
             return "", 0
         return Counter(recent).most_common(1)[0]
 
+    def observe(self, now: float, box) -> None:
+        """Add a sighting to the direction history, keeping only the recent window."""
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        self.history.append((now, cx, cy, float((box[2] - box[0]) * (box[3] - box[1]))))
+        cut = now - DIRECTION_WINDOW_S
+        drop = next((i for i, e in enumerate(self.history) if e[0] >= cut), len(self.history))
+        drop = max(drop, len(self.history) - HISTORY_MAX)
+        if drop > 0:
+            del self.history[:drop]
+
+    def _still(self, k: int) -> bool:
+        """Medians of consecutive chunks of the window all agree: no drift, no size change."""
+        h = self.history
+        chunks = [_medians(h[i:i + k]) for i in range(len(h) - k, -1, -k)]
+        xs, ys, areas = zip(*chunks)
+        pw = max(1, self.box[2] - self.box[0])
+        return (max(xs) - min(xs) < 0.5 * pw and max(ys) - min(ys) < 0.5 * pw
+                and max(areas) <= 1.25 * max(1.0, min(areas)))
+
     def direction(self, frame_w: int) -> str | None:
-        if len(self.history) < 3:
+        """Direction over the last DIRECTION_WINDOW_S of sightings. Compares medians of the first
+        and last few samples, so one jittery box can't flip a parked car to approaching."""
+        h = self.history
+        if len(h) < 3:
             return None
-        t0, x0, _, a0 = self.history[0]
-        t1, x1, _, a1 = self.history[-1]
+        k = max(1, min(_ENDS, len(h) // 3))
+        old = h[-1][0] - self.first_seen >= PARKED_AFTER_S
+        if old and self._still(k):
+            return "parked"
+        x0, _, a0 = _medians(h[:k])
+        x1, _, a1 = _medians(h[-k:])
         ratio = a1 / max(1.0, a0)
         dx = (x1 - x0) / max(1, frame_w)
         if ratio >= 1.35:
@@ -88,17 +130,17 @@ class Track:
             return "left-to-right"
         if dx <= -0.08:
             return "right-to-left"
-        if t1 - t0 >= 30:
-            return "parked"
-        return None
+        return "parked" if old else None
 
 
 class Watcher:
     def __init__(self, source, recognizer, *, name: str = "camera", loop: bool = False, max_fps: float = 8.0,
                  min_frames: int = 3, min_conf: float = 0.6, forget_after: float = 3.0, upscale_below: int = 900,
                  zone=None, min_plate_px: int = 0, reverify_s: float = 5.0, motion_threshold: float = 0.004,
-                 gate: bool = True, on_confirm=None, on_update=None, on_leave=None, sync_every: float = 2.0) -> None:
+                 gate: bool = True, on_confirm=None, on_update=None, on_leave=None, sync_every: float = 2.0,
+                 settle_reads: int = 12, max_misses: int = 2, publish: bool = True) -> None:
         self.source, self.recognizer, self.name, self.loop = source, recognizer, name, loop
+        self.settle_reads, self.max_misses, self.publish = settle_reads, max_misses, publish
         self.max_fps, self.min_frames, self.min_conf = max_fps, min_frames, min_conf
         self.forget_after, self.upscale_below = forget_after, upscale_below
         self.zone, self.min_plate_px, self.reverify_s = zone, min_plate_px, reverify_s
@@ -137,7 +179,7 @@ class Watcher:
         if self._thread:
             self._thread.join(timeout=5)
         with self._lock:
-            now = time.time()
+            now = self._times[-1] if self._times else time.time()  # the frames' clock (video time for jobs)
             for t in self._tracks:
                 self._leave(t, now)
             self._tracks = []
@@ -153,29 +195,42 @@ class Watcher:
     def _is_file(self) -> bool:
         return isinstance(self.source, str) and Path(self.source).exists()
 
+    def _retry(self, problem: str, backoff: float) -> float:
+        self.error = f"{problem}; retrying in {backoff:.0f}s"
+        self._stop.wait(backoff)
+        return min(30.0, backoff * 2)
+
     def _run(self) -> None:
-        cap, backoff = None, 1.0
+        # backoff doubles (1 -> 30 s) over consecutive failures and resets only after a good frame;
+        # `got` says whether this open (or rewind) has produced a frame yet
+        cap, backoff, got, failing = None, 1.0, False, False
         while not self._stop.is_set():
             if cap is None:
-                cap = self._open()
+                cap, got = self._open(), False
                 self.connected = cap is not None
                 if cap is None:
-                    self.error = f"cannot open {self.source!r}; retrying in {backoff:.0f}s"
-                    self._stop.wait(backoff)
-                    backoff = min(30.0, backoff * 2)
+                    backoff, failing = self._retry(f"cannot open {self.source!r}", backoff), True
                     continue
-                self.error, backoff = None, 1.0
             ok, frame = cap.read()
             if not ok or frame is None:
-                if self._is_file():
-                    if self.loop:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        continue
-                    break
+                if got and self._is_file():  # a normal end of file
+                    if not self.loop:
+                        break
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    got = False
+                    continue
+                # nothing readable: a dropped stream, a device that opens but yields no frames, or a
+                # file that won't decode (even after a rewind); back off rather than spin
                 cap.release()
                 cap, self.connected = None, False
-                self.error = "stream dropped; reconnecting"
+                if self._is_file() and not self.loop:
+                    self.error = f"no frames from {self.source!r}"
+                    break
+                backoff, failing = self._retry(f"no frames from {self.source!r}", backoff), True
                 continue
+            got, backoff = True, 1.0
+            if failing:
+                self.error, failing = None, False
             t0 = time.perf_counter()
             try:
                 self.process_frame(frame)
@@ -210,18 +265,19 @@ class Watcher:
             self._last_motion = now
         with self._lock:
             all_confirmed = all(t.confirmed for t in self._tracks)
-            # A track not read since the last motion may have left while the scene was moving;
-            # stillness can't vouch for it, so keep reading until it is seen again or expires.
-            settled = all_confirmed and all(t.last_seen >= self._last_motion for t in self._tracks)
+            settled = all(self._settled(t) for t in self._tracks)
         if not moved and settled and now - self._last_full < self.reverify_s:
             self.frames_skipped += 1
             with self._lock:
                 for t in self._tracks:
-                    t.last_seen = now
+                    if t.misses < self.max_misses:  # stillness vouches for it until re-reads keep missing
+                        t.last_seen = now
+                self._expire(now)
                 self._sync(now)
                 self._publish(frame, now, force=False)
             self.frame_ms = (time.perf_counter() - t0) * 1000
             return []
+        reverify = not moved and settled  # read only because reverify_s ran out
         self._last_full = now
         img, scale = frame, 1.0
         if max(h, w) < self.upscale_below:
@@ -234,14 +290,29 @@ class Watcher:
             reads = [replace(x, box=tuple(int(v / scale) for v in x.box)) for x in reads]
         reads = [x for x in reads if self._in_zone(x.box, w, h)]
         with self._lock:
-            self._update_tracks(reads, frame, now)
+            self._update_tracks(reads, frame, now, reverify)
             self._publish(frame, now, force=True)
         self.frame_ms = (time.perf_counter() - t0) * 1000
         return reads
 
-    def _match(self, r: PlateRead) -> Track | None:
+    def _settled(self, t: Track) -> bool:
+        # A track not read since the last motion may have left while the scene was moving, so
+        # stillness can't vouch for it until it is read again. A plate that has had settle_reads
+        # reads without confirming (not on the list, poor angle) re-reads at the reverify pace.
+        return (t.confirmed or t.frames >= self.settle_reads) and t.last_seen >= self._last_motion
+
+    @staticmethod
+    def _same_plate(t: Track, text: str) -> bool:
+        return min(_edit_distance(text, t.result.key), _edit_distance(text, t.agreement()[0])) <= 1
+
+    def _match(self, r: PlateRead):
+        """The track this read belongs to, None for a new plate, or _GARBLED to drop the read."""
+        text, contradicts = clean_plate(r.text), False
         for t in self._tracks:
             if _iou(r.box, t.box) > 0.3 or _overlap_of_smaller(r.box, t.box) > 0.6:
+                if t.confirmed and not self._same_plate(t, text):
+                    contradicts = True  # another plate where a confirmed one sat (gate/barrier)...
+                    continue
                 return t
         # a fast mover can jump further than its own width between frames: same text, nearby
         for t in self._tracks:
@@ -249,9 +320,12 @@ class Watcher:
                 bw = max(1, t.box[2] - t.box[0])
                 if abs((r.box[0] + r.box[2]) / 2 - (t.box[0] + t.box[2]) / 2) < 3 * bw:
                     return t
-        return None
+        # ...or, when the read is weak, a garbled read of the confirmed plate. As a new track it
+        # would hold the motion gate open with robust reads until it expired. A real newcomer
+        # read only weakly still gets its own track once the old one expires.
+        return _GARBLED if contradicts and r.confidence < self.min_conf else None
 
-    def _update_tracks(self, reads: list[PlateRead], frame: np.ndarray, now: float) -> None:
+    def _expire(self, now: float) -> None:
         keep = []
         for t in self._tracks:
             if now - t.last_seen <= self.forget_after:
@@ -259,22 +333,30 @@ class Watcher:
             else:
                 self._leave(t, now)
         self._tracks = keep
+
+    def _update_tracks(self, reads: list[PlateRead], frame: np.ndarray, now: float, reverify: bool = False) -> None:
+        self._expire(now)
+        seen = set()
         for r in reads:
             t = self._match(r)
+            if t is _GARBLED:
+                continue
             if t is None:
                 t = Track(next(_ids), r.box, now, now)
                 self._tracks.append(t)
+            seen.add(t.id)
             t.reads = (t.reads + [r])[-40:]
-            t.box, t.last_seen = r.box, now
+            t.box, t.last_seen, t.misses = r.box, now, 0
             t.frame_w = frame.shape[1]
             t.frames += 1
-            cx, cy = (r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2
-            t.history.append((now, cx, cy, float((r.box[2] - r.box[0]) * (r.box[3] - r.box[1]))))
-            if len(t.history) > 60:
-                t.history = t.history[:1] + t.history[-59:]
+            t.observe(now, r.box)
             if not t.confirmed and (t.best is None or r.confidence > t.best.confidence):
                 t.best, t.best_frame = r, frame.copy()
             self._maybe_confirm(t, frame, now)
+        if reverify:
+            for t in self._tracks:
+                if t.id not in seen:
+                    t.misses += 1
         self._sync(now)
 
     def _maybe_confirm(self, t: Track, frame: np.ndarray, now: float) -> None:
@@ -336,6 +418,8 @@ class Watcher:
         return out
 
     def _publish(self, frame: np.ndarray, now: float, force: bool) -> None:
+        if not self.publish:  # video jobs and live sessions have no one watching the picture
+            return
         if not force and now - self._last_encode < 0.5:  # idle scenes: two stills a second is plenty
             return
         ok, buf = cv2.imencode(".jpg", self._annotate(frame), [cv2.IMWRITE_JPEG_QUALITY, 72])
