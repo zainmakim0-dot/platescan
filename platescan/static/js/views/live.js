@@ -1,9 +1,10 @@
 // Live: read plates from this computer's camera (or a phone's) while the page is open.
 // Frames go one at a time to POST /api/live/<session>; the next frame leaves only after
 // the previous answer is back, so the rate adapts to how fast this Mac reads.
-import { get } from '../api.js';
+import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { fmtDuration, fmtTime, h, icon, pairs, plateChip, swatch } from '../ui.js';
+import { fmtDuration, fmtTime, h, icon, pairs, swatch } from '../ui.js';
+import { glyphsOf, likeDisplay, readChip, readDiffers, tickKind } from './plates.js';
 
 const MAX_WIDTH = 1280;     // frames are downscaled to at most this many pixels wide
 const JPEG_QUALITY = 0.8;
@@ -54,6 +55,16 @@ function cameraError(err) {
   return `The camera did not start: ${(err && err.message) || name || 'unknown error'}.`;
 }
 
+/** '#ef5b5f' mixed with black: 0.5 gives half the brightness. Anything but #rgb/#rrggbb is
+ *  returned as it is. */
+function darken(hex, amount) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return hex;
+  const full = m[1].length === 3 ? [...m[1]].map(x => x + x).join('') : m[1];
+  const rgb = [0, 2, 4].map(i => Math.round(parseInt(full.slice(i, i + 2), 16) * (1 - amount)));
+  return `rgb(${rgb.join(' ')})`;
+}
+
 function badge(tone, text, iconName) {
   return h('span', { class: `badge ${tone}` }, iconName ? icon(iconName) : null, text);
 }
@@ -82,13 +93,6 @@ function alertText(payload) {
   return label || REASONS[reason] || 'Alert';
 }
 
-/** Per-character confidences only line up with the display when nothing was corrected. */
-function charsFor(ev) {
-  if (!ev || !Array.isArray(ev.chars)) return [];
-  const clean = String(ev.read || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return clean && clean === ev.plate && ev.chars.length === clean.length ? ev.chars : [];
-}
-
 function plateHref(plate) {
   return plate ? `/plates/${encodeURIComponent(plate)}` : undefined;
 }
@@ -100,7 +104,7 @@ function vehicleNode(ev) {
   const words = [color, kind || 'vehicle'].filter(Boolean).join(' ');
   const text = words.charAt(0).toUpperCase() + words.slice(1);
   return h('span', { class: 'live-vehicle' },
-    color ? swatch(color, color) : null, text,
+    color ? swatch(ev.vehicle_rgb, color) : null, text,
     color ? h('span', { class: 'muted' }, ' (colour estimated)') : null);
 }
 
@@ -139,7 +143,6 @@ export function mount(root, params) {
   const seenAt = new Map();    // event id -> when this session saw it (seconds)
   const rows = new Map();      // event id -> <li>
   const alerts = new Map();    // event id -> [{text}]
-  const fetching = new Set();  // event ids asked for with GET /api/events/<id>
 
   // ---- DOM ----
   const grabCanvas = document.createElement('canvas');
@@ -396,22 +399,14 @@ export function mount(root, params) {
   }
 
   async function postFrame(blob, signal) {
-    const body = new FormData();
-    body.append('image', blob, 'frame.jpg');
-    let r;
+    const frame = new File([blob], 'frame.jpg', { type: 'image/jpeg' });
     try {
-      r = await fetch(`/api/live/${encodeURIComponent(session)}`, { method: 'POST', body, signal });
+      return await upload(`/api/live/${encodeURIComponent(session)}`, 'image', frame, { signal });
     } catch (err) {
       if (err && err.name === 'AbortError') throw err;
-      throw new Error('Could not reach platescan.');
-    }
-    if (!r.ok) {
-      let detail = '';
-      try { detail = (await r.json()).detail; } catch { /* not JSON */ }
-      const text = typeof detail === 'string' && detail ? detail : `The reader answered ${r.status}`;
+      const text = (err && err.message) || 'The reader did not answer';
       throw new Error(/[.!?]$/.test(text) ? text : `${text}.`);
     }
-    return r.json();
   }
 
   async function run(token) {
@@ -475,26 +470,26 @@ export function mount(root, params) {
     lastSent = { w: frame.w, h: frame.h };
     inView = Array.isArray(data && data.in_view) ? data.in_view : [];
     const fresh = [];
+    const handled = new Set(); // an event can be in both lists of one answer (new, then merged into)
     for (const ev of (data && Array.isArray(data.new_events) ? data.new_events : [])) {
-      if (ev && ev.id != null && addToLog(ev, ev.first_seen)) fresh.push(ev);
+      if (!ev || ev.id == null || handled.has(ev.id)) continue;
+      handled.add(ev.id);
+      if (addToLog(ev, ev.first_seen)) fresh.push(ev);
     }
-    // A plate seen again within the revisit gap extends its earlier event instead of
-    // creating one, so it is not in new_events: fetch it so the log still shows it.
-    for (const t of inView) {
-      if (t.confirmed && t.event_id != null && !events.has(t.event_id) && !fetching.has(t.event_id)) fetchEvent(t.event_id);
+    // A plate seen again within the revisit gap extends its earlier event instead of creating
+    // one: it comes back in updated_events, and goes to the top of the log as seen now.
+    for (const ev of (data && Array.isArray(data.updated_events) ? data.updated_events : [])) {
+      if (!ev || ev.id == null) continue;
+      if (handled.has(ev.id)) { // logged just now: keep its latest details only
+        if (events.has(ev.id)) { events.set(ev.id, ev); rerenderRow(ev.id); }
+        continue;
+      }
+      handled.add(ev.id);
+      if (revisit(ev)) fresh.push(ev);
     }
     announce(fresh);
     renderReadout(); // first: the overlay marks the readout's plate with a heavier box
     drawOverlay();
-  }
-
-  async function fetchEvent(id) {
-    fetching.add(id);
-    let ev = null;
-    try { ev = await get(`/api/events/${encodeURIComponent(id)}`); } catch { ev = null; }
-    if (disposed || !ev || events.has(id)) return;
-    if (addToLog(ev, ev.last_seen)) announce([ev]);
-    renderReadout();
   }
 
   function announce(list) {
@@ -514,8 +509,33 @@ export function mount(root, params) {
       sureInk: read('--amber-ink', '#1a1405'),
       pending: read('--fog', '#8e99a8'),
       pendingInk: read('--road', '#1a2029'),
+      // the chip's red "unsure" tick, darkened to stay readable on the amber and grey labels
+      unsure: darken(read('--stop', '#ef5b5f'), 0.5),
       halo: read('--emboss', 'rgba(0, 0, 0, .45)'), // keeps a box visible on a bright scene
     };
+  }
+
+  /** Lane-marking ticks under a label's characters, as the plate chip draws them: sure
+   *  characters join into one solid line, "look again" ones are dashed, unsure ones red. */
+  function drawTicks(ctx, t, text, x, y, ink, unsureInk) {
+    const glyphs = glyphsOf(text, t.read, t.chars);
+    let k = 0;
+    let at = x;
+    for (const ch of text) {
+      const w = ctx.measureText(ch).width;
+      if (ch !== '-' && ch !== ' ') {
+        const kind = glyphs[k] ? tickKind(glyphs[k]) : 'sure';
+        k += 1;
+        ctx.fillStyle = kind === 'unsure' ? unsureInk : ink;
+        if (kind === 'sure') ctx.fillRect(at - 0.5, y, w + 1, 2);
+        else {
+          const seg = Math.max(1.5, w * 0.34);
+          ctx.fillRect(at + w * 0.08, y, seg, 2);
+          ctx.fillRect(at + w * 0.92 - seg, y, seg, 2);
+        }
+      }
+      at += w;
+    }
   }
 
   function drawOverlay() {
@@ -544,7 +564,8 @@ export function mount(root, params) {
     const sy = (vh * fit) / lastSent.h;
     const c = tokens();
     const fontPx = cw < 520 ? 11 : 14; // a phone-sized stage gets smaller labels
-    const lh = fontPx + 6;
+    const textH = fontPx + 6;
+    const lh = textH + 4; // and a row for the confidence ticks
     ctx.font = `600 ${fontPx}px "Barlow Condensed", "Arial Narrow", sans-serif`;
     ctx.textBaseline = 'middle';
 
@@ -595,7 +616,8 @@ export function mount(root, params) {
       if (ctx.roundRect) ctx.roundRect(spot.x, spot.y, spot.w, spot.h, 4); else ctx.rect(spot.x, spot.y, spot.w, spot.h);
       ctx.fill();
       ctx.fillStyle = b.sure ? c.sureInk : c.pendingInk;
-      ctx.fillText(text, spot.x + 5, spot.y + lh / 2 + 1);
+      ctx.fillText(text, spot.x + 5, spot.y + textH / 2 + 1);
+      drawTicks(ctx, b.t, text, spot.x + 5, spot.y + textH - 1, b.sure ? c.sureInk : c.pendingInk, c.unsure);
     }
   }
 
@@ -642,21 +664,24 @@ export function mount(root, params) {
     const ev = top.event_id != null ? events.get(top.event_id) : null;
     const al = top.event_id != null ? alerts.get(top.event_id) || [] : [];
     const dwell = fmtDuration(top.dwell) || '0 s';
-    const sig = [top.track, top.display, top.plate, top.match, top.special_code, ev ? `${ev.id}:${ev.display}:${ev.vehicle_type}:${ev.vehicle_color}` : '-',
-      al.map(a => a.text).join('/')].join('|');
+    const display = top.display || top.plate;
+    // Rebuilt when a tick changes kind, not on every small change in the vote.
+    const ticks = glyphsOf(display, top.read, top.chars).map(tickKind).join('');
+    const sig = [top.track, top.display, top.plate, top.read, ticks, top.match, top.special_code,
+      ev ? `${ev.id}:${ev.display}:${ev.vehicle_type}:${ev.vehicle_color}` : '-', al.map(a => a.text).join('/')].join('|');
     if (sig === readoutSig && dwellEl) {
       if (dwellEl.textContent !== dwell) dwellEl.textContent = dwell;
       return;
     }
     readoutSig = sig;
     dwellEl = h('span', { class: 'tabular' }, dwell);
-    const display = top.display || top.plate;
     const facts = [];
+    if (readDiffers(display, top.read)) facts.push(['Read as', h('span', { class: 'readout-read' }, likeDisplay(top.read, display))]);
     if (top.special_code) facts.push(['Special code', top.special_code]);
     if (ev) facts.push(['Vehicle', vehicleNode(ev)]);
     facts.push(['In view for', dwellEl]);
     readoutBody.replaceChildren(
-      plateChip({ display, chars: ev && ev.display === display ? charsFor(ev) : [], size: 'lg', href: plateHref(top.plate) }),
+      readChip({ display, read: top.read, chars: top.chars, size: 'lg', href: plateHref(top.plate) }),
       h('div', { class: 'readout-facts' },
         h('div', { class: 'readout-badges' }, listBadge(top.match, display), alertBadges(al)),
         pairs(facts)));
@@ -673,7 +698,8 @@ export function mount(root, params) {
       ev.crop_url
         ? h('img', { class: 'log-crop', src: ev.crop_url, alt: '', width: 88, height: 44, loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'log-crop none' }, 'No image'),
-      h('div', { class: 'log-chip' }, plateChip({ display, chars: charsFor(ev), size: 'sm', href: plateHref(ev.plate) })),
+      h('div', { class: 'log-chip' },
+        readChip({ display, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href: plateHref(ev.plate) })),
       h('time', { class: 'log-time', datetime: iso }, fmtTime(ts)),
       h('div', { class: 'log-badges' }, listBadge(ev.match_kind, display), alertBadges(alerts.get(ev.id))),
     ];
@@ -695,10 +721,29 @@ export function mount(root, params) {
       rows.delete(id);
       events.delete(id);
       seenAt.delete(id);
-      fetching.add(id); // still in view later: do not fetch it back to the top
       last.remove();
     }
     updateLogCount();
+    return true;
+  }
+
+  /** A revisit: a plate already in the log (it left and came back) moves to the top with
+   *  its new time; one this session had not logged yet (it was seen shortly before the page
+   *  opened) is added. True when the log changed. */
+  function revisit(ev) {
+    if (!events.has(ev.id)) return addToLog(ev, ev.last_seen);
+    const when = ev.last_seen ?? seenAt.get(ev.id);
+    events.set(ev.id, ev);
+    seenAt.set(ev.id, when);
+    const li = rows.get(ev.id);
+    if (!li) return false;
+    li.replaceChildren(...rowKids(ev));
+    if (logList.firstElementChild !== li) {
+      li.classList.remove('arrive');
+      void li.offsetWidth; // restart the arrival slide for its new place
+      li.classList.add('arrive');
+      logList.prepend(li);
+    }
     return true;
   }
 
@@ -721,7 +766,6 @@ export function mount(root, params) {
     logged = 0;
     rows.clear();
     alerts.clear();
-    fetching.clear();
     logList.replaceChildren();
     updateLogCount();
     readoutSig = '';
@@ -749,7 +793,8 @@ export function mount(root, params) {
     if (!ev || !events.has(ev.id)) return;
     const old = events.get(ev.id);
     events.set(ev.id, ev);
-    if (old.display !== ev.display || old.match_kind !== ev.match_kind || old.crop_url !== ev.crop_url) rerenderRow(ev.id);
+    if (old.display !== ev.display || old.match_kind !== ev.match_kind || old.crop_url !== ev.crop_url
+      || old.corrected !== ev.corrected) rerenderRow(ev.id);
     renderReadout();
   });
 

@@ -3,6 +3,7 @@
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import { debounce, dialog, emptyState, fmtTime, h, icon, pairs, plateChip, timeAgo, toast, uid } from '../ui.js';
+import { glyphsOf } from './plates.js';
 
 const REASONS = {
   watchlist: { text: 'Watchlist', tone: 'stop' },
@@ -68,6 +69,8 @@ export function mount(root) {
   const offs = [];
   let rulesSeq = 0;
   let alertsSeq = 0;
+  const life = new AbortController(); // leaving the page aborts the loads in flight
+  const opts = { signal: life.signal };
 
   const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
 
@@ -327,7 +330,7 @@ export function mount(root) {
   async function loadRules() {
     const mine = ++rulesSeq;
     try {
-      const list = await get('/api/watchlist');
+      const list = await get('/api/watchlist', null, opts);
       if (!alive || mine !== rulesSeq) return;
       rules = Array.isArray(list) ? list : [];
       rulesError = null;
@@ -385,7 +388,11 @@ export function mount(root) {
         ? h('img', { class: 'wl-crop', src: a.crop_url, alt: `Photo of plate ${display}`, loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'wl-crop is-empty', 'aria-hidden': 'true' }, icon('plates')),
       h('div', { class: 'wl-alert-plate' },
-        plateChip({ display, size: 'sm', href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined })),
+        plateChip({
+          display, size: 'sm', href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined,
+          // the reader's confidence in each character, when they line up with the plate shown
+          chars: glyphsOf(display, null, a.chars).map(g => g.conf),
+        })),
       h('div', { class: 'wl-alert-what' },
         h('div', { class: 'wl-alert-title' },
           h('span', { class: `badge ${reason.tone}` }, reason.text),
@@ -435,7 +442,7 @@ export function mount(root) {
   async function loadAlerts() {
     const mine = ++alertsSeq;
     try {
-      const list = await get('/api/alerts');
+      const list = await get('/api/alerts', null, opts);
       if (!alive || mine !== alertsSeq) return;
       alerts = Array.isArray(list) ? list : [];
       alertsError = null;
@@ -450,7 +457,7 @@ export function mount(root) {
   async function loadCameras() {
     camerasLoaded = true;
     try {
-      const cams = await get('/api/cameras');
+      const cams = await get('/api/cameras', null, opts);
       if (!alive) return;
       for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
       renderAlerts();
@@ -460,7 +467,7 @@ export function mount(root) {
   // ---- settings and list (for the "not on my list" switch) ---------------------------
   async function loadSettings() {
     try {
-      const r = await get('/api/settings');
+      const r = await get('/api/settings', null, opts);
       if (!alive || !r || !r.settings) return;
       unlistedConfirmed = !!r.settings.alert_unlisted;
       if (!held(unlistedInput) && (document.activeElement !== unlistedInput || unlistedInput.disabled)) {
@@ -474,7 +481,7 @@ export function mount(root) {
 
   async function loadList() {
     try {
-      const r = await get('/api/list');
+      const r = await get('/api/list', null, opts);
       if (!alive) return;
       listCount = Number(r && r.count) || 0;
       renderUnlistedNote();
@@ -506,6 +513,7 @@ export function mount(root) {
 
   return () => {
     alive = false;
+    life.abort();
     offs.forEach(off => off());
     refreshAlerts.cancel();
     refreshSettings.cancel();

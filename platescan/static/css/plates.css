@@ -146,14 +146,11 @@
 .pl-range { margin-right: 4px; color: var(--fog); }
 .pl-pager .btn .icon { margin: 0 -4px; }
 
-/* positioned, so visually hidden text in off-screen cells stays inside the scroller */
-.pl-table-wrap { position: relative; }
 .pl-table td { padding-top: 10px; padding-bottom: 10px; }
 .pl-table th.c-crop, .pl-table td.c-crop { width: 88px; min-width: 76px; padding-right: 0; }
 .pl-crop {
   display: block;
   width: 64px;
-  max-width: none;
   height: auto;
   max-height: 40px;
   border-radius: 4px;
@@ -166,6 +163,9 @@
 .pl-hit:focus-visible td { background: var(--tint); }
 .pl-hit .c-when time { display: block; }
 .pl-ago { display: block; color: var(--fog); font-size: 13px; }
+/* the list status, and a red alert badge when the sighting raised one */
+.pl-badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
+.ps-alert .icon { width: 14px; height: 14px; }
 
 /* ================================================================== */
 /* /plates/:plate                                                      */

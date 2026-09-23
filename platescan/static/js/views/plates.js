@@ -1,10 +1,10 @@
 // Plates: every sighting, searchable by plate or pattern (with lookalikes), filtered by time,
 // source, camera, list status and alerts, 50 to a page, exportable as CSV or JSONL.
 // The filters live in the URL query, so a search can be shared and Back returns to it.
-// The URL is updated with history.replaceState (not navigate()), because navigate() would
-// remount the view on every keystroke and drop focus from the search field.
+// The URL is updated with replaceQuery (not navigate()), because navigate() would remount
+// the view on every keystroke and drop focus from the search field.
 import { get, url } from '../api.js';
-import { bus, navigate, setTitle } from '../app.js';
+import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import {
   debounce, emptyState, fmtDuration, fmtTime, h, icon, pct, plateChip, swatch, timeAgo, uid,
 } from '../ui.js';
@@ -16,14 +16,6 @@ export const DIRECTIONS = {
   parked: 'Parked', approaching: 'Approaching', leaving: 'Leaving',
   'left-to-right': 'Left to right', 'right-to-left': 'Right to left',
 };
-// Paint-like tones for the colour names the vehicle estimator uses. These show a vehicle's
-// colour, so they are data, not interface colours.
-const PAINT = {
-  white: '#f1f1ee', silver: '#b9bdc3', gray: '#7c8189', grey: '#7c8189', black: '#1d1f23',
-  brown: '#6e4b33', red: '#b73430', beige: '#d9cba9', orange: '#d9792b', yellow: '#e2c13b',
-  green: '#3f7a4b', blue: '#2f5ea8', purple: '#6b4b8d',
-};
-
 const cap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
 /** Letters and digits only, upper case: the key the server files a plate under. */
@@ -48,12 +40,12 @@ export function vehicleText(type, color) {
   return color ? `${cap(color)} ${type}` : cap(type);
 }
 
-/** A swatch plus the words, or a muted "Not identified". */
-export function vehicleNode(type, color) {
+/** A swatch plus the words, or a muted "Not identified". The swatch is the measured paint
+ *  (`rgb`, [r, g, b]) when the sighting has it, else the shell's tone for the colour's name. */
+export function vehicleNode(type, color, rgb) {
   const text = vehicleText(type, color);
   if (!text) return h('span', { class: 'muted' }, 'Not identified');
-  return h('span', { class: 'ps-vehicle' },
-    color ? swatch(PAINT[String(color).toLowerCase()] || String(color), color) : null, text);
+  return h('span', { class: 'ps-vehicle' }, color ? swatch(rgb, color) : null, text);
 }
 
 export function hasDwell(ev) {
@@ -68,11 +60,84 @@ export function whereOf(ev, cameraNames) {
   return ['Source', SOURCE_NAMES[ev.source] || cap(ev.source) || 'Unknown'];
 }
 
+const ALERT_REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'A lookalike of a watched plate', unlisted: 'Not on your list' };
+
+/** A red badge when the sighting raised alerts: "Alert", or "Possible match" when every one
+ *  of them was a lookalike read of a watched plate. Null when it raised none. */
+export function alertBadge(ev) {
+  const reasons = Array.isArray(ev && ev.alert_reasons) ? ev.alert_reasons : [];
+  if (!(Number(ev && ev.alert_count) > 0) && !reasons.length) return null;
+  const possible = reasons.length > 0 && reasons.every(r => r === 'watchlist-possible');
+  const why = reasons.map(r => ALERT_REASONS[r] || r).join(', ');
+  return h('span', { class: 'badge stop ps-alert', title: why || null }, icon('bell'), possible ? 'Possible match' : 'Alert');
+}
+
 /** The list status as a badge: on your list, a near match, or not on your list. */
 export function listBadge(ev) {
   if (!ev.record_id) return h('span', { class: 'badge fog' }, 'Not on your list');
   if (ev.match_kind && ev.match_kind !== 'exact') return h('span', { class: 'badge amber' }, 'Near match');
   return h('span', { class: 'badge go' }, 'On your list');
+}
+
+// ---- how a plate was read (shared with Live, Cameras and Overview) --------------------
+
+const SEP = new Set(['-', ' ']); // what plateChip draws without a tick
+
+/** How each character of `display` was read, one {ch, conf, read} per character that has a
+ *  tick (plateChip skips "-" and spaces). `chars` are the confidences of `read`, the text the
+ *  reader saw, which can differ from the plate shown: a match to your list or a repaired
+ *  format. A character read as something else gets `read` (what was seen there); a read of
+ *  another length leaves every character with `read` set to the whole read and no confidence.
+ *  With no `read` at all, `chars` are taken as the display's own when the lengths agree. */
+export function glyphsOf(display, read, chars) {
+  const shown = [...String(display ?? '')].filter(ch => !SEP.has(ch)).map(ch => ch.toUpperCase());
+  const got = read === undefined || read === null ? shown.join('') : plateKey(read);
+  const conf = Array.isArray(chars) && chars.length === got.length ? chars : [];
+  const aligned = got.length === shown.length;
+  return shown.map((ch, i) => ({
+    ch,
+    conf: aligned && typeof conf[i] === 'number' && Number.isFinite(conf[i]) ? conf[i] : null,
+    read: !got || (aligned && got[i] === ch) ? null : aligned ? got[i] : got,
+  }));
+}
+
+/** The lane marking under a character, as plateChip draws it: 'sure', 'maybe' or 'unsure'.
+ *  A character read as something else is 'unsure' (look again); a read of another length
+ *  leaves every character 'maybe'. */
+export function tickKind(g) {
+  if (g.read) return g.conf === null && g.read.length > 1 ? 'maybe' : 'unsure';
+  if (g.conf === null) return 'sure';
+  return g.conf >= 0.95 ? 'sure' : g.conf >= 0.8 ? 'maybe' : 'unsure';
+}
+
+/** The read laid out like the display ("AXJL555" like "AXJL-595" gives "AXJL-555"). */
+export function likeDisplay(read, display) {
+  const got = plateKey(read);
+  const text = String(display ?? '');
+  if (got.length !== [...text].filter(ch => !SEP.has(ch)).length) return got;
+  let i = 0;
+  return [...text].map(ch => (SEP.has(ch) ? ch : got[i++])).join('');
+}
+
+/** The reader saw something other than the plate shown. */
+export function readDiffers(display, read) {
+  return Boolean(read) && plateKey(read) !== plateKey(display);
+}
+
+/** A plate chip whose ticks come from the read behind it: plateChip's options plus `read`
+ *  and `corrected`. A character read as something else gets a red "look again" tick that
+ *  says what was read. A plate a person corrected has no reader's marks: every tick is solid. */
+export function readChip({ display, read, chars, corrected = false, ...rest }) {
+  if (corrected) return plateChip({ display, ...rest });
+  const glyphs = glyphsOf(display, read, chars);
+  const chip = plateChip({ display, chars: glyphs.map(g => g.conf), ...rest });
+  const ticks = chip.querySelectorAll('.tick');
+  glyphs.forEach((g, i) => {
+    if (!g.read || !ticks[i]) return;
+    ticks[i].className = `tick ${tickKind(g)}`;
+    ticks[i].title = g.read.length > 1 ? `Read as ${likeDisplay(read, display)}` : `${g.ch}: read as ${g.read}`;
+  });
+  return chip;
 }
 
 /** Run fn once, ms after the first of a burst of calls. Unlike a debounce, a steady stream
@@ -89,10 +154,10 @@ export function none(label = 'None') {
   return h('span', { class: 'muted', title: label }, '–', h('span', { class: 'sr-only' }, label));
 }
 
-export async function loadCameraNames() {
+export async function loadCameraNames(signal) {
   const names = new Map();
   try {
-    const cams = await get('/api/cameras');
+    const cams = await get('/api/cameras', null, { signal });
     for (const c of Array.isArray(cams) ? cams : []) names.set(c.id, c.name);
   } catch { /* names fall back to "Camera <id>" */ }
   return names;
@@ -203,6 +268,8 @@ export function mount(root, params) {
   let state = readState(params.query);
   let alive = true;
   let seq = 0;
+  let loadCtl = null; // the table request in flight: a newer one, or leaving, aborts it
+  const life = new AbortController();
   let cameraNames = new Map();
   let shown = new Map(); // event id -> the event rendered in the table
   const offs = [];
@@ -295,9 +362,7 @@ export function mount(root, params) {
 
   // -- state changes --
   function writeUrl() {
-    const qs = toQuery(state);
-    const target = `/plates${qs ? `?${qs}` : ''}`;
-    if (location.pathname + location.search !== target) history.replaceState(history.state, '', target);
+    replaceQuery(toQuery(state));
   }
 
   function syncControls() {
@@ -389,7 +454,9 @@ export function mount(root, params) {
   // -- rows --
   function row(ev, { arrived = false } = {}) {
     const href = plateHref(ev.plate);
-    const chip = plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm', href });
+    const chip = readChip({
+      display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href,
+    });
     chip.tabIndex = -1; // the row is the tab stop; the link still works with a mouse or a middle click
     const [, where] = whereOf(ev, cameraNames);
     return h('tr', { class: ['pl-hit', arrived && 'arrive'], tabindex: 0, 'data-id': ev.id, 'data-href': href },
@@ -403,8 +470,8 @@ export function mount(root, params) {
       h('td', { class: 'c-where' }, where, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined
         ? h('span', { class: 'pl-ago' }, `at ${clock(ev.video_ts)}`) : null),
       h('td', { class: 'num' }, hasDwell(ev) ? fmtDuration(ev.dwell) : none('Not measured for photos')),
-      h('td', null, vehicleNode(ev.vehicle_type, ev.vehicle_color)),
-      h('td', null, listBadge(ev)),
+      h('td', null, vehicleNode(ev.vehicle_type, ev.vehicle_color, ev.vehicle_rgb)),
+      h('td', null, h('span', { class: 'pl-badges' }, listBadge(ev), alertBadge(ev))),
       h('td', { class: 'num' }, pct(ev.confidence)));
   }
 
@@ -488,17 +555,21 @@ export function mount(root, params) {
     shown = new Map();
     body.replaceChildren(emptyState({
       icon: 'x', title: 'Sightings did not load',
-      body: `${err && err.message ? err.message : err}.`,
+      body: sentence(err && err.message ? err.message : err),
       action: { label: 'Try again', fn: () => load(), kind: 'primary' },
     }));
   }
 
   async function load({ top = false, arrived = false } = {}) {
     const mine = ++seq;
+    if (loadCtl) loadCtl.abort();
+    const ctl = new AbortController();
+    loadCtl = ctl;
+    const { signal } = ctl;
     results.setAttribute('aria-busy', 'true');
     const f = apiFilters(state);
     try {
-      const r = await get('/api/events', { ...f, limit: state.limit, offset: (state.page - 1) * state.limit });
+      const r = await get('/api/events', { ...f, limit: state.limit, offset: (state.page - 1) * state.limit }, { signal });
       if (!alive || mine !== seq) return;
       const items = r && Array.isArray(r.items) ? r.items : [];
       const total = r ? Number(r.total) || 0 : 0;
@@ -510,7 +581,7 @@ export function mount(root, params) {
       }
       let anyData = total > 0;
       if (!anyData && filtersActive(state)) {
-        const all = await get('/api/events', { limit: 1 });
+        const all = await get('/api/events', { limit: 1 }, { signal });
         if (!alive || mine !== seq) return;
         anyData = Boolean(all && all.total);
       }
@@ -522,6 +593,7 @@ export function mount(root, params) {
       renderError(err);
     } finally {
       if (alive && mine === seq) results.removeAttribute('aria-busy');
+      if (loadCtl === ctl) loadCtl = null;
     }
   }
 
@@ -546,23 +618,12 @@ export function mount(root, params) {
   }));
   offs.push(bus.on('data.cleared', () => load()));
 
-  // Back/Forward between two /plates URLs that the router does not remount for.
-  const onPop = () => {
-    if (location.pathname.replace(/\/+$/, '') !== '/plates') return;
-    const next = readState(new URLSearchParams(location.search));
-    if (toQuery(next) === toQuery(state)) return;
-    state = next;
-    syncControls();
-    load();
-  };
-  window.addEventListener('popstate', onPop);
-
   // -- start --
   fillCameras();
   countFilters();
   writeUrl(); // normalise the address (e.g. offset= becomes page=)
   load();
-  loadCameraNames().then(names => {
+  loadCameraNames(life.signal).then(names => {
     if (!alive) return;
     cameraNames = names;
     fillCameras();
@@ -577,8 +638,17 @@ export function mount(root, params) {
     typed.cancel();
     arrive.cancel();
     for (const off of offs) off();
-    window.removeEventListener('popstate', onPop);
+    if (loadCtl) loadCtl.abort();
+    life.abort();
   };
+}
+
+/** Server text as a sentence: capitalised, with one full stop at the end. */
+export function sentence(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return '';
+  const t = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
 }
 
 /** Seconds into a clip as m:ss (or h:mm:ss). */

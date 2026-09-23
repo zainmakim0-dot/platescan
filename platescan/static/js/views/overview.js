@@ -2,9 +2,10 @@
 // and the most-seen plates. Below them: the latest reads (arriving live over the bus), open
 // alerts with Dismiss, and camera stills refreshed every 3 s. With no reads and no cameras
 // the page is a single welcome panel instead.
-import { bus, setTitle } from '../app.js';
+import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
 import { btn, emptyState, fmtTime, h, icon, pairs, pct, plateChip, svg, timeAgo, toast } from '../ui.js';
+import { glyphsOf, readChip } from './plates.js';
 
 const RANGES = [
   { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
@@ -22,6 +23,8 @@ const HOUR = new Intl.DateTimeFormat(undefined, { hour: 'numeric' });
 const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
 const MONTH_DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+// A 24-hour clock says "21:00"; a 12-hour one says "9 PM" on the hour.
+const H24 = /^h2[34]$/.test(CLOCK.resolvedOptions().hourCycle || '');
 
 const fmtN = n => NUM.format(Number(n) || 0);
 const plural = (n, one, many) => `${fmtN(n)} ${n === 1 ? one : many}`;
@@ -43,6 +46,12 @@ function listBadge(ev) {
     return h('span', { class: 'badge amber', title: ev.read ? `Read as ${ev.read}` : null }, `Matched to ${ev.display}`);
   }
   return h('span', { class: 'badge go' }, 'On your list');
+}
+
+/** An alert's per-character confidences, when they line up with the plate it shows. */
+function alertChars(a) {
+  const glyphs = glyphsOf(a.display || a.plate, null, a.chars);
+  return glyphs.map(g => g.conf);
 }
 
 function cropThumb(src, plate) {
@@ -87,13 +96,22 @@ function dayWord(d) {
   return MONTH_DAY.format(d);
 }
 
-/** "Today 3:47 PM to 4:47 PM", "Sep 20 9:47 PM to Sep 21 9:47 PM", "... to now". */
+const isMidnight = d => d.getHours() === 0 && d.getMinutes() === 0;
+/** "9 PM" on the hour ("21:00" on a 24-hour clock), "9:30 PM" otherwise. */
+const hourText = d => (H24 || d.getMinutes() ? CLOCK.format(d) : HOUR.format(d));
+
+/** A bucket as people say it. The server's buckets start on the local clock: hours, quarter
+ *  days (00, 06, 12, 18) or whole days. "Today 9 PM to 10 PM", "Yesterday 6 PM to midnight",
+ *  "Sep 17" for a day; the bucket still running ends "to now" (a day: "Today so far"). */
 function bucketLabel(t0, t1, last) {
   const a = new Date(t0 * 1000);
   const b = new Date(t1 * 1000);
-  const start = `${dayWord(a)} ${CLOCK.format(a)}`;
+  if (isMidnight(a) && isMidnight(b) && t1 - t0 >= 20 * 3600) return last ? `${dayWord(a)} so far` : dayWord(a);
+  const start = `${dayWord(a)} ${hourText(a)}`;
   if (last) return `${start} to now`;
-  return sameDay(a, b) ? `${start} to ${CLOCK.format(b)}` : `${start} to ${dayWord(b)} ${CLOCK.format(b)}`;
+  if (sameDay(a, b)) return `${start} to ${hourText(b)}`;
+  if (isMidnight(b) && t1 - t0 <= 86400) return `${start} to midnight`;
+  return `${start} to ${dayWord(b)} ${hourText(b)}`;
 }
 
 /** Axis labels on clock boundaries: every 6 hours (midnight shows the weekday) for 24 h,
@@ -152,6 +170,16 @@ export function mount(root, params = {}) {
   let disposed = false;
   let loadToken = 0;
   let statsToken = 0;
+  // Requests in flight: a newer load (or a range change) aborts the older one of its kind,
+  // and leaving the page aborts them all.
+  const life = new AbortController();
+  const ctls = { all: null, stats: null };
+  const fresh = kind => {
+    if (ctls[kind]) ctls[kind].abort();
+    ctls[kind] = new AbortController();
+    return ctls[kind].signal;
+  };
+  const opts = { signal: life.signal };
   let camsBusy = false;
   const offs = [];
   const pendingStills = new Map(); // camera id -> Image being loaded
@@ -169,13 +197,14 @@ export function mount(root, params = {}) {
 
   async function loadAll() {
     const token = ++loadToken;
+    const signal = fresh('all');
     page.setAttribute('aria-busy', 'true');
     try {
       const [stats, reads, alerts, cameras] = await Promise.all([
-        get('/api/stats', { range: state.range }),
-        get('/api/events', { limit: READS_LIMIT }),
-        get('/api/alerts', { open: 'true' }),
-        get('/api/cameras'),
+        get('/api/stats', { range: state.range }, { signal }),
+        get('/api/events', { limit: READS_LIMIT }, { signal }),
+        get('/api/alerts', { open: 'true' }, { signal }),
+        get('/api/cameras', null, { signal }),
       ]);
       if (disposed || token !== loadToken) return;
       statsToken += 1; // this answer beats any range fetch still in flight
@@ -204,9 +233,10 @@ export function mount(root, params = {}) {
   async function loadStats({ quiet = false } = {}) {
     if (state.mode !== 'dash') return;
     const token = ++statsToken;
+    const signal = fresh('stats');
     if (!quiet) setStale(true);
     try {
-      const stats = await get('/api/stats', { range: state.range });
+      const stats = await get('/api/stats', { range: state.range }, { signal });
       if (disposed || token !== statsToken) return;
       state.stats = stats;
       state.openAlerts = stats.open_alerts || 0;
@@ -229,7 +259,7 @@ export function mount(root, params = {}) {
   async function loadAlerts() {
     if (state.mode !== 'dash') return;
     try {
-      const alerts = await get('/api/alerts', { open: 'true' });
+      const alerts = await get('/api/alerts', { open: 'true' }, opts);
       if (disposed || state.mode !== 'dash') return;
       state.alerts = Array.isArray(alerts) ? alerts : [];
       if (state.alerts.length > state.openAlerts) { // show the new count now; the stats refresh confirms it
@@ -244,7 +274,7 @@ export function mount(root, params = {}) {
     if (disposed || camsBusy || document.hidden || (state.mode !== 'dash' && state.mode !== 'welcome')) return;
     camsBusy = true;
     try {
-      const cameras = await get('/api/cameras');
+      const cameras = await get('/api/cameras', null, opts);
       if (disposed) return;
       if (state.mode === 'welcome') { if (Array.isArray(cameras) && cameras.length) loadAll(); return; }
       if (state.mode !== 'dash') return;
@@ -347,12 +377,11 @@ export function mount(root, params = {}) {
   function setRange(id) {
     if (id === state.range) return;
     state.range = id;
-    try {
-      const u = new URL(location.href);
-      if (id === RANGES[0].id) u.searchParams.delete('range');
-      else u.searchParams.set('range', id);
-      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
-    } catch { /* the range still applies; it just is not in the address */ }
+    // The range still applies when the browser refuses the address change.
+    const u = new URLSearchParams(location.search);
+    if (id === RANGES[0].id) u.delete('range');
+    else u.set('range', id);
+    replaceQuery(u);
     state.active = null;
     loadStats();
   }
@@ -421,16 +450,16 @@ export function mount(root, params = {}) {
     const n = series.length;
     const since = Number(s.since);
     const until = Number(s.until);
-    const bw = (until - since) / n;
+    // Each bucket ends where the next begins: a day across a DST change is 23 or 25 hours.
+    const edges = [...series.map(b => Number(b.t)), until];
     const buckets = series.map((b, i) => {
       const last = i === n - 1;
-      const label = bucketLabel(Number(b.t), last ? until : Number(b.t) + bw, last);
-      return { n: Number(b.n) || 0, label, last };
+      return { n: Number(b.n) || 0, label: bucketLabel(edges[i], edges[i + 1], last), last };
     });
     if (state.table) { el.chartBox.replaceChildren(chartTable(buckets, range)); return; }
     if (!width) return; // not laid out yet; the ResizeObserver draws it
     el.chartW = width;
-    el.chartBox.replaceChildren(drawChart(buckets, range, since, until, width));
+    el.chartBox.replaceChildren(drawChart(buckets, range, edges, width));
   }
 
   function chartTable(buckets, range) {
@@ -441,7 +470,9 @@ export function mount(root, params = {}) {
         h('tbody', null, buckets.map(b => h('tr', null, h('td', null, b.label), h('td', { class: 'num' }, fmtN(b.n)))))));
   }
 
-  function drawChart(buckets, range, since, until, width) {
+  function drawChart(buckets, range, edges, width) {
+    const since = edges[0];
+    const until = edges[edges.length - 1];
     const narrow = width < 520;
     const H = narrow ? 188 : 224;
     const padT = 10;
@@ -457,7 +488,13 @@ export function mount(root, params = {}) {
     const n = buckets.length;
     const band = plotW / n;
     const barW = Math.max(2, Math.min(24, Math.round(band * 0.72)));
-    const xOf = t => padL + ((t - since) / (until - since)) * plotW;
+    // Columns are evenly spaced, so a time is placed within its own bucket.
+    const xOf = t => {
+      for (let i = 0; i < n; i += 1) {
+        if (t >= edges[i] && t <= edges[i + 1]) return padL + (i + (t - edges[i]) / Math.max(1, edges[i + 1] - edges[i])) * band;
+      }
+      return padL + ((t - since) / Math.max(1, until - since)) * plotW;
+    };
     if (state.active == null || state.active >= n) state.active = n - 1;
 
     const grid = [];
@@ -599,7 +636,7 @@ export function mount(root, params = {}) {
     const label = a.label || REASONS[a.reason] || 'Alert';
     return h('div', { class: 'row ov-alert', 'data-alert': a.id },
       cropThumb(a.crop_url, a.display || a.plate),
-      plateChip({ display: a.display || a.plate, size: 'sm', href: plateHref(a.plate) }),
+      plateChip({ display: a.display || a.plate, chars: alertChars(a), size: 'sm', href: plateHref(a.plate) }),
       h('div', { class: 'details' },
         h('div', { class: 'ov-alert-head' },
           h('span', { class: 'ov-alert-label' }, icon('bell'), label),
@@ -683,7 +720,7 @@ export function mount(root, params = {}) {
   function readRow(ev, arrive = false) {
     const row = h('a', { class: ['row', 'ov-read', arrive && 'arrive'], href: plateHref(ev.plate), 'data-event': ev.id },
       cropThumb(ev.crop_url, ev.display || ev.plate),
-      plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm' }),
+      readChip({ display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm' }),
       h('div', { class: 'details' }, sourceLine(ev, cameraName), listBadge(ev)),
       h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
     if (arrive) row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
@@ -844,6 +881,8 @@ export function mount(root, params = {}) {
 
   return () => {
     disposed = true;
+    life.abort();
+    for (const c of Object.values(ctls)) if (c) c.abort();
     for (const off of offs) off();
     clearInterval(camTimer);
     clearInterval(agoTimer);

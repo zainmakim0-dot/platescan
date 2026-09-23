@@ -2,16 +2,16 @@
 // the camera runs, lists what is in view now (dwell ticks every second) and the last five
 // visits, and has a menu for Edit, Stop/Start and Remove. The add/edit dialog tests the
 // connection and, when editing, lets the user drag a detection zone over the current picture.
-import { ApiError, send } from '../api.js';
+import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  btn, debounce, dialog, emptyState, fmtDuration, fmtTime, h, icon, pairs, plateChip, timeAgo, toast, uid,
+  btn, debounce, dialog, emptyState, fmtDuration, fmtTime, h, icon, pairs, timeAgo, toast, uid,
 } from '../ui.js';
+import { alertBadge, glyphsOf, likeDisplay, readChip, readDiffers, tickKind } from './plates.js';
 
 const POLL_MS = 2000;
 const TICK_MS = 1000;
 const RECENT_LIMIT = 5;
-const UNREACHABLE = 'Could not reach platescan. Is the server running?';
 const DIRECTIONS = {
   approaching: 'Arriving',
   leaving: 'Leaving',
@@ -25,28 +25,17 @@ const DEFAULT_FPS = 8;
 const ONE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const WHOLE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
+// Cameras this page has seen a picture from. A stopped camera keeps its last picture on the
+// server (frame.jpg), but its state no longer says it has one, so the view remembers: asking
+// for a picture that is not there is a 404, which the browser logs as an error. Module scope,
+// so it lasts across visits to this page; camera ids are never reused.
+const pictured = new Set();
+
 // ---- small local helpers ---------------------------------------------------------------
 
-/** GET JSON with an AbortSignal (api.get takes none), so a poll in flight dies with the view.
- *  Resolves {data, date} where date is the server's Date header, used for the dwell clock. */
-async function fetchJSON(path, signal) {
-  let r;
-  try {
-    r = await fetch(path, { headers: { Accept: 'application/json' }, signal });
-  } catch (err) {
-    if (err && err.name === 'AbortError') throw err;
-    throw new ApiError(UNREACHABLE, 0);
-  }
-  if (!r.ok) {
-    let detail;
-    try { detail = (await r.json()).detail; } catch { /* not JSON */ }
-    throw new ApiError(typeof detail === 'string' && detail ? detail : r.statusText || `Request failed (${r.status})`,
-      r.status);
-  }
-  return { data: await r.json(), date: r.headers.get('date') };
-}
-
 const isAbort = err => err && err.name === 'AbortError';
+/** The tick under each character of an in-view plate, so its chip is rebuilt when one changes. */
+const ticksOf = t => glyphsOf(t.display || t.plate, t.read, t.chars).map(tickKind).join('');
 const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round3 = v => Math.round(v * 1000) / 1000;
@@ -72,11 +61,15 @@ function sourceLabel(source) {
   return parts.length ? parts[parts.length - 1] : s;
 }
 
-function listBadge(match) {
+/** The list status. A lookalike match names the plate on your list it was matched to, and
+ *  its title says what the camera read. */
+function listBadge(match, display, read) {
   if (match === 'exact') return h('span', { class: 'badge go' }, 'On your list');
   if (match === 'corrected' || match === 'near') {
-    return h('span', { class: 'badge amber', title: 'Read with one character different from a plate on your list' },
-      'Near match');
+    return readDiffers(display, read)
+      ? h('span', { class: 'badge amber', title: `Read as ${likeDisplay(read, display)}` }, `Matched to ${display}`)
+      : h('span', { class: 'badge amber', title: 'Read with a character different from a plate on your list' },
+        'Near match');
   }
   return h('span', { class: 'badge fog' }, 'Not on your list');
 }
@@ -91,12 +84,14 @@ function statusOf(cam) {
   return { tone: 'fog', label: 'Stopped', detail };
 }
 
-/** 'stream' while a running camera has pictures, 'still' for a watcher that ended with a
- *  picture (a video without Loop), otherwise 'none'. frame.jpg only exists in those cases,
- *  so the view never asks for a picture the server does not have. */
+/** 'stream' while a running camera has pictures; 'still' for a camera that stopped after
+ *  showing one (a video without Loop, or one turned off), or while a restarted camera has no
+ *  new frame yet; otherwise 'none'. frame.jpg only exists in those cases, so the view never
+ *  asks for a picture the server does not have. */
 function mediaModeOf(cam) {
+  if (cam.frames > 0) pictured.add(cam.id);
   if (cam.running && cam.frames > 0) return 'stream';
-  if (cam.frames > 0) return 'still';
+  if (cam.frames > 0 || pictured.has(cam.id)) return 'still';
   return 'none';
 }
 
@@ -177,15 +172,12 @@ export function mount(root) {
     const ctl = new AbortController();
     pollCtl = ctl;
     try {
-      const { data, date } = await fetchJSON('/api/cameras', ctl.signal);
+      const data = await get('/api/cameras', null, { signal: ctl.signal });
       if (!alive || ctl !== pollCtl) return;
-      const server = Date.parse(date || '');
-      if (Number.isFinite(server)) {
-        const skew = server + 500 - Date.now(); // the header has whole seconds
-        skewMs = Math.abs(skew) > 2000 ? skew : 0;
-      }
+      const list = Array.isArray(data) ? data : [];
+      noteSkew(list);
       notice.hidden = true;
-      render(Array.isArray(data) ? data : []);
+      render(list);
     } catch (err) {
       if (isAbort(err) || !alive || ctl !== pollCtl) return;
       notice.textContent = loaded
@@ -199,6 +191,20 @@ export function mount(root) {
         pollTimer = setTimeout(poll, POLL_MS);
       }
     }
+  }
+
+  /** The server's clock against this browser's, for the dwell counters: a plate in view was
+   *  last seen at first_seen + dwell, a moment ago by the server's clock. Only a clear
+   *  difference counts (a phone on the network set to another time); none is assumed otherwise. */
+  function noteSkew(list) {
+    let latest = -Infinity;
+    for (const cam of list) {
+      if (!cam.running) continue;
+      for (const t of cam.in_view || []) latest = Math.max(latest, Number(t.first_seen) + Number(t.dwell));
+    }
+    if (!Number.isFinite(latest)) return;
+    const skew = latest * 1000 - Date.now();
+    skewMs = Math.abs(skew) > 2000 ? skew : 0;
   }
 
   function render(list) {
@@ -247,6 +253,7 @@ export function mount(root) {
     const id = initial.id;
     let cam = initial;
     let mode = null; // current media mode
+    let modeKey = null; // the mode, and whether a still is a stopped camera's last picture
     let mediaImg = null;
     let streamFailedAt = 0;
     let recentCtl = null;
@@ -301,31 +308,36 @@ export function mount(root) {
       if (want === 'stream' && streamFailedAt && Date.now() - streamFailedAt < 10000) want = 'failed';
       const ratio = cam.width > 0 && cam.height > 0 ? `${cam.width} / ${cam.height}` : '16 / 9';
       media.style.setProperty('--ratio', ratio);
-      if (want === mode && !force) {
+      const key = `${want}|${want === 'still' && !cam.running}`;
+      if (key === modeKey && !force) {
         if (mediaImg) mediaImg.alt = mode === 'still' ? `Last picture from ${cam.name}` : `Live view of ${cam.name}`;
         renderZone();
         return;
       }
       mode = want;
+      modeKey = key;
       stopImg(mediaImg);
       mediaImg = null;
 
       if (want === 'stream' || want === 'still') {
         const src = want === 'stream'
           ? `/api/cameras/${id}/stream.mjpg`
-          : `/api/cameras/${id}/frame.jpg?f=${cam.frames}`;
+          : `/api/cameras/${id}/frame.jpg?f=${cam.frames}-${cam.running ? 1 : 0}`;
         const img = h('img', { alt: `Live view of ${cam.name}`, src, decoding: 'async' });
         if (want === 'still') img.alt = `Last picture from ${cam.name}`;
         img.onerror = () => {
           if (img !== mediaImg) return;
-          streamFailedAt = Date.now();
+          if (want === 'still' && !(cam.frames > 0)) pictured.delete(id); // not kept: the server restarted since
+          else streamFailedAt = Date.now();
           renderMedia(true);
         };
         mediaImg = img;
+        const kept = want === 'still' && !cam.running;
         const frame = h('button', {
           type: 'button', class: 'cam-frame', title: 'Open full size',
           onClick: () => openFull(),
-        }, img, h('span', { class: 'sr-only' }, ', open full size'));
+        }, img, kept ? h('span', { class: 'cam-still-note' }, 'Last picture') : null,
+        h('span', { class: 'sr-only' }, ', open full size'));
         media.replaceChildren(frame);
       } else if (want === 'paused') {
         media.replaceChildren(placeholder('Paused while this tab is in the background.'));
@@ -358,7 +370,7 @@ export function mount(root) {
       const still = mode !== 'stream';
       const img = h('img', {
         alt: still ? `Last picture from ${cam.name}` : `Live view of ${cam.name}`,
-        src: still ? `/api/cameras/${id}/frame.jpg?f=${cam.frames}` : `/api/cameras/${id}/stream.mjpg`,
+        src: still ? `/api/cameras/${id}/frame.jpg?t=${Date.now()}` : `/api/cameras/${id}/stream.mjpg`,
       });
       openDialog({
         title: cam.name,
@@ -381,8 +393,8 @@ export function mount(root) {
       if (!item.confirmed) sub.push('Still reading');
       else if (DIRECTIONS[item.direction]) sub.push(DIRECTIONS[item.direction]);
       if (item.confirmed && item.special_code) sub.push(`Special code ${item.special_code}`);
-      const chip = plateChip({
-        display: item.display || item.plate || '?', size: 'sm',
+      const chip = readChip({
+        display: item.display || item.plate || '?', read: item.read, chars: item.chars, size: 'sm',
         href: item.confirmed && item.plate ? plateHref(item.plate) : undefined,
         title: item.confirmed ? `Open ${item.display}` : 'Not confirmed yet: still reading this plate',
       });
@@ -396,7 +408,7 @@ export function mount(root) {
         h('div', { class: 'cam-when' },
           h('span', null, h('span', { class: 'sr-only' }, 'In view for '), dwell),
           sub.length ? h('span', { class: 'cam-sub' }, sub.join('. ')) : null),
-        item.confirmed ? listBadge(item.match) : null);
+        item.confirmed ? listBadge(item.match, item.display || item.plate, item.read) : null);
       return { li, dwell };
     }
 
@@ -406,7 +418,8 @@ export function mount(root) {
       const keep = new Set();
       const ordered = items.map(item => {
         keep.add(item.track);
-        const sig = [item.display, item.confirmed, item.match, item.direction, item.special_code].join('|');
+        const sig = [item.display, item.confirmed, item.match, item.direction, item.special_code, item.read,
+          ticksOf(item)].join('|');
         let row = trackRows.get(item.track);
         if (!row || row.sig !== sig) {
           const built = trackRow(item);
@@ -447,12 +460,15 @@ export function mount(root) {
         ev.crop_url
           ? h('img', { class: 'cam-crop', src: ev.crop_url, alt: '', loading: 'lazy', width: 72, height: 36 })
           : h('span', { class: 'cam-crop', 'aria-hidden': 'true' }),
-        plateChip({ display: ev.display, chars: ev.chars, size: 'sm', href: plateHref(ev.plate) }),
+        readChip({
+          display: ev.display, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm', href: plateHref(ev.plate),
+        }),
         h('div', { class: 'cam-when' },
           h('time', { class: 'cam-big num', datetime: isoTime(ev.first_seen), title: timeAgo(ev.first_seen) },
             fmtTime(ev.first_seen)),
           sub.length ? h('span', { class: 'cam-sub' }, sub.join('. ')) : null),
-        listBadge(ev.match_kind));
+        h('span', { class: 'cam-badges' },
+          listBadge(ev.match_kind, ev.display, ev.corrected ? null : ev.read), alertBadge(ev)));
     }
 
     async function loadRecent() {
@@ -460,13 +476,14 @@ export function mount(root) {
       const ctl = new AbortController();
       recentCtl = ctl;
       try {
-        const { data } = await fetchJSON(`/api/events?camera_id=${id}&limit=${RECENT_LIMIT}`, ctl.signal);
+        const data = await get('/api/events', { camera_id: id, limit: RECENT_LIMIT }, { signal: ctl.signal });
         if (!alive || ctl !== recentCtl) return;
         const items = (data && data.items) || [];
         const keep = new Set();
         const ordered = items.map(ev => {
           keep.add(ev.id);
-          const sig = [ev.display, ev.last_seen, ev.direction, ev.match_kind, ev.special_code, ev.crop_url].join('|');
+          const sig = [ev.display, ev.last_seen, ev.direction, ev.match_kind, ev.special_code, ev.crop_url, ev.corrected,
+            ev.alert_count].join('|');
           let row = recentRows.get(ev.id);
           if (!row || row.sig !== sig) {
             const li = visitRow(ev);
@@ -832,7 +849,7 @@ export function mount(root) {
     });
     const noPicture = h('p', { class: 'zone-empty' },
       'No picture yet. You can still draw a zone; start the camera to see it over the picture.');
-    if (cam.frames > 0) {
+    if (cam.frames > 0 || pictured.has(cam.id)) {
       img = h('img', {
         src: `/api/cameras/${cam.id}/frame.jpg?t=${Date.now()}`, alt: `Current picture from ${cam.name}`,
         draggable: 'false',

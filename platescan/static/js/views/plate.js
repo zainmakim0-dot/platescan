@@ -8,18 +8,11 @@ import {
   dialog, emptyState, fmtDate, fmtDuration, fmtTime, h, icon, pairs, pct, plateChip, timeAgo, toast, uid,
 } from '../ui.js';
 import {
-  DIRECTIONS, clock, coalesce, hasDwell, isoTime as iso, listBadge, loadCameraNames, none, plateHref, plateKey, vehicleNode, whereOf,
+  DIRECTIONS, alertBadge, clock, coalesce, hasDwell, isoTime as iso, listBadge, loadCameraNames, none, plateHref, plateKey,
+  readChip, sentence, vehicleNode, whereOf,
 } from './plates.js';
 
 const STATUS_BADGES = { expired: ['amber', 'Registration expired'], flagged: ['stop', 'Flagged'] };
-
-/** Does a watch pattern (with * and ?) match a plate key? Mirrors the server's rule. */
-function patternMatches(pattern, key) {
-  const pat = String(pattern || '').toUpperCase().replace(/[^A-Z0-9*?]/g, '');
-  if (!pat) return false;
-  const re = new RegExp(`^${pat.replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
-  return re.test(key);
-}
 
 function dayLabel(ts) {
   const d = new Date(ts * 1000);
@@ -42,6 +35,12 @@ function unreadChip(display) {
   const chip = plateChip({ display, size: 'lg' });
   chip.classList.add('pd-unread');
   return chip;
+}
+
+/** The measured paint of the latest sighting that shows the summary's vehicle colour. */
+function latestRgb(s) {
+  const ev = (s.events || []).find(e => e.vehicle_color === s.vehicle_color && Array.isArray(e.vehicle_rgb));
+  return ev ? ev.vehicle_rgb : null;
 }
 
 const TIME_OF_DAY = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -95,28 +94,27 @@ export function mount(root, params) {
   let cache = new Map(); // event id -> {sig, node}: unchanged sightings keep their DOM (and loaded images)
   let focusAfter = null;
   let movedTo = null; // where the last corrected sighting went, in case this page empties
-  let missing = false; // the plate was never seen and is not on the list (404)
+  let loadCtl = null; // the summary request in flight: a newer one, or leaving, aborts it
+  const life = new AbortController();
   const offs = [];
   const ids = { timeline: uid('plate-timeline') };
 
-  if (!key) {
-    view.append(emptyState({
-      icon: 'plates', title: 'That is not a plate',
-      body: 'A plate has letters or digits. Search for one instead.',
-      action: { label: 'Search plates', href: '/plates', kind: 'primary', icon: 'search' },
-    }));
+  /** The address does not name a plate: the server keeps plates of 1 to 10 letters and digits. */
+  const notAPlate = () => emptyState({
+    icon: 'plates', title: 'That is not a plate',
+    body: 'A plate is 1 to 10 letters or digits. Search for one instead.',
+    action: { label: 'Search plates', href: '/plates', kind: 'primary', icon: 'search' },
+  });
+  if (!key || key.length > 10) {
+    view.append(notAPlate());
     return () => {};
   }
 
   // -- actions --
   function reload(focusKey) {
     if (focusKey) focusAfter = focusKey;
-    // After a dialog has closed and returned focus. A never-seen plate only needs its watch
-    // rules again when they change, not another lookup that answers 404.
-    setTimeout(() => {
-      if (!alive) return;
-      if (missing && focusKey === 'watch') renderMissing(); else load();
-    }, 0);
+    // After a dialog has closed and returned focus.
+    setTimeout(() => { if (alive) load(); }, 0);
   }
 
   // A live update can re-render the button that opened a dialog; put focus back on its twin.
@@ -215,12 +213,7 @@ export function mount(root, params) {
             const last = lastSighting();
             await send('DELETE', `/api/events/${ev.id}`);
             toast('Sighting deleted', { kind: 'ok' });
-            if (last) { // never seen now, and not on the list: no need to ask the server
-              focusAfter = 'watch';
-              setTimeout(() => { if (alive) { seq += 1; renderMissing(); } }, 0);
-            } else {
-              reload('timeline');
-            }
+            reload(last ? 'watch' : 'timeline'); // with none left, the page offers to watch it
             return true;
           },
         },
@@ -258,7 +251,7 @@ export function mount(root, params) {
   }
 
   const displayName = () => (summary && summary.display) || key;
-  /** This page's only sighting, of a plate not on the list: once it goes, the page is a 404. */
+  /** This page's only sighting, of a plate not on the list: once it goes, the plate is unknown. */
   const lastSighting = () => Boolean(summary && !summary.record && (summary.events || []).length === 1);
 
   // -- frame viewer --
@@ -272,20 +265,31 @@ export function mount(root, params) {
       const W = img.naturalWidth;
       const H = img.naturalHeight;
       if (W && H) box.style.setProperty('--ar', String(W / H));
-      // Boxes are in the pixels the plate was read at; a stored frame is at most 1280 wide.
-      if (!b || b.length < 4 || !W || !H || b[2] > W + 1 || b[3] > H + 1) {
+      // The box is in the pixels the plate was read at (image_w × image_h); the saved frame
+      // can be smaller. Older sightings did not record that size, so their box is not drawn
+      // rather than drawn in the wrong place.
+      const iw = Number(ev.image_w);
+      const ih = Number(ev.image_h);
+      if (!W || !H) return;
+      if (!b || b.length < 4 || !b.every(Number.isFinite)) {
         note.textContent = 'The plate box is not shown for this frame.';
+        return;
+      }
+      if (!(iw > 0) || !(ih > 0)) {
+        note.textContent = 'Box not shown for older sightings.';
         return;
       }
       canvas.width = W;
       canvas.height = H;
       void img.offsetWidth; // lay out at the new size before measuring
       const ctx = canvas.getContext('2d');
-      const scale = W / Math.max(1, img.clientWidth);
+      const kx = W / iw;
+      const ky = H / ih;
+      const scale = W / Math.max(1, img.clientWidth); // frame pixels per screen pixel
       const pad = 4 * scale;
       ctx.lineWidth = 3 * scale;
       ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--amber-fill').trim() || 'orange';
-      ctx.strokeRect(b[0] - pad, b[1] - pad, b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad);
+      ctx.strokeRect(b[0] * kx - pad, b[1] * ky - pad, (b[2] - b[0]) * kx + 2 * pad, (b[3] - b[1]) * ky + 2 * pad);
     };
     if (img.complete && img.naturalWidth) requestAnimationFrame(draw);
     else img.addEventListener('load', () => requestAnimationFrame(draw), { once: true });
@@ -363,7 +367,7 @@ export function mount(root, params) {
   function vehiclePanel(s) {
     return h('section', { class: 'pd-side-part', 'aria-label': 'Vehicle' },
       h('h2', null, 'Vehicle'),
-      h('p', null, vehicleNode(s.vehicle_type, s.vehicle_color)),
+      h('p', null, vehicleNode(s.vehicle_type, s.vehicle_color, latestRgb(s))),
       s.vehicle_type || s.vehicle_color ? h('p', { class: 'hint' }, 'Estimated from the latest sighting that showed it.') : null);
   }
 
@@ -375,7 +379,7 @@ export function mount(root, params) {
       hasDwell(ev) ? ['Time in view', fmtDuration(ev.dwell) || '0 s'] : null,
       ev.direction ? ['Direction', DIRECTIONS[ev.direction] || ev.direction] : null,
       ['Confidence', pct(ev.confidence)],
-      ev.vehicle_type || ev.vehicle_color ? ['Vehicle', vehicleNode(ev.vehicle_type, ev.vehicle_color)] : null,
+      ev.vehicle_type || ev.vehicle_color ? ['Vehicle', vehicleNode(ev.vehicle_type, ev.vehicle_color, ev.vehicle_rgb)] : null,
     ];
     return h('li', { class: 'pd-entry', id: `sighting-${ev.id}` },
       h('div', { class: 'pd-when' },
@@ -390,8 +394,8 @@ export function mount(root, params) {
       h('div', { class: 'pd-entry-body' },
         h('div', { class: 'pd-read' },
           ev.crop_url ? h('img', { class: 'pd-crop', src: ev.crop_url, alt: `Plate crop, read as ${ev.read || ev.display}`, loading: 'lazy' }) : null,
-          plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm' }),
-          listBadge(ev)),
+          readChip({ display: ev.display || ev.plate, read: ev.read, chars: ev.chars, corrected: ev.corrected, size: 'sm' }),
+          listBadge(ev), alertBadge(ev)),
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
         ev.note ? h('p', { class: 'pd-note' }, h('span', { class: 'pd-note-label' }, 'Note'), ' ', ev.note) : null,
@@ -433,7 +437,6 @@ export function mount(root, params) {
 
   function render(s) {
     summary = s;
-    missing = false;
     const display = s.display || key;
     setTitle(display);
     const events = Array.isArray(s.events) ? s.events : [];
@@ -443,7 +446,9 @@ export function mount(root, params) {
     focusAfter = null;
     view.replaceChildren(
       h('header', { class: 'pd-head' },
-        latest ? plateChip({ display, chars: latest.chars, size: 'lg' }) : unreadChip(display),
+        latest && plateKey(latest.display || latest.plate) === plateKey(display)
+          ? readChip({ display, read: latest.read, chars: latest.chars, corrected: latest.corrected, size: 'lg' })
+          : unreadChip(display),
         factsNode(s)),
       h('div', { class: 'pd-about' },
         listPanel(s), watchPanel(Array.isArray(s.watch) ? s.watch : []), vehiclePanel(s)),
@@ -454,17 +459,13 @@ export function mount(root, params) {
     }
   }
 
-  async function renderMissing() {
-    summary = null;
-    missing = true;
+  /** A plate never seen and not on your list (the server answers found: false, no record). */
+  function renderMissing(s) {
+    summary = s;
     cache = new Map();
-    setTitle(key);
-    let rules = [];
-    try {
-      const all = await get('/api/watchlist');
-      rules = (Array.isArray(all) ? all : []).filter(w => w.active && patternMatches(w.pattern, key));
-    } catch { /* the watch button still works */ }
-    if (!alive) return;
+    const display = s.display || key;
+    setTitle(display);
+    const rules = Array.isArray(s.watch) ? s.watch : [];
     const keep = focusAfter;
     focusAfter = null;
     const watched = rules.length > 0;
@@ -474,7 +475,7 @@ export function mount(root, params) {
         h('p', null, 'You get an alert the first time a scan or a camera reads it.'))
       : 'Watch it to get an alert the first time a scan or a camera reads it.';
     const empty = emptyState({
-      title: `Never seen ${key}, and it is not on your list.`,
+      title: `Never seen ${display}, and it is not on your list.`,
       body,
       action: [
         watched
@@ -483,7 +484,7 @@ export function mount(root, params) {
         { label: 'Search similar', href: `/plates?q=${encodeURIComponent(key)}&lookalike=1`, icon: 'search' },
       ],
     });
-    view.replaceChildren(h('header', { class: 'pd-head' }, unreadChip(key)), empty);
+    view.replaceChildren(h('header', { class: 'pd-head' }, unreadChip(display)), empty);
     if (keep) {
       const t = view.querySelector(`[data-key="${CSS.escape(keep)}"]`) || view.querySelector('[data-key="watch"]');
       if (t) t.focus({ preventScroll: true });
@@ -493,31 +494,41 @@ export function mount(root, params) {
   function renderError(err) {
     view.replaceChildren(emptyState({
       icon: 'x', title: `${key} did not load`,
-      body: `${err && err.message ? err.message : err}.`,
+      body: sentence(err && err.message ? err.message : err),
       action: { label: 'Try again', kind: 'primary', fn: () => load() },
     }));
   }
 
   async function load() {
     const mine = ++seq;
+    if (loadCtl) loadCtl.abort();
+    const ctl = new AbortController();
+    loadCtl = ctl;
     view.setAttribute('aria-busy', 'true');
     try {
-      const s = await get(`/api/plates/${encodeURIComponent(key)}`);
+      const s = await get(`/api/plates/${encodeURIComponent(key)}`, null, { signal: ctl.signal });
       if (!alive || mine !== seq) return;
-      render(s);
-    } catch (err) {
-      if (!alive || mine !== seq) return;
-      if (err && err.status === 404) {
+      if (s && s.found === false && !s.record) { // never seen, and not on your list
         if (movedTo && movedTo !== key) { // its only sighting was corrected to another plate: follow it
           navigate(plateHref(movedTo), { replace: true });
           return;
         }
-        await renderMissing();
+        renderMissing(s);
+      } else {
+        render(s);
+      }
+    } catch (err) {
+      if (!alive || mine !== seq) return;
+      if (err && err.status === 400) { // the server's own check of the plate: an input error
+        summary = null;
+        setTitle('Plate');
+        view.replaceChildren(notAPlate());
       } else {
         renderError(err);
       }
     } finally {
       if (alive && mine === seq) view.removeAttribute('aria-busy');
+      if (loadCtl === ctl) loadCtl = null;
     }
     movedTo = null;
   }
@@ -534,15 +545,17 @@ export function mount(root, params) {
   offs.push(bus.on('data.cleared', () => soon()));
 
   load();
-  loadCameraNames().then(names => {
+  loadCameraNames(life.signal).then(names => {
     if (!alive || !names.size) return;
     cameraNames = names;
-    if (summary) render(summary);
+    if (summary && !(summary.found === false && !summary.record)) render(summary);
   });
 
   return () => {
     alive = false;
     soon.cancel();
     for (const off of offs) off();
+    if (loadCtl) loadCtl.abort();
+    life.abort();
   };
 }

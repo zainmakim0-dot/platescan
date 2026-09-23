@@ -18,12 +18,6 @@ const VIDEO_EXT = /\.(mp4|m4v|mov|avi|mkv|webm|mpe?g|wmv|3gp)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i;
 const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
 const COUNT_WORDS = ['no', 'one', 'two', 'three'];
-// Paint colours for the swatch when only the colour's name is stored (video events).
-const PAINT = {
-  white: [236, 236, 232], silver: [178, 182, 188], gray: [110, 116, 124], grey: [110, 116, 124],
-  black: [28, 29, 32], red: [168, 36, 44], brown: [110, 72, 46], beige: [212, 196, 158], orange: [222, 118, 38],
-  yellow: [232, 196, 48], green: [46, 118, 72], blue: [42, 84, 158], purple: [100, 58, 140],
-};
 
 // The server stops vehicle lookups for the session after a refusal: say so once.
 let lookupWarned = false;
@@ -32,6 +26,7 @@ const cap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const cleanKey = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const errText = err => (err && err.message ? err.message : String(err));
+const isAbort = err => Boolean(err) && err.name === 'AbortError';
 
 function fmtTs(seconds) {
   const t = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -125,19 +120,18 @@ function readFromScan(p, n) {
     candidates: (p.candidates || []).slice(0, 3),
     corrected: false,
     original: null,
-    cropUrl: null,
+    cropUrl: p.crop_url || null, // the saved images (null when the photo was not saved)
+    frameUrl: p.frame_url || null,
   };
 }
 
 /** Fold a stored event (after a correction, or an update from elsewhere) into a row model. */
-function applyEvent(read, ev, regionNames) {
+function applyEvent(read, ev) {
   const changed = cleanKey(ev.plate) !== cleanKey(read.plate);
   read.plate = ev.plate;
   read.display = ev.display || ev.plate;
-  if (ev.region !== read.region) {
-    read.region = ev.region;
-    read.regionName = (ev.region && regionNames.get(ev.region)) || null;
-  }
+  read.region = ev.region;
+  read.regionName = ev.region_name || null;
   read.list = ev.match_kind
     ? { kind: ev.match_kind, plate: ev.display, code: ev.special_code, id: ev.record_id, distance: 1 }
     : null;
@@ -148,6 +142,7 @@ function applyEvent(read, ev, regionNames) {
     read.candidates = [];
   }
   if (ev.crop_url) read.cropUrl = ev.crop_url;
+  if (ev.frame_url) read.frameUrl = ev.frame_url;
   return changed;
 }
 
@@ -162,11 +157,10 @@ function vehicleNode({ kind, color, rgb, lookup }) {
   const model = lookup && (lookup.make || lookup.model)
     ? [lookup.year, lookup.make, lookup.model].filter(Boolean).join(' ') : null;
   if (!text && !model) return h('span', { class: 'muted' }, 'Vehicle not identified');
-  const paint = rgb || (color && PAINT[color.toLowerCase()]) || null;
   return h('span', { class: 'veh' },
     model ? h('span', { class: 'veh-model' }, model) : null,
     text ? h('span', { class: 'veh-line' },
-      color && paint ? swatch(paint, color) : null,
+      color ? swatch(rgb, color) : null, // the measured paint when known, else the named tone
       h('span', null, text),
       color ? h('span', { class: 'est', title: 'The colour is estimated from the paint beside the plate.' }, '(estimated)') : null)
       : null);
@@ -206,7 +200,9 @@ export function mount(root) {
   const timers = new Set();
   const objectUrls = new Set();
   const dialogs = new Set();
-  const regionNames = new Map();
+  // Every request carries this signal: leaving the page stops uploads and polls in flight.
+  const life = new AbortController();
+  const signal = life.signal;
 
   const later = (fn, ms) => {
     const t = setTimeout(() => { timers.delete(t); if (!disposed) fn(); }, ms);
@@ -370,23 +366,18 @@ export function mount(root) {
     try {
       await prepare(item);
       if (disposed) return;
-      const res = await upload('/api/scan', 'image', item.blob, { params: { save: 'true' } });
+      const res = await upload('/api/scan', 'image', item.blob, { params: { save: 'true' }, signal });
       if (disposed) return;
       const plates = [...(res.plates || [])].sort((a, b) => (a.box?.[0] ?? 0) - (b.box?.[0] ?? 0));
       item.reads = plates.map((p, i) => readFromScan(p, i + 1));
       item.result = { ms: res.ms, width: res.width, height: res.height };
-      // The scan answer has the event ids; the saved crops come from the events themselves.
-      const events = await Promise.all(item.reads.map(r => (r.eventId == null ? null
-        : get(`/api/events/${r.eventId}`).catch(() => null))));
-      if (disposed) return;
-      events.forEach((ev, i) => { if (ev && ev.crop_url) item.reads[i].cropUrl = ev.crop_url; });
       item.status = 'done';
       if (res.lookup_error && !lookupWarned) {
         lookupWarned = true;
         toast(`Vehicle lookup is off: ${res.lookup_error}`, { kind: 'info' });
       }
     } catch (err) {
-      if (disposed) return;
+      if (disposed || isAbort(err)) return;
       item.status = 'failed';
       item.error = errText(err);
       // Worth another try only when the server was unreachable or failed itself; a photo it
@@ -421,8 +412,9 @@ export function mount(root) {
     const st = itemStatus(item);
     const alerts = item.reads.reduce((s, r) => s + r.alerts.length, 0);
     // The thumbnail node is kept once made, so status updates do not flash it.
-    if (item.url) {
-      if (!item.thumb || item.thumb.tagName !== 'IMG') item.thumb = h('img', { class: 'strip-thumb', src: item.url, alt: '', decoding: 'async' });
+    const picture = pictureOf(item);
+    if (picture) {
+      if (!item.thumb || item.thumb.tagName !== 'IMG') item.thumb = h('img', { class: 'strip-thumb', src: picture, alt: '', decoding: 'async' });
     } else {
       const failed = item.status === 'failed';
       item.thumb = h('span', { class: ['strip-thumb none', failed ? 'failed' : null], 'aria-hidden': 'true' }, icon(failed ? 'x' : 'scan'));
@@ -494,8 +486,17 @@ export function mount(root) {
     if (el) el.focus({ preventScroll: true });
   }
 
+  /** What the stage shows: the photo as scaled here, else the frame the server saved (a
+   *  format this browser cannot decode, such as HEIC, still gets its picture and boxes). */
+  function pictureOf(item) {
+    if (item.url) return item.url;
+    const saved = item.reads.find(r => r.frameUrl);
+    return saved ? saved.frameUrl : null;
+  }
+
   function photoStage(item) {
     const res = item.result;
+    const picture = pictureOf(item);
     const head = h('header', { class: 'stage-head' },
       h('h2', { class: 'stage-title' }, item.name),
       res ? pairs([
@@ -505,9 +506,9 @@ export function mount(root) {
       ]) : null);
 
     let figure = null;
-    if (item.url) {
+    if (picture) {
       const img = h('img', {
-        class: 'shot-img', src: item.url, decoding: 'async',
+        class: 'shot-img', src: picture, decoding: 'async',
         alt: item.reads.length ? `${item.name}, with ${plural(item.reads.length, 'numbered plate box', 'numbered plate boxes')}` : item.name,
       });
       const canvas = h('canvas', { class: 'shot-boxes', 'aria-hidden': 'true' });
@@ -630,19 +631,22 @@ export function mount(root) {
   // Without a saved crop (images off, or deleted since), cut it from the photo on screen.
   function localCrop(item, read, height) {
     const canvas = h('canvas', { class: 'read-crop', width: CROP_W * 2, height: height * 2, role: 'img', 'aria-label': `Crop of plate ${read.n}` });
-    if (!item.url || !read.box) return h('span', { class: 'read-crop none' }, 'No crop');
+    const picture = pictureOf(item);
+    if (!picture || !read.box || !item.result) return h('span', { class: 'read-crop none' }, 'No crop');
     const src = new Image();
     src.onload = () => {
-      const [x1, y1, x2, y2] = read.box;
-      const px = (x2 - x1) * 0.15 + 2;
-      const py = (y2 - y1) * 0.15 + 2;
+      // The box is in the pixels that were read; a saved frame may be smaller than that.
+      const k = src.naturalWidth / item.result.width || 1;
+      const [x1, y1, x2, y2] = read.box.map(v => v * k);
+      const px = (x2 - x1) * 0.15 + 2 * k;
+      const py = (y2 - y1) * 0.15 + 2 * k;
       const sx = Math.max(0, x1 - px);
       const sy = Math.max(0, y1 - py);
       const sw = Math.min(src.naturalWidth, x2 + px) - sx;
       const sh = Math.min(src.naturalHeight, y2 + py) - sy;
       canvas.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
     };
-    src.src = item.url;
+    src.src = picture;
     return canvas;
   }
 
@@ -765,12 +769,15 @@ export function mount(root) {
     updateItem(item);
   }
 
-  async function ensureRegionNames() {
-    if (regionNames.size) return;
-    try {
-      const r = await get('/api/settings');
-      for (const reg of (r && r.regions) || []) regionNames.set(reg.code, reg.name);
-    } catch { /* the region name is a nicety; the country still shows */ }
+  /** Alerts the server raised for a read (a correction to a watched plate) join its row once. */
+  function addAlerts(read, list) {
+    let added = false;
+    for (const a of list || []) {
+      if (a.id != null && read.alerts.some(x => x.id === a.id)) continue;
+      read.alerts.push({ id: a.id, reason: a.reason, label: a.label });
+      added = true;
+    }
+    return added;
   }
 
   function openCorrect(item, read) {
@@ -814,9 +821,9 @@ export function mount(root) {
               error.hidden = false;
               return false;
             }
-            if (ev.region && ev.region !== read.region) await ensureRegionNames();
             if (disposed) return undefined;
-            applyEvent(read, ev, regionNames);
+            applyEvent(read, ev);
+            addAlerts(read, ev.alerts); // the alert banner says it too; the row keeps the badge
             rerenderRead(item, read);
             toast(`Saved ${read.display}`, { kind: 'ok' });
             return undefined;
@@ -862,9 +869,7 @@ export function mount(root) {
     for (const item of photos) {
       for (const read of item.reads) {
         if (read.eventId !== ev.id) continue;
-        if (data.alert != null && read.alerts.some(a => a.id === data.alert)) return;
-        read.alerts.push({ id: data.alert, reason: data.reason, label: data.label });
-        rerenderRead(item, read);
+        if (addAlerts(read, [{ id: data.alert, reason: data.reason, label: data.label }])) rerenderRead(item, read);
         return;
       }
     }
@@ -877,7 +882,7 @@ export function mount(root) {
       for (const read of item.reads) {
         if (read.eventId !== ev.id) continue;
         if (cleanKey(ev.plate) === cleanKey(read.plate) && Boolean(ev.corrected) === read.corrected) return;
-        applyEvent(read, ev, regionNames);
+        applyEvent(read, ev);
         rerenderRead(item, read);
         return;
       }
@@ -899,6 +904,7 @@ export function mount(root) {
     select({ kind: 'video', v });
     try {
       const job = await upload('/api/videos', 'video', file, {
+        signal,
         onProgress: f => {
           if (disposed) return;
           v.progress = f;
@@ -913,7 +919,7 @@ export function mount(root) {
       if (sel && sel.v === v) { renderStage(); pollVideo(v); }
       scheduleListPoll();
     } catch (err) {
-      if (disposed) return;
+      if (disposed || isAbort(err)) return;
       v.phase = 'error';
       v.error = errText(err);
       toast(`${v.name}: ${v.error}`, { kind: 'error' });
@@ -936,9 +942,9 @@ export function mount(root) {
       pollTimer = null;
       let data;
       try {
-        data = await get(`/api/videos/${v.id}`);
+        data = await get(`/api/videos/${v.id}`, null, { signal });
       } catch (err) {
-        if (disposed || token !== pollToken) return;
+        if (disposed || token !== pollToken || isAbort(err)) return;
         v.pollError = errText(err);
         if (sel && sel.v === v) renderVideoBody(v);
         if (err.status !== 404) pollTimer = later(tick, POLL_MS * 3);
@@ -1132,7 +1138,7 @@ export function mount(root) {
     for (const ev of events) {
       seen.add(ev.id);
       let li = v.rows.get(ev.id);
-      const sig = `${ev.plate}|${ev.match_kind}|${ev.crop_url}|${ev.vehicle_color}|${ev.vehicle_type}`;
+      const sig = `${ev.plate}|${ev.match_kind}|${ev.crop_url}|${ev.vehicle_color}|${ev.vehicle_type}|${ev.vehicle_rgb}`;
       if (!li || li.dataset.sig !== sig) {
         const next = timelineRow(ev, sig, animate && !li);
         if (li) li.replaceWith(next);
@@ -1160,7 +1166,7 @@ export function mount(root) {
       h('div', { class: 'tl-plate' },
         plateChip({ display, chars, size: 'md', href: `/plates/${encodeURIComponent(ev.plate)}` })),
       h('div', { class: 'tl-facts' },
-        vehicleNode({ kind: ev.vehicle_type, color: ev.vehicle_color }),
+        vehicleNode({ kind: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb }),
         h('span', { class: 'list-status' }, list && list.kind !== 'exact'
           ? h('span', { class: 'badge amber', title: `Read as ${ev.read}` }, `Matched to ${list.plate}`)
           : listNodes(list, ev.read)[0])),
@@ -1220,7 +1226,7 @@ export function mount(root) {
 
   async function loadRecent() {
     try {
-      const jobs = await get('/api/videos');
+      const jobs = await get('/api/videos', null, { signal });
       if (disposed) return;
       recentNote.hidden = true;
       for (const job of Array.isArray(jobs) ? jobs : []) {
@@ -1228,7 +1234,7 @@ export function mount(root) {
         if (v.name !== job.name) v.name = job.name;
       }
     } catch (err) {
-      if (disposed) return;
+      if (disposed || isAbort(err)) return;
       recentNote.textContent = `Recent videos did not load: ${errText(err)}`;
       recentNote.hidden = false;
     }
@@ -1293,6 +1299,7 @@ export function mount(root) {
 
   return () => {
     disposed = true;
+    life.abort(); // uploads in flight stop; a photo mid-upload is not saved
     stopPoll();
     for (const t of timers) clearTimeout(t);
     timers.clear();

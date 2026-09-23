@@ -129,6 +129,8 @@
 .v-live .readout-facts dl.pairs { flex-direction: column; gap: 4px; }
 .v-live .readout-facts dl.pairs dt { min-width: 84px; }
 .v-live .readout-empty { color: var(--fog); }
+/* what the camera read, when it differs from the plate shown (a match to your list) */
+.v-live .readout-read { font: 600 17px/1.3 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 .v-live .live-vehicle { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .v-live .live-vehicle .muted { font-size: 13px; }
 .v-live .badge .icon { width: 14px; height: 14px; }

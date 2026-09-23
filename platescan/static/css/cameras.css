@@ -81,6 +81,19 @@
   cursor: zoom-in;
 }
 .v-cameras .cam-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* a stopped camera's last picture: muted, and labelled so it is not taken for live video */
+.v-cameras .cam-frame:has(.cam-still-note) img { filter: saturate(.35); opacity: .78; }
+.v-cameras .cam-still-note {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--road) 88%, transparent);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.3;
+}
 .v-cameras .cam-placeholder {
   display: grid;
   place-content: center;
@@ -130,6 +143,7 @@
   border-top: 1px solid var(--line);
 }
 .v-cameras .cam-visit { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+.v-cameras .cam-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .v-cameras .cam-crop {
   display: block;
   width: 72px;
@@ -152,7 +166,8 @@
 @container (max-width: 360px) {
   .v-cameras .cam-item,
   .v-cameras .cam-visit { grid-template-columns: auto minmax(0, 1fr); }
-  .v-cameras .cam-item > .badge { grid-column: 2; justify-self: start; }
+  .v-cameras .cam-item > :is(.badge, .cam-badges) { grid-column: 2; justify-self: start; }
+  .v-cameras .cam-badges { justify-content: flex-start; }
 }
 
 /* ---- panel menu ---- */
