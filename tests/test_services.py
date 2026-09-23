@@ -1,7 +1,9 @@
+import gc
+
 import pytest
 
 from platescan.engine import PlateRead, PlateReader
-from platescan.services import Paths, Services, default_services
+from platescan.services import Paths, Services, default_services, validate_settings
 
 
 class R:
@@ -59,3 +61,79 @@ def test_default_services_does_not_load_models_eagerly(tmp_path):
         assert s.photo.reader._alpr is None
     finally:
         s.stop()
+
+
+# -- fix round 1 -------------------------------------------------------------------------
+
+BAD_TYPE_PATCHES = [
+    {"min_confidence": None},
+    {"min_confidence": "0.5"},
+    {"min_confidence": [0.5]},
+    {"min_confidence": {"x": 1}},
+    {"min_confidence": True},
+    {"retention_days": None},
+    {"retention_days": "30"},
+    {"retention_days": 5.5},
+    {"retention_days": [30]},
+    {"retention_days": True},
+    {"revisit_gap_s": None},
+    {"revisit_gap_s": "600"},
+    {"revisit_gap_s": 600.5},
+    {"revisit_gap_s": {}},
+    {"webhook_url": None},
+    {"webhook_url": 123},
+    {"webhook_url": ["http://x"]},
+    {"home_regions": "CA-ON"},
+    {"home_regions": [1, 2]},
+    {"home_regions": None},
+    {"save_images": 1},
+    {"vehicle_attrs": "yes"},
+    {"notify_macos": None},
+    {"notify_sound": 0},
+    {"notify_browser": "true"},
+    {"alert_unlisted": 1},
+    {"access_code": 123},
+]
+
+
+@pytest.mark.parametrize("bad", BAD_TYPE_PATCHES)
+def test_validate_settings_rejects_bad_types_with_value_error(bad):
+    # Wrong-typed input (None, dict, list, bool-for-number, ...) must raise ValueError, not
+    # TypeError or AttributeError, so callers can catch one exception for any bad patch.
+    with pytest.raises(ValueError):
+        validate_settings(bad)
+
+
+def test_validate_settings_still_accepts_good_values():
+    patch = validate_settings({"retention_days": 5.0, "min_confidence": 0.5, "revisit_gap_s": 30,
+                               "home_regions": ["CA-ON"], "webhook_url": "", "save_images": True})
+    assert patch["retention_days"] == 5.0
+
+
+def test_settings_returns_a_copy_not_the_live_cache(tmp_path):
+    s = svc(tmp_path)
+    d = s.settings()
+    d["retention_days"] = 999
+    d["injected"] = "hack"
+    again = s.settings()
+    assert again["retention_days"] == 30
+    assert "injected" not in again
+
+
+def test_frame_recognizers_do_not_leak(tmp_path):
+    s = svc(tmp_path)
+    assert len(s._recognizers) == 1  # just s.photo
+    for _ in range(5):
+        s.make_frame_recognizer()  # return value dropped: nothing else should keep it alive
+    gc.collect()
+    assert len(s._recognizers) == 1
+
+
+def test_start_stop_idempotent(tmp_path):
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
+                start_threads=True)
+    s.start()
+    s.start()  # must not spawn a second pair of loop threads
+    assert len(s._threads) == 2
+    s.stop()
+    s.stop()  # must not raise

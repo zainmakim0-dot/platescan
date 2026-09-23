@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,22 +46,59 @@ class Paths:
         return self.root / "tls"
 
 
+# Settings whose value must be a real bool (not 0/1, not "true"/"false").
+BOOL_KEYS = ("save_images", "vehicle_attrs", "notify_macos", "notify_sound", "notify_browser",
+            "alert_unlisted")
+
+
+def _is_number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _is_intlike(x) -> bool:
+    """int, or a float with no fractional part (bool excluded from both)."""
+    if isinstance(x, bool):
+        return False
+    if isinstance(x, int):
+        return True
+    return isinstance(x, float) and x.is_integer()
+
+
 def validate_settings(patch: dict) -> dict:
+    """Validate a settings patch, raising ValueError (never TypeError/AttributeError) for
+    both out-of-range values and wrong-typed ones (None, a dict, a list, a bool where a
+    number is expected, ...)."""
     p = dict(patch)
     if "home_regions" in p:
         regions = p["home_regions"]
-        if not isinstance(regions, list) or any(r not in REGIONS for r in regions):
+        if not isinstance(regions, list) or not all(isinstance(r, str) for r in regions) or \
+                any(r not in REGIONS for r in regions):
             raise ValueError("home_regions must be a list of known region codes")
-    if "min_confidence" in p and not (0.0 <= float(p["min_confidence"]) <= 1.0):
-        raise ValueError("min_confidence must be between 0 and 1")
-    if "retention_days" in p and not (0 <= int(p["retention_days"]) <= 3650):
-        raise ValueError("retention_days must be between 0 and 3650")
-    if "revisit_gap_s" in p and not (10 <= int(p["revisit_gap_s"]) <= 86400):
-        raise ValueError("revisit_gap_s must be between 10 and 86400")
-    if p.get("webhook_url") and not valid_webhook(p["webhook_url"]):
-        raise ValueError("webhook URL must start with http:// or https://")
+    if "min_confidence" in p:
+        v = p["min_confidence"]
+        if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
+            raise ValueError("min_confidence must be a number between 0 and 1")
+    if "retention_days" in p:
+        v = p["retention_days"]
+        if not _is_intlike(v) or not (0 <= int(v) <= 3650):
+            raise ValueError("retention_days must be an integer between 0 and 3650")
+    if "revisit_gap_s" in p:
+        v = p["revisit_gap_s"]
+        if not _is_intlike(v) or not (10 <= int(v) <= 86400):
+            raise ValueError("revisit_gap_s must be an integer between 10 and 86400")
+    if "webhook_url" in p:
+        wu = p["webhook_url"]
+        if not isinstance(wu, str):
+            raise ValueError("webhook_url must be a string")
+        if wu and not valid_webhook(wu):
+            raise ValueError("webhook URL must start with http:// or https://")
     if "webhook_events" in p and p["webhook_events"] not in ("alerts", "all"):
         raise ValueError("webhook_events must be 'alerts' or 'all'")
+    if "access_code" in p and not isinstance(p["access_code"], str):
+        raise ValueError("access_code must be a string")
+    for k in BOOL_KEYS:
+        if k in p and not isinstance(p[k], bool):
+            raise ValueError(f"{k} must be true or false")
     return p
 
 
@@ -80,7 +118,10 @@ class Services:
         self.vehicles = vehicles
         self._frame_reader_factory = frame_reader_factory
         self.photo = Recognizer(photo_reader, self.registry, vehicles, self.settings)
-        self._recognizers: list[Recognizer] = [self.photo]
+        # A weak set: a camera restart or a session/job that finishes drops its Recognizer
+        # (and the ONNX session behind its reader) instead of pinning it here forever.
+        self._recognizers: weakref.WeakSet = weakref.WeakSet({self.photo})
+        self._registry_lock = threading.Lock()
         self.cameras = CameraManager(self.store, self.make_frame_recognizer, self.alerts, self.settings)
         self.live = LiveSessions(self.make_frame_recognizer, self.store, self.alerts, self.settings)
         self.jobs = VideoJobs(self.store, self.make_frame_recognizer, self.alerts, self.settings, self.paths.uploads)
@@ -88,30 +129,37 @@ class Services:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._start_threads = start_threads
+        self._started = False
+        self._lifecycle_lock = threading.Lock()
 
     # -- settings --------------------------------------------------------------
     def settings(self) -> dict:
-        return self._settings
+        # A copy: callers (routes, recognizers) must not be able to mutate the cache by
+        # editing the dict they were handed.
+        with self._settings_lock:
+            return dict(self._settings)
 
     def update_settings(self, patch: dict) -> dict:
         patch = validate_settings(patch)
         with self._settings_lock:
             self._settings = self.store.update_settings(patch)
-        return self._settings
+            return dict(self._settings)
 
     # -- registry & recognizers ---------------------------------------------------
     def _load_registry(self):
         return CsvRegistry(self.paths.plates_csv) if self.paths.plates_csv.exists() else None
 
     def reload_registry(self) -> None:
-        self.registry = self._load_registry()
-        for r in self._recognizers:
-            r.registry = self.registry
+        with self._registry_lock:
+            self.registry = self._load_registry()
+            for r in list(self._recognizers):
+                r.registry = self.registry
 
     def make_frame_recognizer(self) -> Recognizer:
-        reader = self._frame_reader_factory() if self._frame_reader_factory else self.photo.reader
-        rec = Recognizer(reader, self.registry, self.vehicles, self.settings)
-        self._recognizers.append(rec)
+        with self._registry_lock:
+            reader = self._frame_reader_factory() if self._frame_reader_factory else self.photo.reader
+            rec = Recognizer(reader, self.registry, self.vehicles, self.settings)
+            self._recognizers.add(rec)
         return rec
 
     # -- background ------------------------------------------------------------------
@@ -132,11 +180,15 @@ class Services:
     def start(self) -> None:
         if not self._start_threads:
             return
-        self.cameras.start_all()
-        for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
-            t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)
-            t.start()
-            self._threads.append(t)
+        with self._lifecycle_lock:
+            if self._started:
+                return
+            self._started = True
+            self.cameras.start_all()
+            for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
+                t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)
+                t.start()
+                self._threads.append(t)
         try:
             self.janitor_once()
         except Exception:
@@ -144,6 +196,10 @@ class Services:
 
     def stop(self) -> None:
         self._stop.set()
+        with self._lifecycle_lock:
+            threads, self._threads = self._threads, []
+        for t in threads:
+            t.join(timeout=2.0)
         self.cameras.shutdown()
         self.jobs.shutdown()
 
