@@ -727,3 +727,67 @@ def test_a_confirm_never_waits_on_the_vehicle_model_download():
     while not model.ready and time.time() < deadline:
         time.sleep(0.01)
     assert model.ready and not rec.detector_loading()           # later confirms get attributes
+
+
+class StillCapture:
+    """A camera that always has the same frame."""
+    def __init__(self, *a):
+        pass
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        return True, np.full((240, 320, 3), 90, np.uint8)
+
+    def set(self, *a):
+        return True
+
+    def release(self):
+        pass
+
+
+class RecordingStop(threading.Event):
+    """A watcher's stop flag that records each wait instead of sleeping through it, and stops
+    the watcher after `limit` waits."""
+    def __init__(self, limit):
+        super().__init__()
+        self.limit, self.waits = limit, []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if len(self.waits) >= self.limit:
+            self.set()
+        return super().wait(0)
+
+
+def test_a_frame_that_keeps_failing_backs_off_and_logs_its_traceback_once(monkeypatch, caplog):
+    import logging
+
+    class Exploding:
+        def __init__(self, w=None):
+            self.calls, self.errors, self.w = 0, [], w
+
+        def read(self, image, tiled=False, robust=False, video=False):
+            self.calls += 1
+            self.errors.append(self.w.error)
+            if self.calls <= 6:
+                raise RuntimeError("model exploded")
+            return []
+
+    monkeypatch.setattr(cv2, "VideoCapture", StillCapture)
+    reader = Exploding()
+    w = Watcher("rtsp://gate.invalid/stream", Recognizer(reader, MockRegistry()), name="Gate", gate=False)
+    reader.w = w
+    stop = RecordingStop(limit=8)
+    w._stop = stop
+    with caplog.at_level(logging.INFO, logger="platescan"):
+        w._run()
+    assert stop.waits[:6] == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]      # 1 s -> 30 s, not 8 tries a second
+    assert stop.waits[6] <= 1.0 / w.max_fps                          # working again: the normal pace
+    assert reader.errors[1].startswith("frame failed: model exploded; retrying in 1s")
+    assert reader.errors[6].endswith("retrying in 30s") and w.error is None  # cleared by a good frame
+    failed = [r for r in caplog.records if "frame failed" in r.getMessage()]
+    assert len(failed) == 6 and failed[0].exc_info and not any(r.exc_info for r in failed[1:])
+    assert [r.getMessage() for r in failed[1:3]] == ["frame failed on Gate (2 in a row): model exploded",
+                                                    "frame failed on Gate (3 in a row): model exploded"]

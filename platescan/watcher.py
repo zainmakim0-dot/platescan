@@ -266,8 +266,10 @@ class Watcher:
 
     def _run(self) -> None:
         # backoff doubles (1 -> 30 s) over consecutive failures and resets only after a good frame;
-        # `got` says whether this open (or rewind) has produced a frame yet
+        # `got` says whether this open (or rewind) has produced a frame yet. `bad` counts frames in
+        # a row that failed to process; they back off the same way (bad_wait).
         cap, backoff, got, failing = None, 1.0, False, False
+        bad, bad_wait = 0, 1.0
         while not self._stop.is_set():
             if cap is None:
                 cap, got = self._open(), False
@@ -299,8 +301,18 @@ class Watcher:
             try:
                 self.process_frame(frame)
             except Exception as e:  # one bad frame must not stop the camera
-                log.exception("frame failed on %s", self.name)
-                self.error = f"frame failed: {e}"
+                bad += 1
+                if bad == 1:
+                    log.exception("frame failed on %s", self.name)
+                else:  # the traceback once, then a line with the count
+                    log.warning("frame failed on %s (%d in a row): %s", self.name, bad, e)
+                self.error = f"frame failed: {e}; retrying in {bad_wait:.0f}s"
+                self._stop.wait(bad_wait)
+                bad_wait = min(30.0, bad_wait * 2)
+                continue
+            if bad:
+                log.info("frames on %s work again after %d failed", self.name, bad)
+                bad, bad_wait, self.error = 0, 1.0, None
             spent = time.perf_counter() - t0
             self._stop.wait(max(0.0, 1.0 / self.max_fps - spent))
         if cap is not None:
