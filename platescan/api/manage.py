@@ -59,11 +59,13 @@ async def add_watch(request: Request):
     pattern = "".join(ch for ch in raw.upper() if ch.isalnum() or ch in "*?")
     if not pattern or pattern.strip("*?") == "":
         raise HTTPException(400, "Enter a plate or a pattern with at least one letter or digit.")
-    label = str_field(body, "label", "", max_len=80)
-    fuzzy = bool_field(body, "fuzzy", True)
+    # an existing rule for this pattern comes back (on again) instead of a duplicate; it keeps
+    # its label or fuzzy flag when the request leaves them out
+    label = str_field(body, "label", max_len=80) if "label" in body else None
+    fuzzy = bool_field(body, "fuzzy") if "fuzzy" in body else None
 
     def add():
-        wid = svc.store.add_watch(pattern, label, fuzzy)
+        wid = svc.store.add_or_reuse_watch(pattern, label, fuzzy)
         return _shown(svc, next(w for w in svc.store.list_watch() if w["id"] == wid))
 
     return await run_in_threadpool(add)

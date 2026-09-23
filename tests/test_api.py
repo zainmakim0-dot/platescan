@@ -852,3 +852,23 @@ def test_typed_plates_are_never_swapped_for_a_lookalike_on_the_list(app_svc):
     assert page["record"] is None and page["display"] == "RCKW38B" and page["record_id"] is None
     never = c.get("/api/plates/RCKW-388").json()
     assert never["record"]["record_id"] == "7" and never["display"] == "RCKW-388"
+
+
+def test_adding_a_watched_pattern_again_returns_its_rule_instead_of_a_duplicate(app_svc):
+    """Two rules for one pattern would send every alert twice."""
+    c, s = app_svc
+    first = c.post("/api/watchlist", json={"pattern": "AXJL595", "label": "Stolen", "fuzzy": True})
+    assert first.status_code == 200
+    rule = first.json()
+    assert c.patch(f"/api/watchlist/{rule['id']}", json={"active": False}).json()["active"] is False
+    again = c.post("/api/watchlist", json={"pattern": "axjl-595", "label": "Stolen 2", "fuzzy": False})
+    assert again.status_code == 200
+    back = again.json()
+    assert (back["id"], back["active"], back["label"], back["fuzzy"]) == (rule["id"], True, "Stolen 2", False)
+    kept = c.post("/api/watchlist", json={"pattern": "AXJL595"}).json()        # leaves label and fuzzy out
+    assert (kept["id"], kept["label"], kept["fuzzy"]) == (rule["id"], "Stolen 2", False)
+    assert [w["id"] for w in c.get("/api/watchlist").json()] == [rule["id"]]
+    other = c.post("/api/watchlist", json={"pattern": "AXJL59?"}).json()       # another pattern: a new rule
+    assert other["id"] != rule["id"] and other["label"] == "" and other["fuzzy"] is True
+    r = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()
+    assert sorted(a["watch_id"] for a in r["plates"][0]["alerts"]) == sorted([rule["id"], other["id"]])

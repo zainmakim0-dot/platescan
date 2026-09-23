@@ -387,6 +387,23 @@ class Store:
         return self._x("INSERT INTO watchlist (pattern, label, fuzzy, active, created_at) VALUES (?,?,?,1,?)",
                        (pattern.upper().strip(), label.strip(), int(fuzzy), time.time())).lastrowid
 
+    def add_or_reuse_watch(self, pattern: str, label: str | None = None, fuzzy: bool | None = None) -> int:
+        """The rule with exactly this pattern, turned back on with the label and fuzzy flag
+        given (None keeps its own), or a new rule when there is none. Two rules for one
+        pattern would send every alert twice."""
+        pattern = pattern.upper().strip()
+        with self._lock:
+            rows = self._q("SELECT id FROM watchlist WHERE pattern=? ORDER BY id LIMIT 1", (pattern,))
+            if not rows:
+                return self.add_watch(pattern, label or "", True if fuzzy is None else fuzzy)
+            fields: dict = {"active": True}
+            if label is not None:
+                fields["label"] = label.strip()
+            if fuzzy is not None:
+                fields["fuzzy"] = fuzzy
+            self.update_watch(rows[0]["id"], **fields)
+            return rows[0]["id"]
+
     def list_watch(self) -> list[dict]:
         rows = self._q("""SELECT w.*, COUNT(a.id) AS hits, MAX(e.first_seen) AS last_hit
                           FROM watchlist w LEFT JOIN alerts a ON a.watch_id=w.id LEFT JOIN events e ON e.id=a.event_id
