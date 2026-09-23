@@ -100,6 +100,11 @@
 .ov-count-alerts:has(a:focus-visible) { outline: 2px solid var(--amber); outline-offset: -2px; }
 .ov-count-alerts:hover { background: var(--tint); }
 .ov-count-alerts.is-hot .ov-num { color: var(--stop-text); }
+/* the number is the link: 40 px tall on touch without moving the row (the ::after above
+   already covers the whole cell for a mouse) */
+@media (pointer: coarse) {
+  .ov-count-alerts a.ov-num { display: inline-block; min-width: 40px; padding: 4px 0; margin: -4px 0; }
+}
 
 /* ---- layout: chart and most-seen, then latest reads and cameras ---- */
 .ov-grid {
@@ -228,6 +233,7 @@ a.ov-read:focus-visible { outline-offset: -2px; }
 .ov-alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .ov-alert-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
 .ov-alert-label .icon { width: 16px; height: 16px; color: var(--stop); }
+.ov-alert.is-possible .ov-alert-label .icon { color: var(--amber); } /* a lookalike read: a possible match */
 .v-overview .ov-alert .details { flex-direction: column; align-items: flex-start; gap: 2px; }
 .ov-alerts .ov-clear { display: flex; align-items: center; gap: 8px; }
 .ov-alerts .ov-clear .icon { color: var(--go); }

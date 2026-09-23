@@ -4,7 +4,8 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  btn, copyText, dialog, fmtDuration, fmtTime, h, icon, isTyping, modKey, pairs, pct, plateChip, sentence, swatch, toast, uid,
+  alertBadge, btn, copyText, dialog, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isTyping, likeDisplay, listBadge,
+  lookupFailed, modKey, pairs, pct, plateChip, plateHref, readChip, sentence, toast, uid, vehicleNode, watchPlate,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -16,7 +17,6 @@ const CROP_W = 120;
 const ACTIVE = new Set(['queued', 'running']);
 const VIDEO_EXT = /\.(mp4|m4v|mov|avi|mkv|webm|mpe?g|wmv|3gp)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i;
-const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
 const COUNT_WORDS = ['no', 'one', 'two', 'three'];
 
 // The server stops vehicle lookups for the session after a refusal: say so once.
@@ -25,16 +25,7 @@ let lookupWarned = false;
 const cap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const cleanKey = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const errText = err => (err && err.message ? err.message : String(err));
 const isAbort = err => Boolean(err) && err.name === 'AbortError';
-
-function fmtTs(seconds) {
-  const t = Math.max(0, Math.floor(Number(seconds) || 0));
-  const pad = n => String(n).padStart(2, '0');
-  const hr = Math.floor(t / 3600);
-  const min = Math.floor((t % 3600) / 60);
-  return hr ? `${hr}:${pad(min)}:${pad(t % 60)}` : `${pad(min)}:${pad(t % 60)}`;
-}
 
 function fmtMs(ms) {
   const v = Number(ms);
@@ -131,48 +122,27 @@ function applyEvent(read, ev) {
   return changed;
 }
 
-function vehicleText(kind, color) {
-  if (!kind && !color) return null;
-  if (!color) return cap(kind);
-  return `${cap(color)} ${kind || 'vehicle'}`;
-}
-
-function vehicleNode({ kind, color, rgb, lookup }) {
-  const text = vehicleText(kind, color);
-  const model = lookup && (lookup.make || lookup.model)
-    ? [lookup.year, lookup.make, lookup.model].filter(Boolean).join(' ') : null;
-  if (!text && !model) return h('span', { class: 'muted' }, 'Vehicle not identified');
-  return h('span', { class: 'veh' },
-    model ? h('span', { class: 'veh-model' }, model) : null,
-    text ? h('span', { class: 'veh-line' },
-      color ? swatch(rgb, color) : null, // the measured paint when known, else the named tone
-      h('span', null, text),
-      color ? h('span', { class: 'est', title: 'The colour is estimated from the paint beside the plate.' }, '(estimated)') : null)
-      : null);
-}
-
-function listNodes(list, readText) {
-  if (!list || !list.kind) return [h('span', { class: 'badge fog' }, 'Not on your list')];
+/** The list status of a read: the shared badge, plus the record's special code and id for a
+ *  plate on the list, or what was read for a plate matched to one. */
+function listNodes(read) {
+  const list = read.list;
+  const badge = listBadge(list && list.kind, read.display, read.corrected ? null : read.text);
+  if (!list || !list.kind) return [badge];
   if (list.kind === 'exact') {
-    return [
-      h('span', { class: 'badge go' }, icon('check'), 'On your list'),
-      pairs([list.code && ['Special code', list.code], list.id && ['Record', list.id]]),
-    ];
+    return [badge, pairs([list.code && ['Special code', list.code], list.id && ['Record', list.id]])];
   }
-  return [
-    h('span', { class: 'badge amber' }, `Matched to ${list.plate}`),
-    h('p', { class: 'small muted' }, `Read as ${readText}; ${differs(list.distance)}.`),
-  ];
+  return [badge, h('p', { class: 'small muted' }, `Read as ${likeDisplay(read.text, read.display)}; ${differs(list.distance)}.`)];
 }
 
-function alertNodes(alerts) {
-  const out = [];
-  for (const a of alerts) {
-    const label = a.label || REASONS[a.reason] || 'Plate alert';
-    out.push(h('span', { class: 'badge stop' }, icon('bell'), label));
-    if (a.reason === 'watchlist-possible' && a.label) out.push(h('span', { class: 'badge amber' }, 'Possible match'));
-  }
-  return out;
+/** A lookalike candidate's chip. An alternative reading is never "sure", so every tick is
+ *  dashed ("look again"), and red when the candidate scored under 80%. */
+function candidateChip(c) {
+  const display = c.display || c.plate;
+  const score = Number(c.score);
+  const conf = Number.isFinite(score) ? Math.min(score, 0.9) : 0.9;
+  const chip = plateChip({ display, chars: Array(cleanKey(display).length).fill(conf), size: 'sm' });
+  for (const t of chip.querySelectorAll('.tick')) t.removeAttribute('title'); // the score sits next to it
+  return chip;
 }
 
 // ---- the view ------------------------------------------------------------------------
@@ -358,19 +328,17 @@ export function mount(root) {
       item.status = 'done';
       if (res.lookup_error && !lookupWarned) {
         lookupWarned = true;
-        // The server says "Auto.dev: <why>"; name the service once and say what changed.
-        const [service, ...why] = String(res.lookup_error).split(': ');
-        const reason = why.length ? `${service} refused the lookup: ${sentence(why.join(': '))}` : sentence(service);
-        toast(`${reason} Vehicle lookup is off until platescan restarts.`, { kind: 'info', timeout: 9000 });
+        // Name the service once and say what changed.
+        toast(`${lookupFailed(res.lookup_error)} Vehicle lookup is off until platescan restarts.`, { kind: 'info', timeout: 9000 });
       }
     } catch (err) {
       if (disposed || isAbort(err)) return;
       item.status = 'failed';
-      item.error = errText(err);
+      item.error = sentence(errMessage(err));
       // Worth another try only when the server was unreachable or failed itself; a photo it
       // refused (cannot decode, too large) would be refused again.
       item.retry = !err || !err.status || err.status >= 500;
-      toast(`${item.name}: ${item.error}`, { kind: 'error' });
+      toast(failed(item.name, 'scan', err), { kind: 'error' });
     }
     updateItem(item);
     updateSummary();
@@ -403,8 +371,8 @@ export function mount(root) {
     if (picture) {
       if (!item.thumb || item.thumb.tagName !== 'IMG') item.thumb = h('img', { class: 'strip-thumb', src: picture, alt: '', decoding: 'async' });
     } else {
-      const failed = item.status === 'failed';
-      item.thumb = h('span', { class: ['strip-thumb none', failed ? 'failed' : null], 'aria-hidden': 'true' }, icon(failed ? 'x' : 'scan'));
+      const broken = item.status === 'failed';
+      item.thumb = h('span', { class: ['strip-thumb none', broken ? 'failed' : null], 'aria-hidden': 'true' }, icon(broken ? 'x' : 'scan'));
     }
     b.replaceChildren(...[
       item.thumb,
@@ -425,9 +393,9 @@ export function mount(root) {
       return;
     }
     const plates = photos.reduce((s, p) => s + p.reads.length, 0);
-    const failed = photos.filter(p => p.status === 'failed').length;
+    const notRead = photos.filter(p => p.status === 'failed').length;
     batchSummary.textContent = [plural(total, 'photo', 'photos'), plural(plates, 'plate', 'plates'),
-      failed ? `${failed} not read` : null].filter(Boolean).join(', ');
+      notRead ? `${notRead} not read` : null].filter(Boolean).join(', ');
   }
 
   // ---- selection -----------------------------------------------------------------------
@@ -536,7 +504,7 @@ export function mount(root) {
     }
     if (item.status === 'failed') {
       return h('div', { class: 'reads-state failed', role: 'alert' },
-        h('h3', null, 'This photo was not read'),
+        h('h3', null, 'This photo did not scan'),
         h('p', null, item.error),
         item.retry ? h('div', { class: 'actions' }, btn({
           label: 'Scan again', icon: 'scan', fn: () => { item.status = 'queued'; updateItem(item); renderStage(); updateSummary(); pump(); },
@@ -560,21 +528,20 @@ export function mount(root) {
       onFocusin: () => setHover(read.n, 'row'),
       onFocusout: e => { if (!li.contains(e.relatedTarget)) setHover(null, 'row'); },
     });
-    const keyLen = cleanKey(read.display).length;
-    const chars = Array.isArray(read.chars) && read.chars.length === keyLen ? read.chars : [];
+    const car = read.vehicle || {};
     const facts = [
-      ['Vehicle', vehicleNode({ ...(read.vehicle || {}), lookup: read.lookup })],
+      ['Vehicle', vehicleNode({ type: car.kind, color: car.color, rgb: car.rgb, lookup: read.lookup })],
       read.regionName ? ['Region', `${read.regionName} format`]
         : read.country ? ['Region', h('span', null, read.country,
           read.countryConf ? h('span', { class: 'muted' }, ` ${pct(read.countryConf)} sure`) : null)] : null,
-      ['List', h('span', { class: 'list-status' }, listNodes(read.list, read.text))],
-      read.alerts.length ? ['Alerts', h('span', { class: 'alert-badges' }, alertNodes(read.alerts))] : null,
+      ['List', h('span', { class: 'list-status' }, listNodes(read))],
+      read.alerts.length ? ['Alerts', h('span', { class: 'alert-badges' }, read.alerts.map(alertBadge))] : null,
     ].filter(Boolean);
 
     const cands = read.candidates.length ? h('details', { class: 'cands' },
       h('summary', null, icon('chevron-right'), 'Could also be'),
       h('ul', null, read.candidates.map(c => h('li', null,
-        plateChip({ display: c.display || c.plate, size: 'sm' }),
+        candidateChip(c),
         h('span', { class: 'num' }, pct(c.score)),
         c.listed ? h('span', { class: 'badge go' }, 'on your list') : null)))) : null;
 
@@ -583,7 +550,10 @@ export function mount(root) {
       h('span', { class: 'read-num', 'aria-hidden': 'true' }, String(read.n)),
       cropNode(item, read),
       h('div', { class: 'read-plate' },
-        plateChip({ display: read.display, chars, size: 'md', href: `/plates/${encodeURIComponent(read.plate)}` }),
+        readChip({
+          display: read.display, read: read.text, chars: read.chars, match: read.list && read.list.kind, corrected: read.corrected,
+          size: 'md', href: plateHref(read.plate),
+        }),
         read.corrected ? h('p', { class: 'small muted' },
           `Corrected by you. Read as ${read.original || read.text}.`) : null),
       h('div', { class: 'read-main' },
@@ -595,8 +565,11 @@ export function mount(root) {
             label: 'Correct', kind: 'sm', icon: 'edit', fn: () => openCorrect(item, read),
             attrs: { 'data-action': 'correct', disabled: !canEdit, title: canEdit ? null : 'This read was not saved, so it cannot be corrected.' },
           }),
-          btn({ label: 'Watch', kind: 'sm', icon: 'watch', fn: () => openWatch(read), attrs: { 'data-action': 'watch' } }),
-          btn({ label: 'Open history', kind: 'sm ghost', href: `/plates/${encodeURIComponent(read.plate)}`, attrs: { 'data-action': 'history' } }))),
+          btn({
+            label: 'Watch', kind: 'sm', icon: 'watch', fn: () => watchPlate({ plate: read.plate, display: read.display }),
+            attrs: { 'data-action': 'watch' },
+          }),
+          btn({ label: 'Open history', kind: 'sm ghost', href: plateHref(read.plate), attrs: { 'data-action': 'history' } }))),
       h('p', { class: 'read-conf' }, h('span', { class: 'num' }, pct(read.confidence)), h('span', null, ' sure')));
     if (overlay && overlay.item === item) overlay.rowFor.set(read.n, li);
     return li;
@@ -745,7 +718,7 @@ export function mount(root) {
       await copyText(read.display);
       toast(`Copied ${read.display}`, { kind: 'ok' });
     } catch (err) {
-      toast(errText(err), { kind: 'error' });
+      toast(sentence(errMessage(err)), { kind: 'error' });
     }
   }
 
@@ -807,7 +780,7 @@ export function mount(root) {
             try {
               ev = await send('PATCH', `/api/events/${read.eventId}`, { plate: typed });
             } catch (err) {
-              error.textContent = errText(err);
+              error.textContent = failed('The correction', 'save', err);
               error.hidden = false;
               return false;
             }
@@ -822,34 +795,6 @@ export function mount(root) {
       ],
     });
     input.select();
-  }
-
-  function openWatch(read) {
-    const labelId = uid('scan-watch-label');
-    const label = h('input', { id: labelId, placeholder: 'What is this plate?', maxlength: '80', autocomplete: 'off' });
-    const fuzzy = h('input', { type: 'checkbox', checked: true, role: 'switch' });
-    const body = [
-      h('div', { class: 'field' }, h('label', { for: labelId }, 'Label'), label,
-        h('p', { class: 'hint' }, 'The label is what the alert says, for example “Stolen” or “Neighbour’s van”.')),
-      h('div', { class: 'field' },
-        h('label', { class: 'switch' }, fuzzy, h('span', null, 'Also alert on lookalike reads')),
-        h('p', { class: 'hint' }, `A lookalike is a read that differs by one character, such as 8 for B, when ${read.display} is read in rain or at night.`)),
-    ];
-    openDialog({
-      title: `Watch ${read.display}`,
-      className: 'scan-dialog',
-      body,
-      actions: [
-        { label: 'Cancel', kind: 'ghost' },
-        {
-          label: 'Watch this plate', kind: 'primary', icon: 'watch',
-          fn: async () => {
-            await send('POST', '/api/watchlist', { pattern: read.plate, label: label.value.trim(), fuzzy: fuzzy.checked });
-            toast(`Watching ${read.display}`, { kind: 'ok' });
-          },
-        },
-      ],
-    });
   }
 
   // Alerts raised after the scan (a correction that hits a watch rule) join their row.
@@ -911,8 +856,8 @@ export function mount(root) {
     } catch (err) {
       if (disposed || isAbort(err)) return;
       v.phase = 'error';
-      v.error = errText(err);
-      toast(`${v.name}: ${v.error}`, { kind: 'error' });
+      v.error = sentence(errMessage(err));
+      toast(failed(v.name, 'upload', err), { kind: 'error' });
       renderRecent();
       if (sel && sel.v === v) renderStage();
     }
@@ -935,7 +880,7 @@ export function mount(root) {
         data = await get(`/api/videos/${v.id}`, null, { signal });
       } catch (err) {
         if (disposed || token !== pollToken || isAbort(err)) return;
-        v.pollError = errText(err);
+        v.pollError = errMessage(err);
         if (sel && sel.v === v) renderVideoBody(v);
         if (err.status !== 404) pollTimer = later(tick, POLL_MS * 3);
         return;
@@ -961,7 +906,7 @@ export function mount(root) {
       const r = await send('DELETE', `/api/videos/${v.id}`);
       toast(r && r.ok ? `Stopped reading ${v.name}` : `${v.name} had already finished`, { kind: 'info' });
     } catch (err) {
-      toast(errText(err), { kind: 'error' });
+      toast(failed(`Stopping ${v.name}`, 'work', err), { kind: 'error' });
       button.disabled = false;
     }
     if (!disposed && sel && sel.v === v) pollVideo(v);
@@ -1060,10 +1005,10 @@ export function mount(root) {
         }
       } else if (state === 'error') {
         top.push(h('div', { class: 'reads-state failed', role: 'alert' },
-          h('h3', null, 'This video was not uploaded'), h('p', null, v.error)));
+          h('h3', null, 'This video did not upload'), h('p', null, v.error)));
       } else if (state === 'failed') {
         top.push(h('div', { class: 'reads-state failed', role: 'alert' },
-          h('h3', null, 'This video could not be read'), h('p', null, job.error || 'The reader stopped without a reason.')));
+          h('h3', null, 'Reading this video did not finish'), h('p', null, sentence(job.error || 'The reader stopped without a reason.'))));
       } else if (state === 'cancelled') {
         top.push(h('p', { class: 'video-note' }));
       }
@@ -1096,7 +1041,7 @@ export function mount(root) {
     let err = v.bodyEl.querySelector('.poll-error');
     if (v.pollError) {
       if (!err) { err = h('p', { class: 'small error-text poll-error', role: 'alert' }); v.topEl.after(err); }
-      err.textContent = `Could not refresh this video: ${v.pollError}`;
+      err.textContent = failed('This video', 'refresh', v.pollError);
     } else if (err) err.remove();
 
     renderTimeline(v);
@@ -1144,22 +1089,19 @@ export function mount(root) {
 
   function timelineRow(ev, sig, arrive) {
     const display = ev.display || ev.plate;
-    const keyLen = cleanKey(display).length;
-    const chars = Array.isArray(ev.chars) && ev.chars.length === keyLen && !ev.corrected ? ev.chars : [];
-    const list = ev.match_kind ? { kind: ev.match_kind, plate: ev.display, code: ev.special_code, id: ev.record_id, distance: 1 } : null;
     const crop = ev.crop_url
       ? h('img', { class: 'read-crop', src: ev.crop_url, width: CROP_W, height: 48, alt: `Saved crop of ${display}`, loading: 'lazy', decoding: 'async' })
       : h('span', { class: 'read-crop none' }, 'No crop');
     return h('li', { class: ['tl', arrive ? 'arrive' : null], 'data-sig': sig },
-      h('time', { class: 'tl-ts num', title: 'Time in the video' }, fmtTs(ev.video_ts)),
+      h('time', { class: 'tl-ts num', title: 'Time in the video' }, fmtClock(ev.video_ts)),
       crop,
       h('div', { class: 'tl-plate' },
-        plateChip({ display, chars, size: 'md', href: `/plates/${encodeURIComponent(ev.plate)}` })),
+        readChip({
+          display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'md', href: plateHref(ev.plate),
+        })),
       h('div', { class: 'tl-facts' },
-        vehicleNode({ kind: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb }),
-        h('span', { class: 'list-status' }, list && list.kind !== 'exact'
-          ? h('span', { class: 'badge amber', title: `Read as ${ev.read}` }, `Matched to ${list.plate}`)
-          : listNodes(list, ev.read)[0])),
+        vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb }),
+        h('span', { class: 'list-status' }, listBadge(ev.match_kind, display, ev.corrected ? null : ev.read))),
       h('p', { class: 'read-conf' }, h('span', { class: 'num' }, pct(ev.confidence)), h('span', null, ' sure')));
   }
 
@@ -1225,7 +1167,7 @@ export function mount(root) {
       }
     } catch (err) {
       if (disposed || isAbort(err)) return;
-      recentNote.textContent = `Recent videos did not load: ${errText(err)}`;
+      recentNote.textContent = failed('Recent videos', 'load', err);
       recentNote.hidden = false;
     }
     renderRecent();

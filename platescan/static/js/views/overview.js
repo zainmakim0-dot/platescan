@@ -4,15 +4,16 @@
 // the page is a single welcome panel instead.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { btn, emptyState, fmtTime, h, icon, pairs, pct, plateChip, readChip, svg, timeAgo, toast } from '../ui.js';
+import {
+  alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
+  sentence, svg, timeAgo, toast, whereOf,
+} from '../ui.js';
 
 const RANGES = [
   { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
   { id: '7d', label: '7 days', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
   { id: '30d', label: '30 days', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
 ];
-const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
-const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
 const READS_LIMIT = 12;
 const CAMERA_EVERY = 3000; // stills and camera state; MJPEG would cost a decoder per tile
 const AGO_EVERY = 30000;
@@ -27,7 +28,6 @@ const H24 = /^h2[34]$/.test(CLOCK.resolvedOptions().hourCycle || '');
 
 const fmtN = n => NUM.format(Number(n) || 0);
 const plural = (n, one, many) => `${fmtN(n)} ${n === 1 ? one : many}`;
-const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
 const rangeById = id => RANGES.find(r => r.id === id) || RANGES[0];
 
 // ---- small builders ------------------------------------------------------------------
@@ -39,29 +39,17 @@ function ago(ts, cls) {
   }, timeAgo(ts));
 }
 
-function listBadge(ev) {
-  if (!ev.record_id) return h('span', { class: 'badge fog' }, 'Not on your list');
-  if (ev.match_kind && ev.match_kind !== 'exact') {
-    return h('span', { class: 'badge amber', title: ev.read ? `Read as ${ev.read}` : null }, `Matched to ${ev.display}`);
-  }
-  return h('span', { class: 'badge go' }, 'On your list');
-}
-
 function cropThumb(src, plate) {
   return h('span', { class: 'ov-crop' },
     src ? h('img', { src, alt: `Photo of plate ${plate}`, loading: 'lazy', decoding: 'async', width: 96, height: 44 })
       : h('span', { class: 'ov-crop-none', title: 'No photo kept' }, icon('plates')));
 }
 
-function sourcePair(item, cameraName) {
-  if (item.camera_id != null) return ['Camera', cameraName(item.camera_id)];
-  return ['Source', SOURCES[item.source] || item.source || 'Unknown'];
-}
-
 /** Where a read came from: "Camera <name>" as a labelled pair, else the source by itself. */
 function sourceLine(item, cameraName) {
-  if (item.camera_id != null) return pairs([sourcePair(item, cameraName)]);
-  return h('span', { class: 'ov-src' }, SOURCES[item.source] || item.source || 'Unknown source');
+  const where = whereOf(item, cameraName);
+  if (item.camera_id != null) return pairs([where]);
+  return h('span', { class: 'ov-src' }, where[1]);
 }
 
 // ---- chart maths -----------------------------------------------------------------------
@@ -214,7 +202,7 @@ export function mount(root, params = {}) {
     } catch (err) {
       if (disposed || token !== loadToken) return;
       if (state.mode === 'dash' || state.mode === 'welcome') {
-        toast(`The overview did not refresh. ${err.message}`, { kind: 'error' });
+        toast(failed('The overview', 'refresh', err), { kind: 'error' });
       } else {
         showError(err);
       }
@@ -236,7 +224,7 @@ export function mount(root, params = {}) {
       renderStats();
     } catch (err) {
       if (disposed || token !== statsToken) return;
-      if (!quiet) toast(`The counts did not load. ${err.message}`, { kind: 'error' });
+      if (!quiet) toast(failed('The counts', 'load', err), { kind: 'error' });
     } finally {
       if (!disposed && token === statsToken) setStale(false);
     }
@@ -327,7 +315,7 @@ export function mount(root, params = {}) {
     page.replaceChildren(emptyState({
       icon: 'x',
       title: 'The overview did not load',
-      body: err && err.message ? err.message : String(err),
+      body: sentence(errMessage(err)),
       action: { label: 'Try again', kind: 'primary', fn: () => { state.mode = null; loadAll(); } },
     }));
   }
@@ -626,8 +614,8 @@ export function mount(root, params = {}) {
   }
 
   function alertRow(a) {
-    const label = a.label || REASONS[a.reason] || 'Alert';
-    return h('div', { class: 'row ov-alert', 'data-alert': a.id },
+    const possible = isPossible(a.reason); // a lookalike read of a watched plate: amber, not red
+    return h('div', { class: ['row', 'ov-alert', possible && 'is-possible'], 'data-alert': a.id },
       cropThumb(a.crop_url, a.display || a.plate),
       readChip({
         display: a.display || a.plate, read: a.read, chars: a.chars, match: a.match_kind, corrected: a.corrected, size: 'sm',
@@ -635,9 +623,9 @@ export function mount(root, params = {}) {
       }),
       h('div', { class: 'details' },
         h('div', { class: 'ov-alert-head' },
-          h('span', { class: 'ov-alert-label' }, icon('bell'), label),
-          a.reason === 'watchlist-possible' ? h('span', { class: 'badge amber' }, 'Possible match') : null),
-        pairs([['Seen', ago(a.created_at || a.first_seen)], sourcePair(a, cameraName)])),
+          h('span', { class: 'ov-alert-label' }, icon('bell'), alertLabel(a)),
+          possible && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null),
+        pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)])),
       h('div', { class: 'meta' }, btn({
         label: 'Dismiss', kind: 'sm ov-dismiss', icon: 'check',
         fn: e => dismiss(a.id, e.currentTarget), attrs: { 'aria-label': `Dismiss the alert for ${a.display || a.plate}` },
@@ -659,7 +647,7 @@ export function mount(root, params = {}) {
     } catch (err) {
       if (disposed) return;
       setBusy(button, false);
-      toast(`The alert was not dismissed. ${err.message}`, { kind: 'error' });
+      toast(failed('Dismissing the alert', 'work', err), { kind: 'error' });
     }
   }
 
@@ -676,7 +664,7 @@ export function mount(root, params = {}) {
     } catch (err) {
       if (disposed) return;
       setBusy(button, false);
-      toast(`The alerts were not dismissed. ${err.message}`, { kind: 'error' });
+      toast(failed('Dismissing the alerts', 'work', err), { kind: 'error' });
     }
   }
 
@@ -719,7 +707,8 @@ export function mount(root, params = {}) {
       readChip({
         display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
       }),
-      h('div', { class: 'details' }, sourceLine(ev, cameraName), listBadge(ev)),
+      h('div', { class: 'details' }, sourceLine(ev, cameraName),
+        listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read)),
       h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
     if (arrive) row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
     return row;

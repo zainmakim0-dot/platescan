@@ -3,7 +3,8 @@
 // mount(root, params) -> cleanup.
 import { get, send } from './api.js';
 import {
-  closeDialogs, debounce, emptyState, fmtTime, h, icon, isMac, modKey, onKey, pairs, plateChip, timeAgo, toast,
+  alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fmtTime, h, icon, isMac, isPossible, modKey, onKey, pairs,
+  plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
 
 const $ = sel => document.querySelector(sel);
@@ -131,12 +132,12 @@ function markNav(name) {
   moreBtn.classList.toggle('is-current', SHEET_ROUTES.has(name));
 }
 
-function failed(err) {
+function showLoadError(err) {
   console.error(err);
   viewEl.replaceChildren(emptyState({
     icon: 'x',
     title: 'This page did not load',
-    body: `${err && err.message ? err.message : err}. Reload to try again.`,
+    body: `${sentence(errMessage(err))} Reload to try again.`,
     action: { label: 'Reload', kind: 'primary', fn: () => location.reload() },
   }));
 }
@@ -171,7 +172,7 @@ async function render({ focus = true } = {}) {
   try {
     mod = await import(`./views/${route.view}.js`);
   } catch (err) {
-    if (token === renderToken) { failed(err); viewEl.removeAttribute('aria-busy'); }
+    if (token === renderToken) { showLoadError(err); viewEl.removeAttribute('aria-busy'); }
     return;
   }
   if (token !== renderToken) return; // a newer navigation won
@@ -180,7 +181,7 @@ async function render({ focus = true } = {}) {
     const cleanup = mod.mount(viewEl, { ...params, query: new URLSearchParams(location.search) });
     unmount = typeof cleanup === 'function' ? cleanup : null;
   } catch (err) {
-    failed(err);
+    showLoadError(err);
   }
   viewEl.removeAttribute('aria-busy');
   if (focus) viewEl.focus({ preventScroll: true });
@@ -252,7 +253,7 @@ function setOnline(value) {
   online = value;
   setConn(value ? 'live' : 'reconnecting');
   bus.emit('connection', { online: value });
-  if (reconnected) { loadSettings(); refreshAlertCount(); } // catch up on what changed while away
+  if (reconnected) { loadSettings(); refreshAlertCount(); loadCameraNames(); } // catch up on what changed while away
 }
 
 function connect() {
@@ -294,13 +295,8 @@ async function loadSettings() {
   } catch { /* the connection line already says the server is unreachable */ }
 }
 
-/** The last settings the shell fetched (refreshed on every "settings" message). */
-export function getSettings() { return settings; }
-
 // ---- alerts --------------------------------------------------------------------------
 
-const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
-const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
 let openAlerts = 0;
 let alertQueue = []; // newest first; the banner shows alertQueue[0]
 const cameraNames = new Map();
@@ -322,24 +318,23 @@ async function refreshAlertCount() {
   } catch { /* keep the last count */ }
 }
 
-async function loadCameraName(id) {
-  try {
-    const cams = await get('/api/cameras');
-    for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
-  } catch { /* fall back to "Camera <id>" */ }
-  if (!cameraNames.has(id)) cameraNames.set(id, `Camera ${id}`);
-  renderBanner();
+// Camera names are loaded up front (and again after a reconnect), so the banner, a live
+// region, is written once with the name rather than rewritten, and re-read, when it arrives.
+let namesLoading = null;
+function loadCameraNames() {
+  if (!namesLoading) {
+    namesLoading = get('/api/cameras').then(cams => {
+      for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
+    }, () => { /* names fall back to "Camera <id>" */ }).finally(() => { namesLoading = null; });
+  }
+  return namesLoading;
 }
 
-function whereOf(ev) {
-  if (ev.camera_id !== undefined && ev.camera_id !== null) {
-    if (!cameraNames.has(ev.camera_id)) {
-      cameraNames.set(ev.camera_id, `Camera ${ev.camera_id}`);
-      loadCameraName(ev.camera_id);
-    }
-    return ['Camera', cameraNames.get(ev.camera_id)];
-  }
-  return ['Source', SOURCES[ev.source] || ev.source || 'Unknown'];
+/** Resolves once the name of `ev`'s camera is known, or after at most 1.5 s. */
+function cameraNameFor(ev) {
+  const id = ev && ev.camera_id;
+  if (id === null || id === undefined || cameraNames.has(id)) return Promise.resolve();
+  return Promise.race([loadCameraNames(), new Promise(resolve => { setTimeout(resolve, 1500); })]);
 }
 
 // The banner is fixed at the top of the content column, so it stays in view while the
@@ -366,23 +361,25 @@ function renderBanner({ pulse = false } = {}) {
   const test = Boolean(a.test);
   const plate = test ? '' : ev.plate || '';
   const display = ev.display || ev.plate || 'Unknown plate';
-  const label = a.label || REASONS[a.reason] || 'Plate alert';
+  const label = alertLabel(a);
+  const possible = isPossible(a.reason);
   const seen = ev.last_seen || ev.first_seen || Date.now() / 1000;
   const more = alertQueue.length - 1;
 
+  bannerEl.classList.toggle('is-possible', possible); // amber: a lookalike read of a watched plate
   bannerEl.replaceChildren(
     h('span', { class: 'alert-icon' }, icon('bell')),
     h('div', { class: 'alert-body' },
       h('div', { class: 'alert-head' },
-        plateChip({ display, chars: ev.chars, size: 'sm' }),
+        readChip({ display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm' }),
         h('strong', { class: 'alert-label' }, label),
-        a.reason === 'watchlist-possible' && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null,
+        possible && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null,
         test ? h('span', { class: 'badge fog' }, 'Test') : null),
       test ? h('p', { class: 'alert-note' }, 'Real alerts also show where and when the plate was seen.')
-        : pairs([whereOf(ev), ['Seen', fmtTime(seen)]])),
+        : pairs([whereOf(ev, cameraNames), ['Seen', fmtTime(seen)]])),
     h('div', { class: 'alert-actions' },
       plate ? h('a', {
-        class: 'btn sm primary', href: `/plates/${encodeURIComponent(plate)}`, 'data-action': 'open', onClick: () => dropAlert(a),
+        class: 'btn sm primary', href: plateHref(plate), 'data-action': 'open', onClick: () => dropAlert(a),
       }, 'Open plate') : null,
       h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss'),
       more > 0 ? h('a', { class: 'alert-more', href: '/watchlist', 'data-action': 'more' },
@@ -409,7 +406,7 @@ async function dismissAlert(a) {
   try {
     await send('POST', '/api/alerts/ack', { id: a.alert });
   } catch (err) {
-    toast(`The alert is still open: ${err.message}`, { kind: 'error' });
+    toast(failed('Dismissing the alert', 'work', err), { kind: 'error' });
   }
 }
 
@@ -435,7 +432,7 @@ for (const type of UNLOCK_EVENTS) document.addEventListener(type, unlockAudio, t
 
 /** A short two-tone chime (880 Hz then 660 Hz). Returns false when the browser has not
  *  allowed sound yet (no click or key press on the page so far). */
-export function chime() {
+function chime() {
   if (!audio || audio.state !== 'running') return false;
   const t0 = audio.currentTime + 0.02;
   [[880, 0], [660, 0.12]].forEach(([freq, offset]) => {
@@ -460,25 +457,26 @@ function notifyBrowser(a) {
   if (!settings.notify_browser || !('Notification' in window) || Notification.permission !== 'granted') return;
   const ev = a.event || {};
   const display = ev.display || ev.plate || '';
-  const title = (a.test ? 'Test alert: ' : a.reason === 'watchlist-possible' ? 'Possible match: ' : 'Plate alert: ') + display;
-  const label = a.label || REASONS[a.reason] || 'Plate alert';
-  const body = a.test ? 'Real alerts also show where and when the plate was seen.' : `${label}\n${whereOf(ev).join(': ')}`;
+  const title = (a.test ? 'Test alert: ' : isPossible(a.reason) ? 'Possible match: ' : 'Plate alert: ') + display;
+  const body = a.test ? 'Real alerts also show where and when the plate was seen.'
+    : `${alertLabel(a)}\n${whereOf(ev, cameraNames).join(': ')}`;
   try {
     const n = new Notification(title, { body, tag: `platescan-alert-${a.alert ?? 'test'}` });
     n.onclick = () => {
       window.focus();
-      if (ev.plate && !a.test) navigate(`/plates/${encodeURIComponent(ev.plate)}`);
+      if (ev.plate && !a.test) navigate(plateHref(ev.plate));
       n.close();
     };
   } catch { /* this browser only shows notifications from a service worker */ }
 }
 
-bus.on('alert', data => {
+bus.on('alert', async data => {
   if (!data || typeof data !== 'object') return;
   if (!data.test) setAlertCount(openAlerts + 1);
+  if (settings.notify_sound) chime();
+  await cameraNameFor(data.event); // a camera added since the page loaded: name it first
   alertQueue = [data, ...alertQueue].slice(0, 20);
   renderBanner({ pulse: true });
-  if (settings.notify_sound) chime();
   notifyBrowser(data);
 });
 bus.on('alerts.ack', data => {
@@ -551,8 +549,10 @@ function openSearch() {
       if (!prev || seen > prev.seen) latest.set(ev.plate, { ev, seen });
     }
     options = [...latest.values()].map(({ ev, seen }) => ({
-      href: `/plates/${encodeURIComponent(ev.plate)}`,
-      kids: [plateChip({ display: ev.display || ev.plate, chars: ev.chars, size: 'sm' }),
+      href: plateHref(ev.plate),
+      kids: [readChip({
+        display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
+      }),
         h('span', { class: 'search-meta' }, 'Last seen ', h('time', { title: fmtTime(seen) }, timeAgo(seen)))],
     }));
     options.push({
@@ -564,7 +564,7 @@ function openSearch() {
       onClick: () => go(o.href), onPointerMove: () => { if (active !== i) setActive(i); },
     }, o.kids)));
     input.setAttribute('aria-expanded', 'true');
-    status.textContent = error ? `Search is unavailable: ${error}`
+    status.textContent = error ? failed('Search', 'work', error)
       : latest.size ? '' : `No plate matches “${q}”.`;
     setActive(0);
   }
@@ -587,7 +587,7 @@ function openSearch() {
       const r = await get('/api/events', { q, limit: 8 });
       items = r && Array.isArray(r.items) ? r.items : [];
     } catch (err) {
-      error = err && err.message ? err.message : 'the server did not answer';
+      error = errMessage(err) || 'The server did not answer.';
     }
     if (mine === seq && search) show(q, items, error);
   }, 150);
@@ -679,3 +679,4 @@ render({ focus: false });
 connect();
 loadSettings();
 refreshAlertCount();
+loadCameraNames();

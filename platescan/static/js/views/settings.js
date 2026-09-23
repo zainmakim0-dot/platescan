@@ -4,7 +4,8 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  copyText, debounce, dialog, emptyState, fmtBytes, h, icon, pairs, pct, plateChip, sentence, svg, toast, uid,
+  coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
+  sentence, svg, toast, uid,
 } from '../ui.js';
 
 const SAVED_MS = 2500;
@@ -143,8 +144,8 @@ export function mount(root) {
     } catch (err) {
       if (!alive) return null;
       if (saved) saved.clear();
-      if (error) setError(error, controls, sentence(err.message));
-      else toast(sentence(err.message), { kind: 'error' });
+      if (error) setError(error, controls, failed('This setting', 'save', err));
+      else toast(failed('This setting', 'save', err), { kind: 'error' });
       return null;
     } finally {
       pending.delete(job);
@@ -303,7 +304,8 @@ export function mount(root) {
   const confSaved = savedSlot();
   const confError = errorLine();
   const confHint = h('p', { class: 's-hint', id: uid('s-hint') },
-    'Reads the scanner is less sure of are dropped. Lower keeps more plates; higher keeps fewer mistakes.');
+    'For photo scans only: a read less sure than this is dropped. Lower keeps more plates; higher keeps fewer mistakes. '
+    + 'Cameras, Live and videos confirm a plate over several frames instead.');
   const confId = uid('s-conf');
   confInput.id = confId;
   describe(confInput, confHint.id, confError.id);
@@ -394,7 +396,7 @@ export function mount(root) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Delete all history', kind: 'danger', icon: 'trash',
+          label: 'Delete all history', kind: 'danger', icon: 'trash', failed: ['Deleting the history', 'work'],
           fn: async () => {
             if (input.value.trim() !== 'DELETE') { input.focus(); return false; }
             await send('DELETE', '/api/data');
@@ -527,7 +529,7 @@ export function mount(root) {
       if (!alive) return;
       testResult.replaceChildren(...testLines(r));
     } catch (err) {
-      if (alive) testResult.replaceChildren(resultLine(false, 'Test alert', sentence(err.message)));
+      if (alive) testResult.replaceChildren(resultLine(false, 'Test alert', `Did not send: ${sentence(errMessage(err))}`));
     } finally {
       testBtn.disabled = false;
     }
@@ -545,7 +547,7 @@ export function mount(root) {
     if (!hook) lines.push(resultLine(null, 'Webhook', 'No address saved, so nothing was sent.'));
     else if (hook[0]) lines.push(resultLine(true, 'Webhook', `Delivered (${hook[1]}).`));
     // "[Errno 61] Connection refused" -> "Connection refused."
-    else lines.push(resultLine(false, 'Webhook', `Not delivered: ${sentence(String(hook[1] || '').replace(/^\[Errno -?\d+\]\s*/, ''))}`));
+    else lines.push(resultLine(false, 'Webhook', `Did not deliver: ${sentence(String(hook[1] || '').replace(/^\[Errno -?\d+\]\s*/, ''))}`));
     lines.push(r && r.macos ? resultLine(true, 'Mac', 'Notification sent.') : resultLine(null, 'Mac', 'Mac notifications are off.'));
     lines.push(resultLine(true, 'This browser', 'A test alert banner is showing at the top.'));
     return lines;
@@ -577,7 +579,7 @@ export function mount(root) {
         await copyText(text);
         toast(`Copied ${what}`, { kind: 'ok' });
       } catch (err) {
-        toast(sentence(err.message), { kind: 'error' });
+        toast(sentence(errMessage(err)), { kind: 'error' });
       }
     };
     return iconOnly
@@ -661,7 +663,7 @@ export function mount(root) {
       if (!alive) return;
       lanSig = '';
       fill(phonePanel, h('div', { class: 's-row' },
-        h('p', { class: 's-error' }, `How to reach platescan from a phone did not load: ${sentence(err.message)}`)));
+        h('p', { class: 's-error' }, failed('How to reach platescan from a phone', 'load', err))));
       return;
     }
     if (!alive || !r) return;
@@ -711,7 +713,7 @@ export function mount(root) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Replace list', kind: 'primary', icon: 'upload',
+          label: 'Replace list', kind: 'primary', icon: 'upload', failed: ['The plate list', 'upload'],
           fn: async () => {
             listResult.textContent = `Uploading ${file.name}…`;
             setError(listError, [], '');
@@ -719,9 +721,10 @@ export function mount(root) {
             try {
               r = await upload('/api/list', 'file', file);
             } catch (err) {
-              // The dialog stays open with the reason as a toast; the reason also stays by the button.
-              if (alive) { listResult.textContent = ''; setError(listError, [], sentence(err.message)); }
-              throw new Error(sentence(err.message));
+              // The dialog stays open and says why in its footer; the reason also stays by the
+              // Replace button once the dialog is closed.
+              if (alive) { listResult.textContent = ''; setError(listError, [], failed('The plate list', 'upload', err)); }
+              throw err;
             }
             if (!alive) return undefined;
             renderList(r);
@@ -744,20 +747,27 @@ export function mount(root) {
 
   // ---- vehicle lookup ----------------------------------------------------------------
   const lookupStatus = h('p', { class: 's-lookup' });
+  const lookupError = h('p', { class: 's-error', hidden: true });
   const lookupHint = h('p', { class: 's-hint' });
   function renderLookup(v) {
     const name = (v && v.provider) || null; // the service's own name, such as Auto.dev
+    // Why the service refused (a key or plan it would not accept), when it has this session.
+    const refused = v && typeof v.error === 'string' && v.error.trim() ? v.error.trim() : null;
     fill(lookupStatus,
-      h('span', { class: `dot ${name ? 'go' : 'fog'}` }),
+      h('span', { class: `dot ${name ? 'go' : refused ? 'stop' : 'fog'}` }),
       h('span', { class: 's-lookup-name' }, name || 'Off'),
       name ? h('span', { class: 'muted' }, 'Looks up make and model for plates in photos you scan on the Scan page. The results show there and are not saved to your history.') : null);
+    lookupError.textContent = refused ? lookupFailed(refused) : '';
+    lookupError.hidden = !refused;
     // The "how to turn it on" steps only make sense while it is off.
     lookupHint.textContent = name
       ? `If ${name} refuses the key or the plan, lookup turns off until platescan restarts.`
-      : 'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.';
+      : refused
+        ? 'Lookup is off until platescan restarts. Check the key and the plan with the service, then restart platescan.'
+        : 'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.';
   }
   const lookup = group('lookup', 'Vehicle lookup', 'Make and model from an online service.',
-    h('div', { class: 's-row' }, lookupStatus, lookupHint));
+    h('div', { class: 's-row' }, lookupStatus, lookupError, lookupHint));
 
   // ---- data export -------------------------------------------------------------------
   const exportsGroup = group('export', 'Data export', 'Your history as files.',
@@ -786,7 +796,7 @@ export function mount(root) {
         h('div', null, h('dt', null, 'Photo scans'), h('dd', null, list(models.photo))),
         h('div', null, h('dt', null, 'Cameras and videos'), h('dd', null, list(models.frame)))));
     } catch (err) {
-      if (alive) aboutBody.replaceChildren(h('p', { class: 's-error' }, `Version details did not load: ${err.message}`));
+      if (alive) aboutBody.replaceChildren(h('p', { class: 's-error' }, failed('Version details', 'load', err)));
     }
   }
 
@@ -817,7 +827,7 @@ export function mount(root) {
       if (!alive || built) return;
       view.replaceChildren(emptyState({
         icon: 'settings', title: 'Settings did not load',
-        body: sentence(err.message),
+        body: sentence(errMessage(err)),
         action: { label: 'Try again', kind: 'primary', fn: loadSettings },
       }));
     }
@@ -828,7 +838,7 @@ export function mount(root) {
       const r = await get('/api/list', null, opts);
       if (alive) renderList(r);
     } catch (err) {
-      if (alive) listSummary.replaceChildren(h('p', { class: 's-error' }, `The plate list did not load: ${err.message}`));
+      if (alive) listSummary.replaceChildren(h('p', { class: 's-error' }, failed('The plate list', 'load', err)));
     }
   }
 
@@ -838,7 +848,9 @@ export function mount(root) {
   loadLan();
 
   const refresh = debounce(loadSettings, 250);
-  const refreshUsage = debounce(loadSettings, 3000); // new sightings grow the database
+  // New sightings grow the database. A coalesce, not a debounce: a camera sends sightings
+  // steadily, and a debounce that restarts on each one would never fire.
+  const refreshUsage = coalesce(loadSettings, 3000);
   offs.push(
     bus.on('settings', () => refresh()),
     bus.on('data.cleared', () => refresh()),

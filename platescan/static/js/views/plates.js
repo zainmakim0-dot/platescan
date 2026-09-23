@@ -6,74 +6,15 @@
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import {
-  alertBadge, debounce, emptyState, fmtDuration, fmtTime, h, icon, pct, readChip, sentence, swatch, timeAgo, uid,
+  alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
+  plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
 } from '../ui.js';
 
 // ---- helpers shared with the plate detail view (plate.js imports these) -------------
 
-export const SOURCE_NAMES = { photo: 'Photo scan', live: 'Live camera', camera: 'Camera', video: 'Video' };
-export const DIRECTIONS = {
-  parked: 'Parked', approaching: 'Approaching', leaving: 'Leaving',
-  'left-to-right': 'Left to right', 'right-to-left': 'Right to left',
-};
-const cap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
-
-/** Letters and digits only, upper case: the key the server files a plate under. */
-export function plateKey(text) {
-  return String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-
-/** An ISO timestamp for a <time datetime>, or null when the time is unusable. */
-export function isoTime(ts) {
-  const d = new Date(Number(ts) * 1000);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-export function plateHref(plate) {
-  return `/plates/${encodeURIComponent(plate)}`;
-}
-
-/** "Gray car", "Car", "Gray vehicle", or '' when nothing is known. */
-export function vehicleText(type, color) {
-  if (!type && !color) return '';
-  if (!type) return `${cap(color)} vehicle`;
-  return color ? `${cap(color)} ${type}` : cap(type);
-}
-
-/** A swatch plus the words, or a muted "Not identified". The swatch is the measured paint
- *  (`rgb`, [r, g, b]) when the sighting has it, else the shell's tone for the colour's name. */
-export function vehicleNode(type, color, rgb) {
-  const text = vehicleText(type, color);
-  if (!text) return h('span', { class: 'muted' }, 'Not identified');
-  return h('span', { class: 'ps-vehicle' }, color ? swatch(rgb, color) : null, text);
-}
-
+/** Time in view is measured for cameras, Live and videos, not for photos. */
 export function hasDwell(ev) {
   return ev && ['camera', 'live', 'video'].includes(ev.source);
-}
-
-/** Where a sighting came from: the camera's name, else the kind of source. */
-export function whereOf(ev, cameraNames) {
-  if (ev.camera_id !== null && ev.camera_id !== undefined) {
-    return ['Camera', (cameraNames && cameraNames.get(ev.camera_id)) || `Camera ${ev.camera_id}`];
-  }
-  return ['Source', SOURCE_NAMES[ev.source] || cap(ev.source) || 'Unknown'];
-}
-
-/** The list status as a badge: on your list, a near match, or not on your list. */
-export function listBadge(ev) {
-  if (!ev.record_id) return h('span', { class: 'badge fog' }, 'Not on your list');
-  if (ev.match_kind && ev.match_kind !== 'exact') return h('span', { class: 'badge amber' }, 'Near match');
-  return h('span', { class: 'badge go' }, 'On your list');
-}
-
-/** Run fn once, ms after the first of a burst of calls. Unlike a debounce, a steady stream
- *  of calls cannot postpone it forever. Has .cancel(). */
-export function coalesce(fn, ms) {
-  let t = null;
-  const c = () => { if (t === null) t = setTimeout(() => { t = null; fn(); }, ms); };
-  c.cancel = () => { clearTimeout(t); t = null; };
-  return c;
 }
 
 /** A muted dash for a cell or value that does not apply. */
@@ -93,10 +34,10 @@ export async function loadCameraNames(signal) {
 // ---- filter state <-> URL -----------------------------------------------------------
 
 const PRESETS = [['today', 'Today'], ['24h', '24 h'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All'], ['custom', 'Custom']];
-const SOURCES = [['', 'All'], ['photo', 'Photos'], ['live', 'Live'], ['camera', 'Cameras'], ['video', 'Videos']];
+const SOURCE_FILTERS = [['', 'All'], ['photo', 'Photos'], ['live', 'Live'], ['camera', 'Cameras'], ['video', 'Videos']];
 const LISTS = [['', 'All'], ['1', 'On your list'], ['0', 'Not on your list']];
 const PRESET_KEYS = new Set(PRESETS.map(p => p[0]));
-const SOURCE_KEYS = new Set(SOURCES.map(s => s[0]).filter(Boolean));
+const SOURCE_KEYS = new Set(SOURCE_FILTERS.map(s => s[0]).filter(Boolean));
 const CAMERA_SOURCES = new Set(['', 'camera']); // a camera filter only makes sense for these
 const PAGE_SIZE = 50;
 const DAY = 86400;
@@ -221,7 +162,7 @@ export function mount(root, params) {
   const customBox = h('div', { class: 'pl-custom', hidden: state.range !== 'custom' },
     h('label', { class: 'pl-mini' }, h('span', null, 'From'), fromInput),
     h('label', { class: 'pl-mini' }, h('span', null, 'To'), toInput));
-  const sourceSel = h('select', { value: state.source }, SOURCES.map(([v, l]) => h('option', { value: v }, l)));
+  const sourceSel = h('select', { value: state.source }, SOURCE_FILTERS.map(([v, l]) => h('option', { value: v }, l)));
   const cameraSel = h('select', null);
   const cameraField = h('label', { class: 'pl-mini' }, h('span', null, 'Camera'), cameraSel);
   const listSel = h('select', { value: state.listed }, LISTS.map(([v, l]) => h('option', { value: v }, l)));
@@ -259,7 +200,9 @@ export function mount(root, params) {
   // -- results --
   const countText = h('span', null, ' ');
   const count = h('h2', { id: ids.count, class: 'pl-count' }, countText);
-  const status = h('p', { class: 'sr-only', role: 'status' }); // announces each result count
+  // Says the result count after a change of filters or page; rows arriving live update the
+  // count heading but are not read out.
+  const status = h('p', { class: 'sr-only', role: 'status' });
   const csv = h('a', { class: 'btn sm ghost', download: 'platescan-events.csv', href: '/api/events.csv' }, icon('download'), 'Download CSV');
   const jsonl = h('a', { class: 'btn sm ghost', download: 'platescan-events.jsonl', href: '/api/events.jsonl' }, icon('download'), 'Download JSONL');
   const exportsBox = h('div', { class: 'pl-exports' }, csv, jsonl);
@@ -387,7 +330,11 @@ export function mount(root, params) {
     });
     chip.tabIndex = -1; // the row is the tab stop; the link still works with a mouse or a middle click
     const [, where] = whereOf(ev, cameraNames);
-    return h('tr', { class: ['pl-hit', arrived && 'arrive'], tabindex: 0, 'data-id': ev.id, 'data-href': href },
+    const display = ev.display || ev.plate;
+    return h('tr', {
+      class: ['pl-hit', arrived && 'arrive'], tabindex: 0, 'data-id': ev.id, 'data-href': href,
+      'aria-label': `Open ${display}, seen ${fmtTime(ev.first_seen)}`,
+    },
       h('td', { class: 'c-crop' }, ev.crop_url
         ? h('img', { class: 'pl-crop', src: ev.crop_url, alt: '', loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'pl-crop pl-crop-none', title: 'No crop saved' })),
@@ -396,10 +343,11 @@ export function mount(root, params) {
         h('time', { datetime: isoTime(ev.first_seen) }, fmtTime(ev.first_seen)),
         h('span', { class: 'pl-ago' }, timeAgo(ev.first_seen))),
       h('td', { class: 'c-where' }, where, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined
-        ? h('span', { class: 'pl-ago' }, `at ${clock(ev.video_ts)}`) : null),
+        ? h('span', { class: 'pl-ago' }, `at ${fmtClock(ev.video_ts)}`) : null),
       h('td', { class: 'num' }, hasDwell(ev) ? fmtDuration(ev.dwell) : none('Not measured for photos')),
-      h('td', null, vehicleNode(ev.vehicle_type, ev.vehicle_color, ev.vehicle_rgb)),
-      h('td', null, h('span', { class: 'badges' }, listBadge(ev), alertBadge(ev))),
+      h('td', null, vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })),
+      h('td', null, h('span', { class: 'badges' },
+        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alertBadge(ev))),
       h('td', { class: 'num' }, pct(ev.confidence)));
   }
 
@@ -424,7 +372,7 @@ export function mount(root, params) {
   }
 
   // -- rendering --
-  function renderResults(r, anyData, { arrivedFrom } = {}) {
+  function renderResults(r, anyData, { arrivedFrom, announce = true } = {}) {
     const items = Array.isArray(r.items) ? r.items : [];
     const total = Number(r.total) || 0;
     const active = filtersActive(state);
@@ -458,14 +406,14 @@ export function mount(root, params) {
           ],
         }));
       countText.textContent = anyData ? 'No sightings' : 'Nothing read yet';
-      status.textContent = anyData ? 'No sightings match these filters' : 'Nothing read yet';
+      if (announce) status.textContent = anyData ? 'No sightings match these filters' : 'Nothing read yet';
       return;
     }
 
     const first = (state.page - 1) * state.limit + 1;
     const last = first + items.length - 1;
     range.textContent = `${first.toLocaleString()}–${last.toLocaleString()} of ${total.toLocaleString()}`;
-    status.textContent = total > items.length ? `${countText.textContent}, showing ${range.textContent}` : countText.textContent;
+    if (announce) status.textContent = total > items.length ? `${countText.textContent}, showing ${range.textContent}` : countText.textContent;
     prev.disabled = state.page <= 1;
     next.disabled = last >= total;
     pager.hidden = total <= state.limit && state.page === 1;
@@ -483,7 +431,7 @@ export function mount(root, params) {
     shown = new Map();
     body.replaceChildren(emptyState({
       icon: 'x', title: 'Sightings did not load',
-      body: sentence(err && err.message ? err.message : err),
+      body: sentence(errMessage(err)),
       action: { label: 'Try again', fn: () => load(), kind: 'primary' },
     }));
   }
@@ -514,7 +462,7 @@ export function mount(root, params) {
         anyData = Boolean(all && all.total);
       }
       const before = arrived ? new Set(shown.keys()) : null;
-      renderResults({ items, total }, anyData, { arrivedFrom: before && before.size ? before : null });
+      renderResults({ items, total }, anyData, { arrivedFrom: before && before.size ? before : null, announce: !arrived });
       if (top) table.scrollTop = 0;
     } catch (err) {
       if (!alive || mine !== seq) return;
@@ -569,13 +517,4 @@ export function mount(root, params) {
     if (loadCtl) loadCtl.abort();
     life.abort();
   };
-}
-
-/** Seconds into a clip as m:ss (or h:mm:ss). */
-export function clock(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  const hh = Math.floor(s / 3600);
-  const mm = Math.floor((s % 3600) / 60);
-  const ss = String(s % 60).padStart(2, '0');
-  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }

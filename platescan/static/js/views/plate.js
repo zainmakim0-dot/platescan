@@ -5,13 +5,11 @@
 import { get, send } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
 import {
-  alertBadge, dialog, emptyState, fmtDate, fmtDuration, fmtTime, h, icon, pairs, pct, plateChip, readChip, sentence, timeAgo,
-  toast, uid,
+  DIRECTIONS, alertBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
+  isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
+  watchPlate, whereOf,
 } from '../ui.js';
-import {
-  DIRECTIONS, clock, coalesce, hasDwell, isoTime as iso, listBadge, loadCameraNames, none, plateHref, plateKey, vehicleNode,
-  whereOf,
-} from './plates.js';
+import { hasDwell, loadCameraNames, none } from './plates.js';
 
 const STATUS_BADGES = { expired: ['amber', 'Registration expired'], flagged: ['stop', 'Flagged'] };
 
@@ -46,41 +44,6 @@ function latestRgb(s) {
 
 const TIME_OF_DAY = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const timeOfDay = ts => (iso(ts) ? TIME_OF_DAY.format(new Date(ts * 1000)) : '');
-
-/** The watch dialog, the same one Scan uses: a label and the lookalike switch. */
-export function openWatchDialog({ plate, display, onDone, onClose }) {
-  const labelId = uid('watch-label');
-  const label = h('input', { id: labelId, type: 'text', placeholder: 'What is this plate?', maxlength: 80, autocomplete: 'off' });
-  const fuzzy = h('input', { type: 'checkbox', role: 'switch', checked: true });
-  dialog({
-    title: `Watch ${display}`,
-    onClose,
-    body: [
-      h('p', null, 'You get an alert every time a scan or a camera reads this plate.'),
-      h('div', { class: 'field' }, h('label', { for: labelId }, 'Label'), label),
-      h('label', { class: 'switch' }, fuzzy, h('span', null, 'Also alert on lookalike reads')),
-    ],
-    actions: [
-      { label: 'Cancel' },
-      {
-        label: 'Watch this plate', kind: 'primary', icon: 'watch',
-        fn: async () => {
-          const body = { label: label.value.trim(), fuzzy: fuzzy.checked };
-          // Re-watching a plate turns its stopped rule back on instead of adding a duplicate.
-          let old = null;
-          try {
-            const rules = await get('/api/watchlist');
-            old = (Array.isArray(rules) ? rules : []).find(r => !r.active && r.pattern === plate) || null;
-          } catch { /* add a new rule */ }
-          if (old) await send('PATCH', `/api/watchlist/${old.id}`, { ...body, active: true });
-          else await send('POST', '/api/watchlist', { pattern: plate, ...body });
-          toast(`Watching ${display}`, { kind: 'ok' });
-          if (onDone) setTimeout(onDone, 0);
-        },
-      },
-    ],
-  });
-}
 
 export function mount(root, params) {
   const key = plateKey(params.plate);
@@ -146,7 +109,7 @@ export function mount(root, params) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Save', kind: 'primary', icon: 'check',
+          label: 'Save', kind: 'primary', icon: 'check', failed: ['The correction', 'save'],
           fn: async () => {
             const next = plateKey(input.value);
             if (!next || next.length > 10) {
@@ -186,7 +149,7 @@ export function mount(root, params) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Save note', kind: 'primary', icon: 'check',
+          label: 'Save note', kind: 'primary', icon: 'check', failed: ['The note', 'save'],
           fn: async () => {
             const note = text.value.trim();
             if (note === (ev.note || '')) return true;
@@ -209,7 +172,7 @@ export function mount(root, params) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Delete sighting', kind: 'danger', icon: 'trash',
+          label: 'Delete sighting', kind: 'danger', icon: 'trash', failed: ['Deleting the sighting', 'work'],
           fn: async () => {
             const last = lastSighting();
             await send('DELETE', `/api/events/${ev.id}`);
@@ -226,7 +189,7 @@ export function mount(root, params) {
     try {
       await send('PATCH', `/api/watchlist/${rule.id}`, { active: false });
     } catch (err) {
-      toast(`Still watching: ${err.message}`, { kind: 'error' });
+      toast(failed('Stopping the watch', 'work', err), { kind: 'error' });
       return;
     }
     const what = rule.pattern === key ? displayName() : `pattern ${rule.pattern}`;
@@ -236,7 +199,7 @@ export function mount(root, params) {
         label: 'Undo',
         fn: async () => {
           try { await send('PATCH', `/api/watchlist/${rule.id}`, { active: true }); } catch (err) {
-            toast(`Not watching: ${err.message}`, { kind: 'error' });
+            toast(failed('Undo', 'work', err), { kind: 'error' });
           }
           if (alive) reload('watch');
         },
@@ -246,7 +209,7 @@ export function mount(root, params) {
   }
 
   function watch() {
-    openWatchDialog({
+    watchPlate({
       plate: key, display: displayName(), onDone: () => { if (alive) reload('watch'); }, onClose: refocus('watch'),
     });
   }
@@ -368,7 +331,7 @@ export function mount(root, params) {
   function vehiclePanel(s) {
     return h('section', { class: 'pd-side-part', 'aria-label': 'Vehicle' },
       h('h2', null, 'Vehicle'),
-      h('p', null, vehicleNode(s.vehicle_type, s.vehicle_color, latestRgb(s))),
+      h('p', null, vehicleNode({ type: s.vehicle_type, color: s.vehicle_color, rgb: latestRgb(s) })),
       s.vehicle_type || s.vehicle_color ? h('p', { class: 'hint' }, 'Estimated from the latest sighting that showed it.') : null);
   }
 
@@ -376,11 +339,12 @@ export function mount(root, params) {
     const [whereKey, where] = whereOf(ev, cameraNames);
     const when = fmtTime(ev.first_seen);
     const facts = [
-      [whereKey, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined ? `${where}, at ${clock(ev.video_ts)}` : where],
+      [whereKey, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined ? `${where}, at ${fmtClock(ev.video_ts)}` : where],
       hasDwell(ev) ? ['Time in view', fmtDuration(ev.dwell) || '0 s'] : null,
       ev.direction ? ['Direction', DIRECTIONS[ev.direction] || ev.direction] : null,
       ['Confidence', pct(ev.confidence)],
-      ev.vehicle_type || ev.vehicle_color ? ['Vehicle', vehicleNode(ev.vehicle_type, ev.vehicle_color, ev.vehicle_rgb)] : null,
+      ev.vehicle_type || ev.vehicle_color
+        ? ['Vehicle', vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })] : null,
     ];
     return h('li', { class: 'pd-entry', id: `sighting-${ev.id}` },
       h('div', { class: 'pd-when' },
@@ -399,7 +363,7 @@ export function mount(root, params) {
             display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected,
             size: 'sm',
           }),
-          listBadge(ev), alertBadge(ev)),
+          listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read), alertBadge(ev)),
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
         ev.note ? h('p', { class: 'pd-note' }, h('span', { class: 'pd-note-label' }, 'Note'), ' ', ev.note) : null,
@@ -500,7 +464,7 @@ export function mount(root, params) {
   function renderError(err) {
     view.replaceChildren(emptyState({
       icon: 'x', title: `${key} did not load`,
-      body: sentence(err && err.message ? err.message : err),
+      body: sentence(errMessage(err)),
       action: { label: 'Try again', kind: 'primary', fn: () => load() },
     }));
   }

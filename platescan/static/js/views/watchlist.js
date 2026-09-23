@@ -2,14 +2,11 @@
 // history of every alert with its photo.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { debounce, dialog, emptyState, fmtTime, h, icon, pairs, plateChip, readChip, sentence, timeAgo, toast, uid } from '../ui.js';
+import {
+  REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, saveWatch,
+  timeAgo, toast, uid, whereOf,
+} from '../ui.js';
 
-const REASONS = {
-  watchlist: { text: 'Watchlist', tone: 'stop' },
-  'watchlist-possible': { text: 'Possible match', tone: 'amber' },
-  unlisted: { text: 'Not on your list', tone: 'stop' },
-};
-const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
 const ALERT_LIMIT = 100; // the server's default page for GET /api/alerts
 const WILDCARD = /[*?]/;
 
@@ -58,7 +55,6 @@ export function mount(root) {
   let alertsError = null;
   let listCount = null;
   const cameraNames = new Map();
-  let camerasLoaded = false;
   const dialogs = new Set();
   const timers = new Set();
   const offs = [];
@@ -111,14 +107,17 @@ export function mount(root) {
       patternInput.focus();
       return;
     }
-    if (rules && rules.some(r => r.pattern === key)) {
-      setPatternError(`${key} is already on your watchlist.`);
+    // One rule per pattern: a watched one says so, and a paused one is turned back on with
+    // this label and lookalike choice (the server does the same for a duplicate it is sent).
+    const existing = (rules || []).find(r => r.pattern === key) || null;
+    if (existing && existing.active) {
+      setPatternError(`Already watching ${shown(existing)}.`);
       patternInput.focus();
       return;
     }
     addBtn.disabled = true;
     try {
-      const rule = await send('POST', '/api/watchlist', { pattern: key, label: labelInput.value.trim(), fuzzy: fuzzyInput.checked });
+      const rule = await saveWatch({ pattern: key, label: labelInput.value.trim(), fuzzy: fuzzyInput.checked, rule: existing });
       if (!alive) return;
       rules = [rule, ...(rules || []).filter(r => r.id !== rule.id)];
       rulesError = null;
@@ -127,10 +126,10 @@ export function mount(root) {
       labelInput.value = '';
       fuzzyInput.checked = true;
       setPatternError('');
-      formStatus.textContent = `Added ${shown(rule)} to your watchlist.`;
+      formStatus.textContent = existing ? `Watching ${shown(rule)} again.` : `Added ${shown(rule)} to your watchlist.`;
       patternInput.focus();
     } catch (err) {
-      if (alive) { setPatternError(sentence(err.message)); patternInput.focus(); }
+      if (alive) { setPatternError(failed('The rule', 'save', err)); patternInput.focus(); }
     } finally {
       addBtn.disabled = false;
     }
@@ -184,7 +183,7 @@ export function mount(root) {
     } catch (err) {
       if (!alive) return;
       if (unlistedConfirmed === null) unlistedConfirmed = !want;
-      unlistedError.textContent = sentence(err.message);
+      unlistedError.textContent = failed('This setting', 'save', err);
     } finally {
       release();
     }
@@ -215,7 +214,7 @@ export function mount(root) {
       Object.assign(rule, updated);
     } catch (err) {
       if (!alive) return;
-      toast(`${shown(rule)} was not changed: ${err.message}`, { kind: 'error' });
+      toast(failed(`The rule for ${shown(rule)}`, 'save', err), { kind: 'error' });
     } finally {
       release();
     }
@@ -249,7 +248,7 @@ export function mount(root) {
       actions: [
         { label: 'Cancel' },
         {
-          label: 'Delete rule', kind: 'danger', icon: 'trash',
+          label: 'Delete rule', kind: 'danger', icon: 'trash', failed: ['Deleting the rule', 'work'],
           fn: async ({ close }) => {
             await send('DELETE', `/api/watchlist/${rule.id}`);
             if (!alive) return;
@@ -295,7 +294,7 @@ export function mount(root) {
       if (rules === null && rulesError) {
         rulesCount.textContent = '';
         rulesBody.replaceChildren(h('div', { class: 'wl-error' },
-          h('p', null, `Your watchlist did not load: ${rulesError}`),
+          h('p', null, failed('Your watchlist', 'load', rulesError)),
           h('button', { type: 'button', class: 'btn sm', onClick: loadRules }, 'Try again')));
         return;
       }
@@ -303,7 +302,7 @@ export function mount(root) {
       rulesCount.textContent = rules.length ? String(rules.length) : '';
       if (!rules.length) {
         rulesBody.replaceChildren(emptyState({
-          icon: 'watch', title: 'No plates watched',
+          icon: 'watch', title: 'No plates watched', level: 3,
           body: 'Add a plate, or a pattern like AXJL*, to hear about it the moment it is read.',
         }));
         return;
@@ -331,8 +330,8 @@ export function mount(root) {
       rulesError = null;
     } catch (err) {
       if (!alive || mine !== rulesSeq) return;
-      rulesError = err.message;
-      if (rules !== null) { toast(`The watchlist did not refresh: ${err.message}`, { kind: 'error' }); return; }
+      rulesError = err;
+      if (rules !== null) { toast(failed('The watchlist', 'refresh', err), { kind: 'error' }); return; }
     }
     renderRules();
   }
@@ -356,22 +355,17 @@ export function mount(root) {
       for (const a of alerts) if (id === undefined || a.id === id) a.acked = true;
       renderAlerts();
     } catch (err) {
-      if (alive) toast(`The alert${id === undefined ? 's are' : ' is'} still open: ${err.message}`, { kind: 'error' });
+      if (alive) toast(failed(id === undefined ? 'Dismissing the alerts' : 'Dismissing the alert', 'work', err), { kind: 'error' });
     }
   }
 
   dismissAllBtn.addEventListener('click', () => ack(undefined));
 
-  function whereOf(a) {
-    if (a.camera_id !== null && a.camera_id !== undefined) {
-      if (!camerasLoaded) loadCameras();
-      return ['Camera', cameraNames.get(a.camera_id) || `Camera ${a.camera_id}`];
-    }
-    return ['Source', SOURCES[a.source] || a.source || 'Unknown'];
-  }
-
   function alertRow(a) {
-    const reason = REASONS[a.reason] || { text: a.reason || 'Alert', tone: 'fog' };
+    // The reason's own words; a lookalike read (a possible match) is amber, other alerts red.
+    const reason = REASONS[a.reason]
+      ? { text: REASONS[a.reason], tone: isPossible(a.reason) ? 'amber' : 'stop' }
+      : { text: a.reason || 'Alert', tone: 'fog' };
     const display = a.display || a.plate || '';
     const seen = a.created_at || a.first_seen;
     const label = a.label || (a.watch_id !== null && a.watch_id !== undefined && !a.pattern ? 'Deleted rule' : null);
@@ -380,7 +374,7 @@ export function mount(root) {
       const rule = (rules || []).find(r => r.pattern === a.pattern);
       info.push(['Rule', rule ? shown(rule) : a.pattern]);
     }
-    info.push(whereOf(a));
+    info.push(whereOf(a, cameraNames));
     return h('li', { class: ['wl-alert', a.acked ? 'is-dismissed' : 'is-open'] },
       a.crop_url
         ? h('img', { class: 'wl-crop', src: a.crop_url, alt: `Photo of plate ${display}`, loading: 'lazy', decoding: 'async' })
@@ -388,7 +382,7 @@ export function mount(root) {
       h('div', { class: 'wl-alert-plate' },
         readChip({
           display, read: a.read, chars: a.chars, match: a.match_kind, corrected: a.corrected, size: 'sm',
-          href: a.plate ? `/plates/${encodeURIComponent(a.plate)}` : undefined,
+          href: a.plate ? plateHref(a.plate) : undefined,
         })),
       h('div', { class: 'wl-alert-what' },
         h('div', { class: 'wl-alert-title' },
@@ -415,7 +409,7 @@ export function mount(root) {
         dismissAllBtn.disabled = true;
         dismissAllBtn.hidden = true;
         alertsBody.replaceChildren(h('div', { class: 'wl-error' },
-          h('p', null, `Alerts did not load: ${alertsError}`),
+          h('p', null, failed('Alerts', 'load', alertsError)),
           h('button', { type: 'button', class: 'btn sm', onClick: loadAlerts }, 'Try again')));
         return;
       }
@@ -426,7 +420,7 @@ export function mount(root) {
       dismissAllBtn.hidden = alerts.length === 0;
       if (!alerts.length) {
         alertsBody.replaceChildren(emptyState({
-          icon: 'bell', title: 'No alerts yet',
+          icon: 'bell', title: 'No alerts yet', level: 3,
           body: 'When a watched plate is read, the alert shows here with its photo.',
         }));
         return;
@@ -445,19 +439,19 @@ export function mount(root) {
       alertsError = null;
     } catch (err) {
       if (!alive || mine !== alertsSeq) return;
-      alertsError = err.message;
-      if (alerts !== null) { toast(`Alerts did not refresh: ${err.message}`, { kind: 'error' }); return; }
+      alertsError = err;
+      if (alerts !== null) { toast(failed('Alerts', 'refresh', err), { kind: 'error' }); return; }
     }
     renderAlerts();
   }
 
+  // Loaded with the page; the alert rows are redrawn with the names only when one needs them.
   async function loadCameras() {
-    camerasLoaded = true;
     try {
       const cams = await get('/api/cameras', null, opts);
       if (!alive) return;
       for (const c of Array.isArray(cams) ? cams : []) cameraNames.set(c.id, c.name);
-      renderAlerts();
+      if ((alerts || []).some(a => a.camera_id !== null && a.camera_id !== undefined)) renderAlerts();
     } catch { /* keep "Camera <id>" */ }
   }
 
@@ -472,7 +466,7 @@ export function mount(root) {
       }
       unlistedInput.disabled = false;
     } catch (err) {
-      if (alive && unlistedInput.disabled) unlistedError.textContent = `This setting did not load: ${err.message}`;
+      if (alive && unlistedInput.disabled) unlistedError.textContent = failed('This setting', 'load', err);
     }
   }
 
@@ -494,6 +488,7 @@ export function mount(root) {
 
   loadRules();
   loadAlerts();
+  loadCameras();
   loadSettings();
   loadList();
 

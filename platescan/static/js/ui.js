@@ -1,6 +1,11 @@
-// DOM helpers, the icon set, the plate chip, formatters and small UI parts.
-// Every node is built with createElement and text nodes: server and user text is never
-// parsed as markup.
+// DOM helpers, the icon set, the plate chip, formatters and small UI parts, plus the words
+// every view shares (sources, directions, alert reasons, list and vehicle wording) and the
+// one watch dialog. Every node is built with createElement and text nodes: server and user
+// text is never parsed as markup.
+
+// api.js imports toast() from here, so the two modules import each other. That is safe:
+// neither calls the other while it is being loaded, only later, from inside functions.
+import { get, send } from './api.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Set as DOM properties (after children, so a <select> already has its options).
@@ -111,6 +116,12 @@ export function icon(name) {
 const SEPARATORS = new Set(['-', ' ']);
 const plateKeyOf = text => String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+/** Letters and digits only, upper case: the key the server files a plate under. */
+export const plateKey = plateKeyOf;
+
+/** The address of a plate's page. */
+export const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
+
 /** The lane marking under one character of a plate: 'sure', 'maybe' or 'unsure'.
  *  `g` is {conf, read, near} (see glyphsOf; plateChip passes just {conf}):
  *  - a confidence of 0.95 or more is sure, 0.80 or more maybe (look again), less unsure;
@@ -148,7 +159,10 @@ export function plateChip({ display, chars = [], size = 'md', href, title } = {}
   const attrs = { class: `plate ${size}`, 'aria-label': `Plate ${text}`, title, style: { '--n': glyphs.length || 1 } };
   const kids = [h('span', { class: 'plate-text', 'aria-hidden': 'true' }, letters),
     h('span', { class: 'ticks', 'aria-hidden': 'true' }, ticks)];
-  return href ? h('a', { ...attrs, href }, kids) : h('span', { ...attrs, role: 'img' }, kids);
+  // A link chip gets an invisible 44 px hit area on touch screens (app.css): the rivets
+  // already use the chip's ::before and ::after.
+  if (href) return h('a', { ...attrs, href }, kids, h('span', { class: 'plate-hit', 'aria-hidden': 'true' }));
+  return h('span', { ...attrs, role: 'img' }, kids);
 }
 
 // ---- how a plate was read --------------------------------------------------------------
@@ -205,20 +219,100 @@ export function readChip({ display, read, chars, match = null, corrected = false
   return chip;
 }
 
-const ALERT_REASONS = {
-  watchlist: 'On your watchlist', 'watchlist-possible': 'A lookalike of a watched plate', unlisted: 'Not on your list',
+// ---- shared words --------------------------------------------------------------------
+
+/** Why an alert fired, by the server's reason. "Unlisted plate" is deliberately not "Not on
+ *  your list", which is the neutral list badge. */
+export const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Unlisted plate' };
+
+/** Where a sighting came from, by the server's source. */
+export const SOURCES = { photo: 'Photo scan', live: 'Live camera', video: 'Video', camera: 'Camera' };
+
+/** Which way a car went, by the server's direction. */
+export const DIRECTIONS = {
+  approaching: 'Arriving', leaving: 'Leaving', 'left-to-right': 'Passing left to right',
+  'right-to-left': 'Passing right to left', parked: 'Parked',
 };
 
-/** A sighting's alert badge, or null when it raised none: "Possible match" (amber) when
- *  every alert was a lookalike read of a watched plate, else "Alert" (red). The reasons are
- *  in its title. */
-export function alertBadge(ev) {
-  const reasons = Array.isArray(ev && ev.alert_reasons) ? ev.alert_reasons : [];
-  if (!(Number(ev && ev.alert_count) > 0) && !reasons.length) return null;
-  const possible = reasons.length > 0 && reasons.every(r => r === 'watchlist-possible');
-  const why = reasons.map(r => ALERT_REASONS[r] || r).join(', ');
+const cap = s => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '');
+
+/** A lookalike read of a watched plate: a softer signal, shown in amber rather than red. */
+export const isPossible = reason => reason === 'watchlist-possible';
+
+/** What an alert is called: its rule's label, else the reason ("Unlisted plate"). An
+ *  unlisted plate's alert always says "Unlisted plate", whatever label the server sent. */
+export function alertLabel({ reason, label } = {}) {
+  if (reason !== 'unlisted' && label) return String(label);
+  return REASONS[reason] || 'Plate alert';
+}
+
+/** An alert badge with the bell: amber for a lookalike read of a watched plate, red for
+ *  every other alert. Given one alert ({reason, label}) it names it ("Stolen", "Possible
+ *  match: Stolen", "Unlisted plate"). Given a sighting ({alert_count, alert_reasons}) it
+ *  sums them up as "Possible match" (every alert a lookalike) or "Alert", with the reasons
+ *  in its title, and is null when the sighting raised none. */
+export function alertBadge(x) {
+  if (x && typeof x.reason === 'string') {
+    const possible = isPossible(x.reason);
+    const text = possible && x.label ? `${REASONS[x.reason]}: ${x.label}` : alertLabel(x);
+    return h('span', { class: ['badge', possible ? 'amber' : 'stop', 'alert-badge'], title: REASONS[x.reason] || null },
+      icon('bell'), text);
+  }
+  const reasons = Array.isArray(x && x.alert_reasons) ? x.alert_reasons : [];
+  if (!(Number(x && x.alert_count) > 0) && !reasons.length) return null;
+  const possible = reasons.length > 0 && reasons.every(isPossible);
+  const why = reasons.map(r => REASONS[r] || r).join(', ');
   return h('span', { class: ['badge', possible ? 'amber' : 'stop', 'alert-badge'], title: why || null },
-    icon('bell'), possible ? 'Possible match' : 'Alert');
+    icon('bell'), possible ? REASONS['watchlist-possible'] : 'Alert');
+}
+
+/** The list status as a badge, from the list match kind: "On your list" (exact), "Matched
+ *  to <display>" (a lookalike or near match to a listed plate; its title says what was
+ *  read), or "Not on your list". `read` is what the reader saw; pass null for a plate a
+ *  person corrected. */
+export function listBadge(match, display, read) {
+  if (match === 'exact') return h('span', { class: 'badge go' }, 'On your list');
+  if (match) {
+    return h('span', { class: 'badge amber', title: readDiffers(display, read) ? `Read as ${likeDisplay(read, display)}` : null },
+      `Matched to ${display}`);
+  }
+  return h('span', { class: 'badge fog' }, 'Not on your list');
+}
+
+/** "Gray car", "Car", "Gray vehicle", or '' when nothing is known. */
+export function vehicleText(type, color) {
+  if (!type && !color) return '';
+  if (!type) return `${cap(color)} vehicle`;
+  return color ? `${cap(color)} ${type}` : cap(type);
+}
+
+/** What is known about the car: make and model from an online lookup (Scan only), then a
+ *  paint swatch with "Gray car (estimated)", or a muted "Vehicle not identified". The swatch
+ *  is the measured paint (`rgb`) when known, else the tone for the colour's name. */
+export function vehicleNode({ type, color, rgb, lookup } = {}) {
+  const text = vehicleText(type, color);
+  const model = lookup && (lookup.make || lookup.model)
+    ? [lookup.year, lookup.make, lookup.model].filter(Boolean).join(' ') : null;
+  if (!text && !model) return h('span', { class: 'muted' }, 'Vehicle not identified');
+  return h('span', { class: 'veh' },
+    model ? h('span', { class: 'veh-model' }, model) : null,
+    text ? h('span', { class: 'veh-line' },
+      color ? swatch(rgb, color) : null,
+      h('span', null, text),
+      color ? h('span', { class: 'veh-est', title: 'The colour is estimated from the paint beside the plate.' }, '(estimated)') : null)
+      : null);
+}
+
+/** Where a sighting came from, as a labelled pair: ['Camera', its name] or ['Source',
+ *  "Photo scan"]. `names` is a Map of camera id -> name, or a function of the id. */
+export function whereOf(ev, names) {
+  const id = ev && ev.camera_id;
+  if (id !== null && id !== undefined) {
+    const name = typeof names === 'function' ? names(id) : names && names.get(id);
+    return ['Camera', name || `Camera ${id}`];
+  }
+  const source = ev && ev.source;
+  return ['Source', SOURCES[source] || cap(source) || 'Unknown'];
 }
 
 // ---- formatting ----------------------------------------------------------------------
@@ -229,6 +323,24 @@ export function sentence(text) {
   const s = String(text ?? '').trim() || 'Something went wrong';
   const t = s.charAt(0).toUpperCase() + s.slice(1);
   return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+/** The message of an error (or of anything thrown). */
+export function errMessage(err) {
+  return err && err.message ? err.message : String(err ?? '');
+}
+
+/** Every failure reads the same way: what did not happen, then the reason as a sentence.
+ *  failed('The note', 'save', err) -> "The note did not save: Note is too long." */
+export function failed(what, verb, err) {
+  return `${what} did not ${verb}: ${sentence(errMessage(err))}`;
+}
+
+/** A refused vehicle lookup. The server says "Auto.dev: <why>"; this names the service:
+ *  "The Auto.dev lookup did not work: Invalid key." */
+export function lookupFailed(text) {
+  const [service, ...why] = String(text ?? '').split(': ');
+  return why.length ? failed(`The ${service} lookup`, 'work', why.join(': ')) : failed('The vehicle lookup', 'work', service);
 }
 
 function toDate(ts) {
@@ -259,6 +371,21 @@ export function fmtTime(ts) {
 export function fmtDate(ts) {
   const d = toDate(ts);
   return d ? DATE.format(d) : '';
+}
+
+/** An ISO timestamp for a <time datetime>, or null when the time is unusable. */
+export function isoTime(ts) {
+  const d = toDate(ts);
+  return d ? d.toISOString() : null;
+}
+
+/** Seconds into a video as a clock: "0:12", "12:05", "1:02:05". */
+export function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }
 
 /** "now", "5 minutes ago", "yesterday", "3 months ago". */
@@ -371,12 +498,13 @@ export function btn({ label, kind = '', icon: name, href, fn, attrs = {} } = {})
 }
 
 /** An empty state: a title, a sentence of direction, and up to a few actions
- *  ({label, href | fn, kind, icon}). */
-export function emptyState({ title, body, action, icon: name } = {}) {
+ *  ({label, href | fn, kind, icon}). `level` is the title's heading level: 2 on its own,
+ *  3 inside a section that already has an h2. */
+export function emptyState({ title, body, action, icon: name, level = 2 } = {}) {
   const actions = [action].flat().filter(Boolean);
   return h('section', { class: 'empty' },
     name ? h('span', { class: 'empty-icon', 'aria-hidden': 'true' }, icon(name)) : null,
-    title ? h('h2', null, title) : null,
+    title ? h(`h${level === 3 ? 3 : 2}`, null, title) : null,
     body ? (body instanceof Node || Array.isArray(body) ? body : h('p', null, body)) : null,
     actions.length ? h('div', { class: 'actions' }, actions.map(a => btn(a))) : null);
 }
@@ -386,18 +514,25 @@ export function uid(prefix = 'ps') { uidCounter += 1; return `${prefix}-${uidCou
 
 // Every open dialog() (and anything else that registers), so a route change can close them.
 const openDialogs = new Set();
+// Bumped on every route change: a dialog still being prepared (watchPlate waits for the
+// watchlist first) for a page that has gone never opens.
+let pageEpoch = 0;
 
 /** Close every open dialog() without moving focus back to its opener: the router calls this
  *  on a route change, where the opener is about to leave the page. Each onClose still runs. */
 export function closeDialogs() {
+  pageEpoch += 1;
   for (const quit of [...openDialogs]) {
     try { quit(); } catch (err) { console.error('closing a dialog failed', err); }
   }
 }
 
-/** A modal <dialog>. Each action is {label, kind, fn}; fn({el, close, button}) may return
- *  false (or a promise of false) to keep the dialog open. Escape and a click outside close
- *  it, and focus returns to what had it before. A route change closes it. Returns {el, close}. */
+/** A modal <dialog>. Each action is {label, kind, icon, fn, failed}; fn({el, close, button})
+ *  may return false (or a promise of false) to keep the dialog open. When fn throws, the
+ *  dialog stays open and says why in its footer: "<failed[0]> did not <failed[1]>: <reason>"
+ *  when `failed` is given (['The note', 'save']), else the reason alone. (A toast would sit
+ *  behind the modal.) Escape and a click outside close it, and focus returns to what had it
+ *  before. A route change closes it. Returns {el, close}. */
 export function dialog({ title, body, actions = [], className = '', onClose } = {}) {
   const opener = document.activeElement;
   const titleId = uid('dialog-title');
@@ -416,17 +551,29 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
   const close = () => finish(true);
   const quit = () => finish(false);
 
+  // The reason an action failed, in the footer above the buttons. A new role="alert" line
+  // each time, so a screen reader says it again when the same error repeats.
+  let errorLine = null;
+  const clearError = () => { if (errorLine) { errorLine.remove(); errorLine = null; } };
+  const showError = (a, err) => {
+    clearError();
+    const text = Array.isArray(a.failed) ? failed(a.failed[0], a.failed[1], err) : sentence(errMessage(err));
+    errorLine = h('p', { class: 'dialog-error', role: 'alert' }, text);
+    if (foot) foot.prepend(errorLine);
+  };
+
   const actionButtons = actions.map(a => {
     const b = h('button', {
       type: 'button', class: ['btn', a.kind].filter(Boolean).join(' '),
       onClick: async () => {
         if (!a.fn) { close(); return; }
         b.disabled = true;
+        clearError();
         try {
           const keep = await a.fn({ el, close, button: b });
           if (keep !== false) close();
         } catch (err) {
-          toast(err && err.message ? err.message : String(err), { kind: 'error' });
+          if (!closed) showError(a, err);
         } finally {
           if (!closed) b.disabled = false;
         }
@@ -434,6 +581,7 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
     }, a.icon ? icon(a.icon) : null, a.label);
     return b;
   });
+  const foot = actionButtons.length ? h('div', { class: 'dialog-foot' }, actionButtons) : null;
 
   const bodyNode = body === undefined || body === null ? null
     : body instanceof Node || Array.isArray(body) ? h('div', { class: 'dialog-body' }, body)
@@ -445,7 +593,7 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
         h('h2', { id: titleId }, title || ''),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('x'))),
       bodyNode,
-      actionButtons.length ? h('div', { class: 'dialog-foot' }, actionButtons) : null));
+      foot));
 
   el.addEventListener('close', close);
   el.addEventListener('pointerdown', e => { downOnBackdrop = e.target === el; });
@@ -470,12 +618,13 @@ const TOAST_ICONS = { ok: 'check', error: 'x', alert: 'bell' };
 const TOAST_LIMIT = 4;
 
 /** toast('Saved AXJL-596', {kind: 'info'|'ok'|'error'|'alert', action: {label, fn}, timeout}).
- *  Alert toasts stay until dismissed. Returns {el, close}. */
+ *  Alert toasts stay until dismissed. Every kind is read out once by the #toasts live region
+ *  (errors too: a role="alert" inside it would be read twice). Returns {el, close}. */
 export function toast(message, { kind = 'info', action, timeout = 5000 } = {}) {
   const box = document.getElementById('toasts');
   let timer = null;
   const close = () => { clearTimeout(timer); el.remove(); };
-  const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : null },
+  const el = h('div', { class: `toast ${kind}` },
     TOAST_ICONS[kind] ? h('span', { class: 'toast-icon' }, icon(TOAST_ICONS[kind])) : null,
     h('p', { class: 'toast-msg' }, message),
     action ? h('button', {
@@ -496,6 +645,77 @@ export function toast(message, { kind = 'info', action, timeout = 5000 } = {}) {
   return { el, close };
 }
 
+// ---- watching a plate ----------------------------------------------------------------
+
+/** Save a watch rule: turn a paused `rule` back on with this label and lookalike choice, or
+ *  add a new one. For a duplicate pattern the server answers with its existing rule, turned
+ *  back on, so two tabs racing never make a second rule. Resolves to the saved rule. */
+export function saveWatch({ pattern, label, fuzzy, rule = null }) {
+  return rule
+    ? send('PATCH', `/api/watchlist/${rule.id}`, { label, fuzzy, active: true })
+    : send('POST', '/api/watchlist', { pattern, label, fuzzy });
+}
+
+let watchOpening = false;
+
+/** The one watch dialog, for every "Watch" button (Scan, the plate page). It looks in the
+ *  watchlist first: a plate already watched gets "Already watching AXJL-595" instead of a
+ *  form, and a paused rule opens with its label and is turned back on. onDone(rule) runs
+ *  after a save; onClose once the dialog, or the notice, is done. */
+export async function watchPlate({ plate, display, onDone, onClose } = {}) {
+  const key = plateKeyOf(plate);
+  const shown = display || key;
+  if (!key || watchOpening) return;
+  watchOpening = true;
+  const epoch = pageEpoch;
+  let rule = null;
+  try {
+    const rules = await get('/api/watchlist');
+    rule = (Array.isArray(rules) ? rules : []).find(r => r.pattern === key) || null;
+  } catch { /* not known: add one, and the server answers a duplicate with its rule */ } finally {
+    watchOpening = false;
+  }
+  if (epoch !== pageEpoch) return; // the page changed while the watchlist loaded
+  if (rule && rule.active) {
+    toast(`Already watching ${shown}`, { kind: 'info' });
+    if (onClose) onClose();
+    return;
+  }
+  const labelId = uid('watch-label');
+  const labelHint = uid('watch-label-hint');
+  const fuzzyHint = uid('watch-fuzzy-hint');
+  const label = h('input', {
+    id: labelId, type: 'text', placeholder: 'What is this plate?', maxlength: 80, autocomplete: 'off',
+    'aria-describedby': labelHint, value: rule && rule.label ? rule.label : '',
+  });
+  const fuzzy = h('input', { type: 'checkbox', role: 'switch', checked: rule ? Boolean(rule.fuzzy) : true, 'aria-describedby': fuzzyHint });
+  dialog({
+    title: `Watch ${shown}`,
+    onClose,
+    body: [
+      h('p', null, rule ? 'You paused this plate’s watch. Watching it again turns its alerts back on.'
+        : 'You get an alert every time a scan or a camera reads this plate.'),
+      h('div', { class: 'field' }, h('label', { for: labelId }, 'Label'), label,
+        h('p', { class: 'hint', id: labelHint }, 'The label is what the alert says, for example “Stolen” or “Neighbour’s van”.')),
+      h('div', { class: 'field' },
+        h('label', { class: 'switch' }, fuzzy, h('span', null, 'Also alert on lookalike reads')),
+        h('p', { class: 'hint', id: fuzzyHint },
+          'A read one lookalike character away, like 0 for O or 8 for B, alerts as a possible match.')),
+    ],
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Watch this plate', kind: 'primary', icon: 'watch', failed: ['The watch', 'save'],
+        fn: async () => {
+          const saved = await saveWatch({ pattern: key, label: label.value.trim(), fuzzy: fuzzy.checked, rule });
+          toast(rule ? `Watching ${shown} again` : `Watching ${shown}`, { kind: 'ok' });
+          if (onDone) setTimeout(() => onDone(saved), 0); // after the dialog has closed and returned focus
+        },
+      },
+    ],
+  });
+}
+
 // ---- listeners -----------------------------------------------------------------------
 
 export function debounce(fn, ms = 150) {
@@ -503,6 +723,15 @@ export function debounce(fn, ms = 150) {
   const d = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   d.cancel = () => clearTimeout(t);
   return d;
+}
+
+/** Run fn once, ms after the first of a burst of calls. Unlike a debounce, a steady stream
+ *  of calls (a camera's sightings) cannot postpone it forever. Has .cancel(). */
+export function coalesce(fn, ms) {
+  let t = null;
+  const c = () => { if (t === null) t = setTimeout(() => { t = null; fn(); }, ms); };
+  c.cancel = () => { clearTimeout(t); t = null; };
+  return c;
 }
 
 export const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');

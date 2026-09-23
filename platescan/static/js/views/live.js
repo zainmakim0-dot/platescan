@@ -4,7 +4,8 @@
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  fmtDuration, fmtTime, glyphsOf, h, icon, likeDisplay, pairs, readChip, readDiffers, swatch, tickKind,
+  alertBadge, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip, readDiffers,
+  tickKind, vehicleNode,
 } from '../ui.js';
 
 const MAX_WIDTH = 1280;     // frames are downscaled to at most this many pixels wide
@@ -23,7 +24,6 @@ const COPY = {
   busy: 'The camera is in use by another app. Close that app, then start again.',
   ended: 'The camera stopped sending video. Check that it is connected, then start again.',
 };
-const REASONS = { watchlist: 'On your watchlist', 'watchlist-possible': 'Possible match', unlisted: 'Not on your list' };
 
 // ---- small local helpers ---------------------------------------------------------------
 
@@ -53,7 +53,7 @@ function cameraError(err) {
   if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return COPY.blocked;
   if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') return COPY.missing;
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return COPY.busy;
-  return `The camera did not start: ${(err && err.message) || name || 'unknown error'}.`;
+  return failed('The camera', 'start', (err && err.message) || name || 'unknown error');
 }
 
 /** '#ef5b5f' mixed with black: 0.5 gives half the brightness. Anything but #rgb/#rrggbb is
@@ -66,48 +66,20 @@ function darken(hex, amount) {
   return `rgb(${rgb.join(' ')})`;
 }
 
-function badge(tone, text, iconName) {
-  return h('span', { class: `badge ${tone}` }, iconName ? icon(iconName) : null, text);
-}
-
-/** "On your list", "Matched to AXJL-595" or "Not on your list", from a match kind. */
-function listBadge(kind, display) {
-  if (kind === 'exact') return badge('go', 'On your list');
-  if (kind === 'corrected' || kind === 'near') return badge('amber', `Matched to ${display}`);
-  return badge('fog', 'Not on your list');
-}
-
+/** The list status in words, for the announcement of a new plate (the badge's wording). */
 function listText(kind, display) {
   if (kind === 'exact') return 'on your list';
-  if (kind === 'corrected' || kind === 'near') return `matched to ${display}`;
+  if (kind) return `matched to ${display}`;
   return 'not on your list';
 }
 
+/** The alert badges of one sighting: amber for a lookalike read, red for the rest. */
 function alertBadges(alerts) {
-  return (alerts || []).map(a => badge(a.tone || 'stop', a.text, 'bell'));
+  return (alerts || []).map(alertBadge);
 }
 
-function alertText(payload) {
-  const label = payload && payload.label ? String(payload.label) : '';
-  const reason = payload && payload.reason;
-  if (reason === 'watchlist-possible') return label ? `Possible match: ${label}` : 'Possible match';
-  return label || REASONS[reason] || 'Alert';
-}
-
-function plateHref(plate) {
-  return plate ? `/plates/${encodeURIComponent(plate)}` : undefined;
-}
-
-function vehicleNode(ev) {
-  const color = ev.vehicle_color ? String(ev.vehicle_color) : '';
-  const kind = ev.vehicle_type ? String(ev.vehicle_type) : '';
-  if (!color && !kind) return h('span', { class: 'muted' }, 'Not identified');
-  const words = [color, kind || 'vehicle'].filter(Boolean).join(' ');
-  const text = words.charAt(0).toUpperCase() + words.slice(1);
-  return h('span', { class: 'live-vehicle' },
-    color ? swatch(ev.vehicle_rgb, color) : null, text,
-    color ? h('span', { class: 'muted' }, ' (colour estimated)') : null);
-}
+/** A plate's page, when there is a plate to open. */
+const linkTo = plate => (plate ? plateHref(plate) : undefined);
 
 // ---- the view --------------------------------------------------------------------------
 
@@ -405,8 +377,7 @@ export function mount(root, params) {
       return await upload(`/api/live/${encodeURIComponent(session)}`, 'image', frame, { signal });
     } catch (err) {
       if (err && err.name === 'AbortError') throw err;
-      const text = (err && err.message) || 'The reader did not answer';
-      throw new Error(/[.!?]$/.test(text) ? text : `${text}.`);
+      throw new Error(failed('The reader', 'answer', (err && err.message) || 'no reply'));
     }
   }
 
@@ -435,7 +406,7 @@ export function mount(root, params) {
       } catch (err) {
         if (controller === mine) controller = null;
         if (token !== runToken || disposed) return; // stopped or unmounted: the abort is expected
-        serverError = err && err.message ? err.message : 'The reader did not answer.';
+        serverError = err && err.message ? err.message : failed('The reader', 'answer', 'no reply');
         waiting = false;
         updateStatus(true);
         backoff = Math.min(backoff ? backoff * 2 : 1000, 10000);
@@ -669,7 +640,7 @@ export function mount(root, params) {
     // Rebuilt when a tick changes kind, not on every small change in the vote.
     const ticks = glyphsOf(display, top.read, top.chars, top.match).map(tickKind).join('');
     const sig = [top.track, top.display, top.plate, top.read, ticks, top.match, top.special_code,
-      ev ? `${ev.id}:${ev.display}:${ev.vehicle_type}:${ev.vehicle_color}` : '-', al.map(a => a.text).join('/')].join('|');
+      ev ? `${ev.id}:${ev.display}:${ev.vehicle_type}:${ev.vehicle_color}` : '-', al.map(a => `${a.reason}:${a.label}`).join('/')].join('|');
     if (sig === readoutSig && dwellEl) {
       if (dwellEl.textContent !== dwell) dwellEl.textContent = dwell;
       return;
@@ -679,12 +650,12 @@ export function mount(root, params) {
     const facts = [];
     if (readDiffers(display, top.read)) facts.push(['Read as', h('span', { class: 'readout-read' }, likeDisplay(top.read, display))]);
     if (top.special_code) facts.push(['Special code', top.special_code]);
-    if (ev) facts.push(['Vehicle', vehicleNode(ev)]);
+    if (ev) facts.push(['Vehicle', vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })]);
     facts.push(['In view for', dwellEl]);
     readoutBody.replaceChildren(
-      readChip({ display, read: top.read, chars: top.chars, match: top.match, size: 'lg', href: plateHref(top.plate) }),
+      readChip({ display, read: top.read, chars: top.chars, match: top.match, size: 'lg', href: linkTo(top.plate) }),
       h('div', { class: 'readout-facts' },
-        h('div', { class: 'readout-badges' }, listBadge(top.match, display), alertBadges(al)),
+        h('div', { class: 'readout-badges' }, listBadge(top.match, display, top.read), alertBadges(al)),
         pairs(facts)));
   }
 
@@ -694,7 +665,6 @@ export function mount(root, params) {
     const display = ev.display || ev.plate;
     const ts = seenAt.get(ev.id) ?? ev.first_seen;
     const when = Number(ts);
-    const iso = Number.isFinite(when) ? new Date(when < 1e12 ? when * 1000 : when).toISOString() : null;
     return [
       ev.crop_url
         ? h('img', { class: 'log-crop', src: ev.crop_url, alt: '', width: 88, height: 44, loading: 'lazy', decoding: 'async' })
@@ -702,10 +672,11 @@ export function mount(root, params) {
       h('div', { class: 'log-chip' },
         readChip({
           display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
-          href: plateHref(ev.plate),
+          href: linkTo(ev.plate),
         })),
-      h('time', { class: 'log-time', datetime: iso }, fmtTime(ts)),
-      h('div', { class: 'log-badges' }, listBadge(ev.match_kind, display), alertBadges(alerts.get(ev.id))),
+      h('time', { class: 'log-time', datetime: isoTime(when) }, fmtTime(ts)),
+      h('div', { class: 'log-badges' },
+        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alertBadges(alerts.get(ev.id))),
     ];
   }
 
@@ -783,9 +754,10 @@ export function mount(root, params) {
     if (!ev || ev.id == null || payload.test) return;
     if (!events.has(ev.id) && ev.source !== 'live') return; // another camera's plate
     const list = alerts.get(ev.id) || [];
-    const text = alertText(payload);
-    if (list.some(a => a.text === text)) return;
-    list.push({ text, tone: payload.reason === 'watchlist-possible' ? 'amber' : 'stop' }); // a lookalike: amber
+    const reason = String(payload.reason || '');
+    const label = payload.label || null;
+    if (list.some(a => a.reason === reason && a.label === label)) return;
+    list.push({ reason, label });
     alerts.set(ev.id, list);
     if (alerts.size > LOG_LIMIT * 2) alerts.delete(alerts.keys().next().value);
     rerenderRow(ev.id);

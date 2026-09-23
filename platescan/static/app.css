@@ -22,6 +22,8 @@
   --amber: #f2b33d;
   --amber-fill: #f2b33d;
   --amber-ink: #1a1405;
+  /* amber as text (the * and ? in a watch pattern): 4.5:1 on panels in both themes */
+  --amber-text: var(--amber);
   --go: #45c07a;
   --stop: #ef5b5f;
   --scrim: rgba(9, 12, 17, .62);
@@ -51,6 +53,7 @@
     --ink: #18202a;
     --fog: #5a6573;
     --amber: #a86f09;
+    --amber-text: color-mix(in srgb, var(--amber) 80%, var(--ink));
     --go: #1f8a4c;
     --stop: #c9383d;
     --scrim: rgba(24, 32, 42, .38);
@@ -67,6 +70,7 @@
   --ink: #18202a;
   --fog: #5a6573;
   --amber: #a86f09;
+  --amber-text: color-mix(in srgb, var(--amber) 80%, var(--ink));
   --go: #1f8a4c;
   --stop: #c9383d;
   --scrim: rgba(24, 32, 42, .38);
@@ -488,6 +492,20 @@ body {
 .plate.lg .tick { height: 4px; }
 a.plate { cursor: pointer; }
 a.plate:hover { box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emboss); }
+/* A small chip link is under 40 px tall: on touch screens an invisible box around it takes
+   the tap (the rivets already use ::before and ::after). */
+.plate-hit { display: none; }
+@media (pointer: coarse) {
+  .plate-hit {
+    display: block;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
 
 /* ---- buttons ---- */
 .btn {
@@ -542,7 +560,8 @@ select, textarea {
 }
 textarea { min-height: 96px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
 select { padding-right: 32px; }
-input::placeholder, textarea::placeholder { color: var(--fog); opacity: 1; }
+/* fields sit on raised surfaces, where plain --fog is under 4.5:1 in the dark theme */
+input::placeholder, textarea::placeholder { color: var(--fog-raised); opacity: 1; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 1px; }
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--amber-fill); }
 .field { display: grid; gap: 6px; }
@@ -699,6 +718,13 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   vertical-align: -1px;
 }
 
+/* what is known about a car (ui.js vehicleNode) */
+.veh { display: inline-grid; gap: 2px; min-width: 0; }
+.veh-model { font-weight: 500; }
+.veh-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; }
+.veh-est { color: var(--fog); font-size: 13px; }
+.dialog .veh-est, .alert-banner .veh-est { color: var(--fog-raised); }
+
 dl.pairs { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
 dl.pairs > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 dl.pairs dt { color: var(--fog); font-size: 13px; }
@@ -725,6 +751,7 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 }
 .empty-icon .icon { width: 24px; height: 24px; }
 .empty h2 { font-size: 22px; }
+.empty h3 { font-size: 17px; }
 .empty p { max-width: 60ch; color: var(--fog); }
 .empty .actions { margin-top: 12px; }
 @media (max-width: 599px) {
@@ -775,13 +802,16 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   gap: 10px 14px;
   padding: 12px 12px 12px 14px;
   border: 1px solid var(--line);
-  border-left: 4px solid var(--stop);
+  border-left: 4px solid var(--alert-tone);
   border-radius: 12px;
   background: var(--road-3);
   color: var(--ink);
 }
+/* red for a watched plate or an unlisted one; amber for a lookalike read (a possible match) */
+.alert-banner { --alert-tone: var(--stop); }
+.alert-banner.is-possible { --alert-tone: var(--amber); }
 .alert-banner.pulse { animation: alert-pulse 520ms ease-in-out 2; }
-.alert-icon { display: grid; place-items: center; align-self: start; color: var(--stop); padding-top: 2px; }
+.alert-icon { display: grid; place-items: center; align-self: start; color: var(--alert-tone); padding-top: 2px; }
 .alert-body { display: grid; gap: 6px; min-width: 0; }
 .alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .alert-label { font: 600 22px/1.1 var(--font-display); letter-spacing: .01em; }
@@ -799,8 +829,8 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   .alert-actions { grid-column: auto; }
 }
 @keyframes alert-pulse {
-  0%, 100% { border-left-color: var(--stop); }
-  50% { border-left-color: color-mix(in srgb, var(--stop) 20%, var(--road-3)); }
+  0%, 100% { border-left-color: var(--alert-tone); }
+  50% { border-left-color: color-mix(in srgb, var(--alert-tone) 20%, var(--road-3)); }
 }
 
 /* ---- dialogs ---- */
@@ -821,6 +851,8 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .dialog-body { display: grid; gap: 12px; }
 .dialog-body > p, .dialog .hint { color: var(--fog-raised); }
 .dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+/* why an action failed: its own line above the buttons */
+.dialog-error { flex: 1 1 100%; max-width: none; color: var(--stop-text); overflow-wrap: anywhere; }
 .dialog :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]), select, textarea) {
   background: var(--road-2);
 }

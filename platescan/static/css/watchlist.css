@@ -111,7 +111,7 @@
   font: 700 22px/1 var(--font-display);
   letter-spacing: .05em;
 }
-.v-watchlist .wl-wild, .dialog .wl-wild { color: var(--amber); }
+.v-watchlist .wl-wild, .dialog .wl-wild { color: var(--amber-text); }
 .dialog .wl-dialog-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .dialog .wl-dialog-rule .wl-pattern { font-size: 30px; }
 .dialog .wl-dialog-rule > span:last-child:not(.plate):not(.wl-pattern) { font-weight: 500; }

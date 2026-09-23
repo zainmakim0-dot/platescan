@@ -1,13 +1,6 @@
 /* plates view (/plates) and plate detail (/plates/:plate): styles owned by
    static/js/views/plates.js and plate.js. Shared components live in app.css. */
 
-/* ---- shared by both views ---- */
-.v-plates .ps-vehicle, .v-plate .ps-vehicle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* ================================================================== */
 /* /plates: filters                                                    */
 /* ================================================================== */

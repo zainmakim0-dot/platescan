@@ -5,20 +5,13 @@
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  alertBadge, btn, debounce, dialog, emptyState, fmtDuration, fmtTime, glyphsOf, h, icon, likeDisplay, pairs, readChip,
-  readDiffers, tickKind, timeAgo, toast, uid,
+  DIRECTIONS, alertBadge, btn, debounce, dialog, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, listBadge,
+  pairs, plateHref, readChip, tickKind, timeAgo, toast, uid,
 } from '../ui.js';
 
 const POLL_MS = 2000;
 const TICK_MS = 1000;
 const RECENT_LIMIT = 5;
-const DIRECTIONS = {
-  approaching: 'Arriving',
-  leaving: 'Leaving',
-  'left-to-right': 'Passing left to right',
-  'right-to-left': 'Passing right to left',
-  parked: 'Parked',
-};
 const SOURCE_HINT = 'A USB camera number like 0, a stream address like rtsp://user:pass@192.168.1.20/stream, '
   + 'or a video file path';
 const DEFAULT_FPS = 8;
@@ -30,13 +23,13 @@ const WHOLE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const isAbort = err => err && err.name === 'AbortError';
 /** The tick under each character of an in-view plate, so its chip is rebuilt when one changes. */
 const ticksOf = t => glyphsOf(t.display || t.plate, t.read, t.chars, t.match).map(tickKind).join('');
-const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round3 = v => Math.round(v * 1000) / 1000;
 const pctText = v => `${Math.round(v * 100)}%`;
-const isoTime = s => {
-  const d = new Date(Number(s) * 1000);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+/** Milliseconds a frame took: "12 ms", or "under 1 ms" rather than "0 ms". */
+const frameMs = ms => {
+  const v = Number(ms) || 0;
+  return v < 1 ? 'under 1 ms' : `${WHOLE.format(v)} ms`;
 };
 
 /** Hide stream passwords anywhere in a text: rtsp://user:secret@host -> rtsp://user:•••@host.
@@ -53,19 +46,6 @@ function sourceLabel(source) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
   const parts = s.split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : s;
-}
-
-/** The list status. A lookalike match names the plate on your list it was matched to, and
- *  its title says what the camera read. */
-function listBadge(match, display, read) {
-  if (match === 'exact') return h('span', { class: 'badge go' }, 'On your list');
-  if (match === 'corrected' || match === 'near') {
-    return readDiffers(display, read)
-      ? h('span', { class: 'badge amber', title: `Read as ${likeDisplay(read, display)}` }, `Matched to ${display}`)
-      : h('span', { class: 'badge amber', title: 'Read with a character different from a plate on your list' },
-        'Near match');
-  }
-  return h('span', { class: 'badge fog' }, 'Not on your list');
 }
 
 /** What the camera is doing, as a status badge plus an optional line of detail. */
@@ -174,9 +154,7 @@ export function mount(root) {
       render(list);
     } catch (err) {
       if (isAbort(err) || !alive || ctl !== pollCtl) return;
-      notice.textContent = loaded
-        ? `Camera status is not updating: ${err.message}`
-        : `Cameras did not load: ${err.message}`;
+      notice.textContent = loaded ? failed('Camera status', 'refresh', err) : failed('Cameras', 'load', err);
       notice.hidden = false;
       loading.hidden = true;
     } finally {
@@ -485,7 +463,7 @@ export function mount(root) {
         recentLoaded = true;
       } catch (err) {
         if (isAbort(err) || !alive || ctl !== recentCtl) return;
-        recentEmpty.textContent = `Recent visits did not load: ${err.message}`;
+        recentEmpty.textContent = failed('Recent visits', 'load', err);
         recentEmpty.hidden = false;
       } finally {
         if (ctl === recentCtl) recentCtl = null;
@@ -509,7 +487,7 @@ export function mount(root) {
         const idle = cam.frames > 0 ? cam.skipped / cam.frames : 0;
         const items = [
           ['Speed', `${ONE.format(cam.fps || 0)} fps`],
-          ['Per frame', `${WHOLE.format(cam.frame_ms || 0)} ms`],
+          ['Per frame', frameMs(cam.frame_ms)],
           ['Idle', `${pctText(clamp(idle, 0, 1))} of the time`],
         ];
         if (cam.width > 0 && cam.height > 0) items.push(['Picture', `${cam.width}×${cam.height}`]);
@@ -626,7 +604,7 @@ export function mount(root) {
       await send('PATCH', `/api/cameras/${cam.id}`, { enabled });
       toast(enabled ? `Started ${cam.name}` : `Stopped ${cam.name}`, { kind: 'ok' });
     } catch (err) {
-      toast(`${enabled ? 'Start' : 'Stop'} did not work: ${err.message}`, { kind: 'error' });
+      toast(failed(`${enabled ? 'Starting' : 'Stopping'} ${cam.name}`, 'work', err), { kind: 'error' });
     }
     if (alive) poll();
   }
@@ -639,7 +617,7 @@ export function mount(root) {
       actions: [
         { label: 'Cancel', kind: 'ghost' },
         {
-          label: 'Remove camera', kind: 'danger', icon: 'trash',
+          label: 'Remove camera', kind: 'danger', icon: 'trash', failed: ['Removing the camera', 'work'],
           fn: async () => {
             await send('DELETE', `/api/cameras/${cam.id}`);
             toast(`Removed ${cam.name}`, { kind: 'ok' });
@@ -728,12 +706,13 @@ export function mount(root) {
             probeOut.replaceChildren(h('span', { class: 'dot go' }), `Connected: ${r.width}×${r.height}`);
           } else {
             probeOut.dataset.state = 'error';
-            probeOut.replaceChildren(h('span', { class: 'dot stop' }), safeText((r && r.error) || 'The source did not open.'));
+            probeOut.replaceChildren(h('span', { class: 'dot stop' }),
+              safeText(r && r.error ? failed('The source', 'open', r.error) : 'The source did not open.'));
           }
         } catch (err) {
           if (ticket !== probeCtl || !probeOut.isConnected) return;
           probeOut.dataset.state = 'error';
-          probeOut.replaceChildren(h('span', { class: 'dot stop' }), safeText(err.message));
+          probeOut.replaceChildren(h('span', { class: 'dot stop' }), safeText(failed('The connection test', 'run', err)));
         } finally {
           if (ticket === probeCtl) probeBtn.disabled = false;
         }
@@ -798,7 +777,7 @@ export function mount(root) {
           toast(`Added ${name}`, { kind: 'ok' });
         }
       } catch (err) {
-        formErr.textContent = safeText(err.message);
+        formErr.textContent = safeText(failed('The camera', 'save', err));
         formErr.hidden = false;
         return false;
       }
