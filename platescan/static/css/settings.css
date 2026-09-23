@@ -171,6 +171,92 @@
 .v-settings .s-result.is-bad { color: var(--stop-text); }
 .v-settings .s-result-what { min-width: 10ch; font-weight: 500; }
 
+/* ---- use on your phone ---- */
+/* The QR code is drawn in the plate's own colours, so it sits on a plate face with the
+   plate's rim; the steps beside it are the order a phone needs them in. */
+.v-settings .s-phone {
+  grid-template-columns: 184px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 28px;
+}
+.v-settings .s-phone.no-qr { grid-template-columns: minmax(0, 1fr); }
+.v-settings .s-qr {
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--plate);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)), 0 1px 0 var(--emboss);
+}
+.v-settings .s-qr-code { display: block; width: 100%; height: auto; }
+.v-settings .s-steps {
+  display: grid;
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.v-settings .s-steps > li {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 34px;
+  counter-increment: step;
+}
+.v-settings .s-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -2px;
+  width: 24px;
+  color: var(--fog);
+  font: 600 22px/1.2 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.v-settings .s-steps h3 { font: 500 15px/1.5 var(--font-body); }
+.v-settings .s-steps p { color: var(--fog); }
+.v-settings .s-urls { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.v-settings .s-urls li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.v-settings .s-url-link {
+  color: var(--ink);
+  font: 600 22px/1.2 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent);
+  text-underline-offset: 3px;
+}
+.v-settings .s-url-link:hover { text-decoration-color: var(--amber); }
+.v-settings .s-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+/* a code, not a read: no confidence marks (as for a plate nothing has read yet) */
+.v-settings .s-code-chip .tick { visibility: hidden; }
+/* a command to run in Terminal */
+.v-settings .s-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.v-settings .s-cmd code {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--road);
+  color: var(--ink);
+  font: 500 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+.v-settings .s-hint code {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 500 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: nowrap;
+}
+.s-copy-buffer { position: fixed; left: -9999px; top: 0; opacity: 0; }
+@container (max-width: 560px) {
+  .v-settings .s-phone { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .s-qr { width: 176px; }
+  .v-settings .s-url-link { font-size: 19px; }
+}
+
 /* ---- plate list ---- */
 .v-settings .s-count { font-weight: 500; }
 .v-settings .s-count strong {

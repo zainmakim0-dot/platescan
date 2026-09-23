@@ -3,10 +3,11 @@
 // "Saved" (or the server's reason it was not) right next to it.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { debounce, dialog, emptyState, fmtBytes, h, icon, pairs, pct, plateChip, toast, uid } from '../ui.js';
+import { debounce, dialog, emptyState, fmtBytes, h, icon, pairs, pct, plateChip, svg, toast, uid } from '../ui.js';
 
-const PROVIDERS = { AutoDevLookup: 'Auto.dev', CarsXELookup: 'CarsXE' };
 const SAVED_MS = 2500;
+const LAN_COMMAND = 'uv run platescan-web --host 0.0.0.0 --https';
+const NEW_CODE_COMMAND = 'uv run platescan-web --new-code';
 
 // Server messages ("webhook URL must start with ...") shown as sentences.
 function sentence(msg) {
@@ -16,6 +17,88 @@ function sentence(msg) {
 }
 
 const nf = new Intl.NumberFormat();
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch { /* no async clipboard (plain http on the network) or permission denied: select and copy */ }
+  const ta = h('textarea', { readonly: true, 'aria-hidden': 'true', class: 's-copy-buffer' });
+  ta.value = text;
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  if (!ok) throw new Error('The browser did not allow copying. Select the text and copy it by hand.');
+}
+
+/** "ABCD2345" -> "ABCD-2345", the way the sign-in page shows it. */
+function formatCode(code) {
+  const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
+}
+
+// ---- the QR code: the server's SVG, rebuilt from an allowlist -------------------------
+// Only <svg>, <g>, <path> and <rect>, only these attributes, and only plain values: no
+// scripts, no event handlers, no links, no styles, no url() paints. A fresh tree is built
+// with svg(), so no node of the parsed document ever enters the page.
+const QR_TAGS = {
+  svg: ['width', 'height', 'viewBox'],
+  g: ['transform', 'fill', 'stroke', 'stroke-width'],
+  path: ['d', 'fill', 'stroke', 'stroke-width', 'fill-rule', 'transform'],
+  rect: ['x', 'y', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'transform'],
+};
+const PAINT_VALUE = /^(#[0-9a-f]{3,8}|none|[a-z]{3,20})$/i;
+const QR_VALUES = {
+  d: /^[MmLlHhVvZzCcSsQqTtAa0-9\s.,+-]+$/,
+  fill: PAINT_VALUE,
+  stroke: PAINT_VALUE,
+  'fill-rule': /^(nonzero|evenodd)$/,
+  transform: /^(\s*(scale|translate)\(\s*-?[\d.]+(\s*[, ]\s*-?[\d.]+)?\s*\))+\s*$/,
+  viewBox: /^-?[\d.]+([\s,]+-?[\d.]+){3}$/,
+};
+const QR_NUMBER = /^-?[\d.]+$/;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** The QR code as a clean <svg> labelled `label`, or null when it is not a plain drawing. */
+function cleanQr(markup, label) {
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(String(markup || ''), 'image/svg+xml');
+  } catch {
+    return null;
+  }
+  const top = doc && doc.documentElement;
+  if (!top || top.localName !== 'svg' || doc.getElementsByTagName('parsererror').length) return null;
+  const copy = node => {
+    const tag = node.localName;
+    if (!Object.hasOwn(QR_TAGS, tag) || (node.namespaceURI && node.namespaceURI !== SVG_NS)) return null;
+    const attrs = {};
+    for (const name of QR_TAGS[tag]) {
+      const v = node.getAttribute(name);
+      if (v === null) continue;
+      const rule = QR_VALUES[name] || QR_NUMBER;
+      if (rule.test(v.trim())) attrs[name] = v.trim();
+    }
+    return { tag, attrs, kids: [...node.children].map(copy).filter(Boolean) };
+  };
+  const tree = copy(top);
+  if (!tree || !tree.kids.length) return null;
+  const build = n => svg(n.tag, n.attrs, n.kids.map(build));
+  const out = build(tree);
+  // Sized by CSS: a viewBox from the drawn size, and crisp module edges.
+  const w = Number(tree.attrs.width);
+  const ht = Number(tree.attrs.height);
+  if (!tree.attrs.viewBox && w > 0 && ht > 0) out.setAttribute('viewBox', `0 0 ${w} ${ht}`);
+  out.removeAttribute('width');
+  out.removeAttribute('height');
+  out.setAttribute('shape-rendering', 'crispEdges');
+  out.setAttribute('class', 's-qr-code');
+  out.setAttribute('role', 'img');
+  out.setAttribute('aria-label', label);
+  return out;
+}
 
 /** replaceChildren that skips null and false, like h() does. */
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
@@ -29,6 +112,8 @@ export function mount(root) {
   const timers = new Set();
   const dialogs = new Set();
   const offs = [];
+  const life = new AbortController(); // leaving the page aborts the loads in flight
+  const opts = { signal: life.signal };
 
   const later = (fn, ms) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -488,6 +573,116 @@ export function mount(root) {
       h('p', { class: 's-hint' }, 'Sends a sample alert through every channel that is on.'),
       testResult));
 
+  // ---- use on your phone -------------------------------------------------------------
+  const phone = group('phone', 'Use on your phone', 'Read plates and get alerts on a phone on the same network.',
+    h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Checking how platescan was started…')));
+  const phonePanel = phone.querySelector('.s-panel');
+  let lanSig = '';
+
+  function copyButton(text, what, { label = 'Copy', iconOnly = false } = {}) {
+    const onCopy = async () => {
+      try {
+        await copyText(text);
+        toast(`Copied ${what}`, { kind: 'ok' });
+      } catch (err) {
+        toast(sentence(err.message), { kind: 'error' });
+      }
+    };
+    return iconOnly
+      ? h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': `Copy ${what}`, title: `Copy ${what}`, onClick: onCopy }, icon('copy'))
+      : h('button', { type: 'button', class: 'btn sm', onClick: onCopy }, icon('copy'), label);
+  }
+
+  /** A command to run in Terminal, with a button that copies it. */
+  function command(text, what) {
+    return h('div', { class: 's-cmd' }, h('code', null, text), copyButton(text, what, { label: 'Copy command' }));
+  }
+
+  const PRIVACY = 'Anyone on your network who has the access code can see your plate history.';
+
+  /** Loopback only: how to open it to the network. */
+  function phoneOff() {
+    return [
+      h('div', { class: 's-row' },
+        h('p', null, 'platescan only accepts connections from this Mac. To use a phone, restart it with:'),
+        command(LAN_COMMAND, 'the command')),
+      h('div', { class: 's-row' }, h('p', { class: 's-hint' }, PRIVACY)),
+    ];
+  }
+
+  /** Open to the network: the QR code, the addresses, and the access code, in the order a
+   *  phone needs them. */
+  function phoneOn(r) {
+    const urls = Array.isArray(r.urls) ? r.urls.filter(u => typeof u === 'string' && /^https?:\/\//.test(u)) : [];
+    const code = formatCode(r.access_code);
+    const qr = urls.length && r.qr_svg ? cleanQr(r.qr_svg, `QR code that opens ${urls[0]}`) : null;
+    const steps = [];
+    steps.push(h('li', null,
+      h('h3', null, 'Open platescan on the phone'),
+      urls.length
+        ? [h('p', null, qr ? 'Point the phone’s camera at the code, or type the address:' : 'Type the address in the phone’s browser:'),
+          h('ul', { class: 's-urls' }, urls.map(u => h('li', null,
+            h('a', { href: u, target: '_blank', rel: 'noopener', class: 's-url-link' }, u),
+            copyButton(u, 'the address', { iconOnly: true }))))]
+        : h('p', null, 'This Mac has no network address right now. Connect it to Wi-Fi, then reload this page.')));
+    if (r.https) {
+      steps.push(h('li', null,
+        h('h3', null, 'Continue past the warning'),
+        h('p', null, 'Your phone will warn that the certificate is self-signed; that is expected on your own network.')));
+    }
+    steps.push(h('li', null,
+      h('h3', null, 'Enter the access code'),
+      code
+        ? h('div', { class: 's-code' }, codeChip(code), copyButton(code, 'the access code', { label: 'Copy code' }))
+        : h('p', { class: 's-error' }, 'No access code is set. Restart platescan to make one.')));
+    const rows = [
+      h('div', { class: ['s-row', 's-phone', qr ? null : 'no-qr'] },
+        qr ? h('div', { class: 's-qr' }, qr) : null,
+        h('ol', { class: 's-steps' }, steps)),
+    ];
+    if (!r.https) {
+      rows.push(h('div', { class: 's-row' }, h('p', { class: 's-hint' },
+        'This address is not encrypted, so a phone’s browser will not let Live use its camera. To use it, restart with ',
+        h('code', null, '--https'), ' as well.')));
+    }
+    rows.push(h('div', { class: 's-row' },
+      h('p', { class: 's-hint' }, PRIVACY, ' To change the code, and sign every phone out, restart platescan with:'),
+      command(NEW_CODE_COMMAND, 'the command')));
+    return rows;
+  }
+
+  /** The access code as a plate: the one thing to read off this screen and type in. */
+  function codeChip(code) {
+    const chip = plateChip({ display: code, size: 'md' });
+    chip.setAttribute('aria-label', `Access code ${[...code].filter(c => c !== '-').join(' ')}`);
+    chip.classList.add('s-code-chip');
+    return chip;
+  }
+
+  async function loadLan() {
+    let r;
+    try {
+      r = await get('/api/lan', null, opts);
+    } catch (err) {
+      if (!alive) return;
+      lanSig = '';
+      fill(phonePanel, h('div', { class: 's-row' },
+        h('p', { class: 's-error' }, `How to reach platescan from a phone did not load: ${sentence(err.message)}`)));
+      return;
+    }
+    if (!alive || !r) return;
+    const sig = JSON.stringify([r.lan, r.https, r.urls, r.access_code, r.qr_svg]);
+    if (sig === lanSig) return; // unchanged: keep focus and the page where they are
+    lanSig = sig;
+    const hadFocus = phonePanel.contains(document.activeElement);
+    fill(phonePanel, r.lan ? phoneOn(r) : phoneOff());
+    if (hadFocus) { // what had focus is gone: keep it in this group
+      const title = phone.querySelector('h2');
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+    }
+  }
+
   // ---- plate list --------------------------------------------------------------------
   const listSummary = h('div', { class: 's-list' }, h('p', { class: 'muted' }, 'Loading your plate list…'));
   const fileInput = h('input', { type: 'file', accept: '.csv,text/csv', class: 'sr-only', tabindex: -1, 'aria-hidden': 'true' });
@@ -556,8 +751,7 @@ export function mount(root) {
   // ---- vehicle lookup ----------------------------------------------------------------
   const lookupStatus = h('p', { class: 's-lookup' });
   function renderLookup(v) {
-    const provider = v && v.provider;
-    const name = provider ? PROVIDERS[provider] || provider.replace(/Lookup$/, '') : null;
+    const name = (v && v.provider) || null; // the service's own name, such as Auto.dev
     fill(lookupStatus,
       h('span', { class: `dot ${name ? 'go' : 'fog'}` }),
       h('span', { class: 's-lookup-name' }, name || 'Off'),
@@ -585,7 +779,7 @@ export function mount(root) {
 
   async function loadAbout() {
     try {
-      const r = await get('/api/health');
+      const r = await get('/api/health', null, opts);
       if (!alive) return;
       const models = r && r.models ? r.models : {};
       const list = xs => (Array.isArray(xs) && xs.length
@@ -615,11 +809,11 @@ export function mount(root) {
 
   async function loadSettings() {
     try {
-      const r = await get('/api/settings');
+      const r = await get('/api/settings', null, opts);
       if (!alive) return;
       if (!built) {
         built = true;
-        view.replaceChildren(recognition, visits, storage, notifications, plateList, lookup, exportsGroup, about);
+        view.replaceChildren(recognition, visits, storage, notifications, phone, plateList, lookup, exportsGroup, about);
       }
       applyPayload(r);
     } catch (err) {
@@ -634,7 +828,7 @@ export function mount(root) {
 
   async function loadList() {
     try {
-      const r = await get('/api/list');
+      const r = await get('/api/list', null, opts);
       if (alive) renderList(r);
     } catch (err) {
       if (alive) listSummary.replaceChildren(h('p', { class: 's-error' }, `The plate list did not load: ${err.message}`));
@@ -644,6 +838,7 @@ export function mount(root) {
   loadSettings();
   loadList();
   loadAbout();
+  loadLan();
 
   const refresh = debounce(loadSettings, 250);
   const refreshUsage = debounce(loadSettings, 3000); // new sightings grow the database
@@ -652,11 +847,13 @@ export function mount(root) {
     bus.on('data.cleared', () => refresh()),
     bus.on('event.new', () => refreshUsage()),
     bus.on('list', () => loadList()),
-    bus.on('connection', s => { if (s && s.online) { refresh(); loadList(); } }),
+    // back online: platescan may have been restarted, perhaps open to the network now
+    bus.on('connection', s => { if (s && s.online) { refresh(); loadList(); loadLan(); } }),
   );
 
   return () => {
     alive = false;
+    life.abort();
     offs.forEach(off => off());
     refresh.cancel();
     refreshUsage.cancel();
