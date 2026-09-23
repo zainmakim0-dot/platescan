@@ -41,6 +41,35 @@ _CARRY_MAX = 32            # cap on remembered expired tracks
 _URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
 
 
+LABEL_PAD = 3                  # px of dark background around a server-drawn label's text
+LABEL_BG = (24, 24, 24)
+
+
+def _overlaps(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _place_labels(boxes, sizes, bounds: tuple[int, int] | None = None) -> list[tuple[int, int, int, int] | None]:
+    """Where each box's label goes, as (x1, y1, x2, y2), in order: just above the box; below it
+    when that would overlap a label already placed (or leave the picture, with `bounds` =
+    (width, height)); None, text skipped, when below would too. `sizes` are the labels'
+    (width, height) with their background."""
+    placed, out = [], []
+    for (x1, y1, x2, y2), (tw, th) in zip(boxes, sizes):
+        x = max(0, min(int(x1), bounds[0] - tw)) if bounds else int(x1)
+        spot = None
+        for rect in ((x, int(y1) - th, x + tw, int(y1)), (x, int(y2), x + tw, int(y2) + th)):
+            if bounds and (rect[1] < 0 or rect[3] > bounds[1]):
+                continue
+            if not any(_overlaps(rect, p) for p in placed):
+                spot = rect
+                break
+        if spot is not None:
+            placed.append(spot)
+        out.append(spot)
+    return out
+
+
 def _medians(samples) -> tuple[float, float, float]:
     return (median(e[1] for e in samples), median(e[2] for e in samples), median(e[3] for e in samples))
 
@@ -477,14 +506,26 @@ class Watcher:
         if self.zone:
             x1, y1, x2, y2 = self.zone
             cv2.rectangle(out, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)), (200, 200, 200), 1)
+        labels = []
         for t in self._tracks:
             x1, y1, x2, y2 = t.box
             color = (61, 179, 242) if t.confirmed else (166, 151, 141)
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-            label = t.result.display if t.confirmed else t.vote().text
             fs = max(0.35, min(0.9, (y2 - y1) / 40.0))
-            cv2.putText(out, label, (x1, max(10, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, fs, color,
-                        1 if fs < 0.6 else 2, cv2.LINE_AA)
+            thick = 1 if fs < 0.6 else 2
+            text = t.result.display if t.confirmed else t.vote().text
+            (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, thick)
+            labels.append((t.box, text, color, fs, thick, base, (tw + 2 * LABEL_PAD, th + base + 2 * LABEL_PAD)))
+        # labels after every box, so no box is drawn across a label; a crowded row moves labels
+        # below their boxes, or leaves one out, rather than printing them over each other
+        spots = _place_labels([lb[0] for lb in labels], [lb[6] for lb in labels], bounds=(w, h))
+        for (_, text, color, fs, thick, base, _), spot in zip(labels, spots):
+            if spot is None or not text:
+                continue
+            lx1, ly1, lx2, ly2 = spot
+            cv2.rectangle(out, (lx1, ly1), (lx2 - 1, ly2 - 1), LABEL_BG, cv2.FILLED)
+            cv2.putText(out, text, (lx1 + LABEL_PAD, ly2 - LABEL_PAD - base), cv2.FONT_HERSHEY_SIMPLEX, fs, color,
+                        thick, cv2.LINE_AA)
         return out
 
     def _publish(self, frame: np.ndarray, now: float, force: bool) -> None:
@@ -524,7 +565,8 @@ class Watcher:
                 in_view.append({
                     "track": t.id, "plate": res.key if res is not None else v.text,
                     "display": res.display if res is not None else v.text, "confirmed": t.confirmed,
-                    "confidence": v.confidence, "box": list(t.box), "frames": t.frames,
+                    "confidence": v.confidence, "read": v.text, "chars": list(v.chars),
+                    "box": list(t.box), "frames": t.frames,
                     "first_seen": t.first_seen, "dwell": round(t.last_seen - t.first_seen, 1),
                     "direction": t.direction(self.size[0]), "event_id": t.event_id,
                     "special_code": rec.special_code if rec else None,

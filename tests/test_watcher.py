@@ -533,3 +533,52 @@ def test_a_recurring_strong_misread_in_a_confirmed_plates_box_does_not_build_up_
     for i in range(3 + 4 * len(cycle)):
         w.process_frame(frame(), now=float(i))
     assert seen == ["ABC1234"]
+
+
+# -- server batch ---------------------------------------------------------------------------
+
+def test_in_view_carries_the_voted_read_and_its_character_confidences():
+    from platescan.engine import vote_text
+    read = PlateRead("ABC1234", 0.8, (10, 10, 90, 34), (0.99, 0.9, 0.8, 0.99, 0.95, 0.9, 0.85))
+    w = watcher([[read]] * 4, min_frames=3, min_conf=0.5)
+    for i in range(4):
+        w.process_frame(frame(), now=float(i))
+    [v] = w.state()["in_view"]
+    assert v["confirmed"] is True and v["read"] == "ABC1234"
+    assert v["chars"] == list(vote_text([read] * 4).chars) and len(v["chars"]) == 7
+    assert v["chars"][2] == min(v["chars"]) and all(0 < c <= 1 for c in v["chars"])
+
+
+def test_place_labels_never_overlaps_on_a_crowded_row():
+    from platescan.watcher import _overlaps, _place_labels
+    boxes = [(10 + i * 62, 300, 70 + i * 62, 330) for i in range(10)]          # 10 adjacent plates
+    spots = _place_labels(boxes, [(150, 22)] * 10, bounds=(1280, 720))          # labels much wider than a plate
+    placed = [s for s in spots if s is not None]
+    assert spots[0] == (10, 278, 160, 300)                                       # the first sits just above
+    assert any(s[1] >= 330 for s in placed)                                      # a crowded one moves below
+    assert None in spots                                                         # and one with no room is left out
+    assert not any(_overlaps(a, b) for i, a in enumerate(placed) for b in placed[i + 1:])
+    for (x1, y1, x2, y2), s in zip(boxes, spots):
+        assert s is None or s[3] == y1 or s[1] == y2                             # touching its own box
+    assert _place_labels([(0, 0, 60, 20)], [(80, 22)], bounds=(1280, 720)) == [(0, 20, 80, 42)]   # top edge: below
+    assert _place_labels([(1250, 100, 1275, 120)], [(80, 22)], bounds=(1280, 720)) == [(1200, 78, 1280, 100)]
+
+
+def test_annotate_a_crowded_row_draws_every_box_and_non_overlapping_labels(monkeypatch):
+    import platescan.watcher as wmod
+    w = watcher([[r("ABC%03d" % i, box=(10 + i * 62, 300, 70 + i * 62, 330)) for i in range(10)]] * 4,
+                min_frames=3)
+    for i in range(4):
+        w.process_frame(frame(), now=float(i))
+    assert len(w._tracks) == 10
+    placed = []
+    real = wmod._place_labels
+    monkeypatch.setattr(wmod, "_place_labels", lambda *a, **k: placed.extend(real(*a, **k)) or placed[-10:])
+    out = w._annotate(frame())
+    spots = [s for s in placed if s is not None]
+    assert spots and not any(wmod._overlaps(a, b) for i, a in enumerate(spots) for b in spots[i + 1:])
+    for x1, y1, x2, y2 in spots:                                                  # each on a dark background
+        assert (out[y1 + 1, x1 + 1] == wmod.LABEL_BG).all()
+    for t in w._tracks:                                                           # every box drawn, text or not
+        x1, y1, x2, y2 = t.box
+        assert out[(y1 + y2) // 2, x1].any()
