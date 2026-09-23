@@ -130,13 +130,14 @@ def frame(request: Request, camera_id: int):
 @router.get("/api/cameras/{camera_id}/stream.mjpg")
 async def mjpeg(request: Request, camera_id: int):
     svc = services(request)
+    stopping = request.app.state.stopping  # the server is shutting down: end the stream
     # Every lookup runs off the event loop: nothing here may wait on a camera being restarted.
     if await run_in_threadpool(svc.cameras.watcher, camera_id) is None:
         raise HTTPException(404, "Camera is not running.")
 
     async def gen():
         seq, current, missing_since = 0, None, None
-        while not await request.is_disconnected():
+        while not stopping.is_set() and not await request.is_disconnected():
             w = await run_in_threadpool(svc.cameras.watcher, camera_id)
             if w is None:
                 # A settings change restarts the camera: wait for its new watcher rather than end

@@ -21,9 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def main() -> None:
-    import uvicorn
-
-    from platescan.server import create_app
+    from platescan.server import camera_source, create_app, serve
     from platescan.services import Paths, default_services
 
     ap = argparse.ArgumentParser()
@@ -42,8 +40,9 @@ def main() -> None:
         shutil.copy(ROOT / "data" / "plates.csv", data / "plates.csv")
 
     svc = default_services(Paths(data))
-    if args.camera and not any(c["source"] == args.camera for c in svc.store.list_cameras()):
-        svc.store.add_camera(Path(args.camera).stem or "Camera", args.camera, loop=args.loop)
+    source = camera_source(args.camera) if args.camera else None
+    if source and not any(c["source"] in (source, args.camera) for c in svc.store.list_cameras()):
+        svc.store.add_camera(Path(args.camera).stem or "Camera", source, loop=args.loop)
     if args.seed and svc.store.search(limit=1)[1] == 0:
         for name in ("ten_cars.jpg", "car1.png"):
             img = cv2.imread(str(ROOT / "samples" / name))
@@ -51,7 +50,8 @@ def main() -> None:
             svc.photo.save(svc.store, results, img, "photo")
     app = create_app(svc, start=True)
     print(f"dev server on http://127.0.0.1:{args.port} (data: {data})", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    # Ctrl+C ends open SSE/MJPEG streams first (server.Server); 3 s is the backstop.
+    serve(app, host="127.0.0.1", port=args.port, log_level="warning", timeout_graceful_shutdown=3)
 
 
 if __name__ == "__main__":

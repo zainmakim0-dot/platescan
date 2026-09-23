@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, engine
 from .api import cameras, events, manage, scan, stream
@@ -22,6 +25,10 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CROSS_SITE = "Another website can't change platescan's data. Open platescan itself and try there."
 ALLOW_HOST_NEEDS_LAN = "--allow-host needs --host 0.0.0.0 (names outside this Mac must sign in with the access code)"
+# Their INFO lines carry whole request URLs: the CarsXE key rides in its query string, and a
+# webhook URL often holds a token.
+QUIET_LOGGERS = ("httpx", "httpcore")
+NO_FRAMES = "frame-ancestors 'none'"
 
 
 def _host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
@@ -69,6 +76,34 @@ class SameOriginWrites:
         return mine is None or _host_port(o.netloc, o.scheme.lower()) != mine
 
 
+class NoFraming:
+    """Every response tells the browser never to show it inside another site's frame
+    (clickjacking): X-Frame-Options for older browsers, CSP frame-ancestors for the rest.
+    Outermost, so refusals (wrong Host, sign-in) carry it too. Pure ASGI, so streaming
+    responses are passed through as they are sent."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_framing(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Frame-Options"] = "DENY"
+                csp = headers.get("Content-Security-Policy")
+                if csp is None:
+                    headers["Content-Security-Policy"] = NO_FRAMES
+                elif "frame-ancestors" not in csp:
+                    headers["Content-Security-Policy"] = f"{csp.rstrip('; ')}; {NO_FRAMES}"
+            await send(message)
+
+        await self.app(scope, receive, send_no_framing)
+
+
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
                https: bool = False, allow_hosts=()) -> FastAPI:
     """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
@@ -92,17 +127,21 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
     app.state.lan, app.state.https = lan, https
+    # Set when the server starts shutting down (Server below): open SSE and MJPEG streams
+    # watch it and end, instead of waiting out the graceful-shutdown timeout and being cancelled.
+    app.state.stopping = threading.Event()
     app.add_middleware(SameOriginWrites)
     if lan:
         guard = Guard(load_secret(services.paths.tls / "session.key"),
                       lambda: services.settings().get("access_code"), https)
         install_login_routes(app, guard)
         app.add_middleware(AccessMiddleware, guard=guard)  # runs before the CSRF check
-        # outermost: a DNS-rebinding page never reaches sign-in (or its shared attempt limit)
+        # outermost check: a DNS-rebinding page never reaches sign-in (or its shared attempt limit)
         app.state.lan_hosts = LanHosts(allow_hosts)  # looked up now, not on the first request
         app.add_middleware(LanHostOnly, hosts=app.state.lan_hosts)
     else:
-        app.add_middleware(LoopbackHostOnly)  # outermost: DNS rebinding never reaches a route
+        app.add_middleware(LoopbackHostOnly)  # outermost check: DNS rebinding never reaches a route
+    app.add_middleware(NoFraming)  # wraps everything, so even a refusal carries its headers
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
         app.include_router(r)
 
@@ -129,10 +168,51 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     return app
 
 
+class Server(uvicorn.Server):
+    """uvicorn's server, but shutting down (Ctrl+C, or anything that stops it) first sets
+    `stopping`, so open SSE and MJPEG streams end on their own within a second. Otherwise they
+    run until the graceful-shutdown timeout, get cancelled, and uvicorn prints a traceback."""
+
+    def __init__(self, config: uvicorn.Config, stopping: threading.Event) -> None:
+        super().__init__(config)
+        self.stopping = stopping
+
+    def handle_exit(self, sig, frame) -> None:
+        self.stopping.set()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets=None) -> None:
+        self.stopping.set()
+        await super().shutdown(sockets=sockets)
+
+
+def serve(app: FastAPI, **config) -> None:
+    """uvicorn.run(app, **config), with the Server above."""
+    server = Server(uvicorn.Config(app, **config), app.state.stopping)
+    try:
+        server.run()
+    except KeyboardInterrupt:  # uvicorn re-raises the Ctrl+C it caught once it has shut down
+        pass
+    if not server.started:
+        sys.exit(3)  # uvicorn's own exit code for a server that never started (port in use, ...)
+
+
+def configure_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def camera_source(raw: str) -> str:
+    """A --camera value as stored: a local file as an absolute path, so the camera still works
+    when the app is started from another folder. A device index or a URL is kept as given."""
+    if raw.isdigit() or "://" in raw:
+        return raw
+    return str(Path(raw).expanduser().resolve())
+
+
 def main() -> None:
     import argparse
-
-    import uvicorn
 
     from .security import canonical_code, ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, \
         new_access_code
@@ -163,7 +243,7 @@ def main() -> None:
     lan = not (args.host.lower() == "localhost" or is_loopback(args.host))
     if args.allow_host and not lan:  # no sign-in without LAN mode: another name would be wide open
         ap.error(ALLOW_HOST_NEEDS_LAN)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging()
     svc = default_services()
     tls = {}
     if args.https:
@@ -177,12 +257,14 @@ def main() -> None:
         if args.new_code:
             print(f"New access code: {format_code(svc.settings()['access_code'])}")
     if args.camera:
-        existing = next((c for c in svc.store.list_cameras() if c["source"] == args.camera), None)
+        source = camera_source(args.camera)
+        # also the camera an earlier start stored with the path as typed: it gets the absolute one
+        existing = next((c for c in svc.store.list_cameras() if c["source"] in (source, args.camera)), None)
         if existing:
-            svc.store.update_camera(existing["id"], enabled=True, loop=args.loop)
+            svc.store.update_camera(existing["id"], source=source, enabled=True, loop=args.loop)
         else:
             svc.store.add_camera(Path(args.camera).name if not args.camera.isdigit() else f"Camera {args.camera}",
-                                 args.camera, loop=args.loop)
+                                 source, loop=args.loop)
     svc.photo.reader.load()  # load the photo models now, not on the first scan
     extra = list(args.allow_host)
     if lan and args.host not in ("0.0.0.0", "::"):  # a specific address people will type: answer at it too
@@ -201,11 +283,11 @@ def main() -> None:
         if not args.https:
             print("  add --https so phone browsers allow the camera (they will warn once about the certificate)")
     print("vehicle lookup:", provider_name(svc.vehicle_lookup) or "off")
-    # an open SSE or MJPEG stream never ends by itself: after 3 s, shutdown cancels it.
+    # Open SSE and MJPEG streams end when shutdown starts (Server); the 3 s timeout is a backstop.
     # proxy_headers off: the client address is always the real TCP peer, never X-Forwarded-For
     # (security.from_this_mac trusts a loopback peer).
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=3,
-                proxy_headers=False, **tls)
+    serve(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=3,
+          proxy_headers=False, **tls)
 
 
 if __name__ == "__main__":

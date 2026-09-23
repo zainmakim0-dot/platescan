@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 import threading
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
@@ -43,6 +43,21 @@ def fuzzy_matches(pattern: str, plate: str, chars=()) -> bool:
     i = diffs[0]
     unsure = i < len(chars) and chars[i] < 0.9
     return key[i] in lookalike_class(pat[i]) or unsure
+
+
+def _redact(text: str, url: str) -> str:
+    """`text` without the webhook address, as given or as httpx writes it, or its path and
+    query on their own: a webhook URL often carries a token, and this text gets logged."""
+    try:
+        forms = [url, str(httpx.URL(url))]
+    except Exception:
+        forms = [url]
+    for form in list(forms):
+        u = urlsplit(form)
+        forms += [u.path + (f"?{u.query}" if u.query else ""), u.query, u.path]
+    for secret in sorted({f for f in forms if len(f) > 1}, key=len, reverse=True):
+        text = text.replace(secret, "…")
+    return text
 
 
 def valid_webhook(url: str) -> bool:
@@ -94,8 +109,8 @@ class WebhookNotifier:
             r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
                                   headers={"Content-Type": "application/json"})
             return r.status_code < 400, f"HTTP {r.status_code}"
-        except httpx.HTTPError as e:
-            return False, str(e)
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            return False, _redact(str(e), url) or type(e).__name__
 
     def send(self, title: str, body: str, payload: dict) -> None:
         def run():

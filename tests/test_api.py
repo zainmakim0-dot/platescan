@@ -761,3 +761,74 @@ def test_delete_all_data_forgets_stopped_camera_stills(live_server, monkeypatch)
     assert httpx.delete(f"{base}/api/data").json() == {"ok": True}
     assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 404
     assert httpx.get(f"{base}/api/cameras/{cam['id']}").json()["name"] == "Gate"       # cameras stay
+
+
+# -- final review ---------------------------------------------------------------------------
+
+def test_ctrl_c_with_a_tab_open_ends_the_streams_without_a_traceback(app_svc, monkeypatch):
+    """Ctrl+C while a tab holds /api/stream and an MJPEG stream open: both end as soon as
+    shutdown starts, so uvicorn neither waits out its graceful timeout nor cancels them and
+    prints "Exception in ASGI application"."""
+    import logging
+    import signal
+    import socket
+
+    import httpx
+    import uvicorn
+
+    from platescan import cameras as cammod
+    from platescan.server import Server
+    monkeypatch.setattr(cammod, "Watcher", SlowStopWatcher)
+    c, s = app_svc
+    cam = s.cameras.add("Gate", "rtsp://gate")
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = Server(uvicorn.Config(c.app, lifespan="off", log_level="warning", timeout_graceful_shutdown=3),
+                    c.app.state.stopping)
+    records = []
+    keep = logging.Handler()
+    keep.emit = records.append
+    uvicorn_log = logging.getLogger("uvicorn.error")   # after Config(): its logging setup drops old handlers
+    uvicorn_log.addHandler(keep)
+    t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    t.start()
+    deadline = time.time() + 5
+    while not server.started and time.time() < deadline:
+        time.sleep(0.02)
+    base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    opened, ended = {}, {}
+
+    def read(name, path):
+        try:
+            with httpx.stream("GET", base + path, timeout=10) as r:
+                opened[name] = r.status_code
+                for _ in r.iter_bytes():
+                    pass
+            ended[name] = "clean"
+        except httpx.HTTPError as e:
+            ended[name] = repr(e)
+
+    readers = [threading.Thread(target=read, args=(n, p), daemon=True)
+               for n, p in (("sse", "/api/stream"), ("mjpeg", f"/api/cameras/{cam['id']}/stream.mjpg"))]
+    try:
+        for r in readers:
+            r.start()
+        deadline = time.time() + 5
+        while len(opened) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+        assert opened == {"sse": 200, "mjpeg": 200}
+        time.sleep(0.3)
+        t0 = time.perf_counter()
+        server.handle_exit(signal.SIGINT, None)          # what Ctrl+C calls
+        t.join(6)
+        took = time.perf_counter() - t0
+        for r in readers:
+            r.join(2)
+    finally:
+        uvicorn_log.removeHandler(keep)
+        sock.close()
+    assert not t.is_alive() and took < 2.0, f"shutdown took {took:.1f} s"   # the timeout (3 s) never ran out
+    assert ended == {"sse": "clean", "mjpeg": "clean"}
+    messages = [r.getMessage() for r in records]
+    assert not any("Exception in ASGI application" in m or "timeout graceful shutdown" in m
+                   for m in messages), messages

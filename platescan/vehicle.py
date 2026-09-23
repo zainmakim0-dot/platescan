@@ -156,7 +156,8 @@ class CarsXELookup:
                 msg = body.get("message") or body.get("error") or msg
             except ValueError:
                 pass
-            raise PermissionError(f"CarsXE: {msg}")
+            # shown in Settings; an error that quotes the key must not show it there
+            raise PermissionError(f"CarsXE: {str(msg).replace(self._key, '…')}")
         info: VehicleInfo | None = None
         if r.status_code == 200:
             try:

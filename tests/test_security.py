@@ -375,15 +375,14 @@ class _Reader:
 
 
 def _run_main(monkeypatch, tmp_path, *argv):
-    """server.main() with a test Services and uvicorn.run captured instead of serving."""
-    import uvicorn
-
+    """server.main() with a test Services and server.serve captured instead of serving."""
+    import platescan.server as server_mod
     import platescan.services as services_mod
     s = Services(Paths(tmp_path), photo_reader=_Reader(), frame_reader_factory=None, vehicles=None,
                  notifiers=[], start_threads=False)
     ran = {}
     monkeypatch.setattr(services_mod, "default_services", lambda paths=None: s)
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(app=app, **kw))
+    monkeypatch.setattr(server_mod, "serve", lambda app, **kw: ran.update(app=app, **kw))
     monkeypatch.setattr(sys, "argv", ["platescan-web", *argv])
     from platescan.server import main
     main()
@@ -536,3 +535,101 @@ def test_main_allow_host(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit):
         _run_main(monkeypatch, tmp_path, "--allow-host", "evil.example/x")
     assert "not a host name" in capsys.readouterr().err
+
+
+# -- final review ---------------------------------------------------------------------------
+
+def _no_framing(r) -> bool:
+    return (r.headers.get_list("x-frame-options") == ["DENY"]
+            and "frame-ancestors 'none'" in r.headers.get("content-security-policy", ""))
+
+
+def test_every_response_refuses_to_be_framed(svc):
+    """Clickjacking: pages, the API, refusals and the sign-in page all say "never in a frame"."""
+    local = TestClient(create_app(svc("a")), base_url=LOCAL_URL)
+    for r in (local.get("/"), local.get("/api/health"), local.get("/static/app.css"),
+              local.get("/api/events/999"),                                     # a 404
+              local.get("/api/health", headers={"Host": "evil.example"}),       # the Host refusal
+              local.post("/api/watchlist", json={"pattern": "A*"}, headers={"Origin": "http://evil.example"})):
+        assert _no_framing(r), (r.request.url, r.status_code, r.headers)
+    lan = create_app(svc("b"), lan=True)
+    phone = TestClient(lan, client=REMOTE, base_url=REMOTE_URL)
+    for r in (phone.get("/api/health"),                                         # 401 before sign-in
+              phone.get("/login"),                                              # sets its own XFO: not doubled
+              phone.get("/settings", follow_redirects=False)):
+        assert _no_framing(r), (r.request.url, r.status_code, r.headers)
+
+
+def test_the_web_app_logs_no_api_key_or_webhook_token(caplog):
+    """httpx logs every request's full URL at INFO: the CarsXE key is in the query string and a
+    webhook URL often holds a token. The web app's logging keeps both out of its output."""
+    import logging
+
+    import httpx
+
+    from platescan.alerts import WebhookNotifier
+    from platescan.server import QUIET_LOGGERS, configure_logging
+    from platescan.vehicle import CarsXELookup
+
+    key, token = "CARSXE-KEY-5b1f", "hook-token-9c2e"
+    hook = f"https://hooks.example/services/{token}?token={token}"
+
+    def answer(request):
+        if "carsxe" in request.url.host:
+            return httpx.Response(200, json={"success": True, "make": "Honda", "vin": "V1"})
+        if request.url.host == "down.example":
+            raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
+        return httpx.Response(200)
+
+    def lookups_and_hooks():
+        client = httpx.Client(transport=httpx.MockTransport(answer))
+        assert CarsXELookup(key, client=client).lookup("AXJL595").make == "Honda"
+        assert WebhookNotifier(lambda: {"webhook_url": hook}, client).send_sync("t", "b", {}) == (True, "HTTP 200")
+        down = hook.replace("hooks.example", "down.example")
+        ok, detail = WebhookNotifier(lambda: {"webhook_url": down}, client).send_sync("t", "b", {})
+        assert not ok and token not in detail                                  # shown in Settings, and logged
+        logging.getLogger("platescan").warning("webhook failed: %s", detail)
+
+    levels = {name: logging.getLogger(name).level for name in QUIET_LOGGERS}
+    try:
+        for name in QUIET_LOGGERS:                                              # as before the fix...
+            logging.getLogger(name).setLevel(logging.NOTSET)
+        with caplog.at_level(logging.DEBUG):
+            lookups_and_hooks()
+        assert key in caplog.text and token in caplog.text                     # ...both leaked
+        caplog.clear()
+        configure_logging()
+        with caplog.at_level(logging.DEBUG):
+            lookups_and_hooks()
+        assert caplog.records and key not in caplog.text and token not in caplog.text, caplog.text
+    finally:
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
+
+
+def test_carsxe_refusal_message_never_repeats_the_key():
+    import httpx
+
+    from platescan.vehicle import CarsXELookup
+
+    key = "CARSXE-KEY-5b1f"
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(401, json={"message": f"Invalid key {key}"})))
+    with pytest.raises(PermissionError) as e:
+        CarsXELookup(key, client=client).lookup("AXJL595")
+    assert key not in str(e.value) and str(e.value).startswith("CarsXE: Invalid key")
+
+
+def test_camera_flag_stores_a_local_file_as_an_absolute_path(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    (work / "clips").mkdir(parents=True)
+    monkeypatch.chdir(work)
+    s, _ = _run_main(monkeypatch, tmp_path, "--camera", "clips/lot.mp4", "--loop")
+    [cam] = s.store.list_cameras()
+    assert cam["source"] == str(work / "clips" / "lot.mp4") and cam["name"] == "lot.mp4" and cam["loop"]
+    s.store.update_camera(cam["id"], source="clips/lot.mp4")                    # stored as typed by an older start
+    s, _ = _run_main(monkeypatch, tmp_path, "--camera", "clips/lot.mp4")
+    assert [c["source"] for c in s.store.list_cameras()] == [str(work / "clips" / "lot.mp4")]  # fixed, not doubled
+    for raw in ("0", "rtsp://gate.local/stream", "http://cam.local/video.mjpg"):
+        s, _ = _run_main(monkeypatch, tmp_path, "--camera", raw)
+        assert any(c["source"] == raw for c in s.store.list_cameras()), raw     # kept as given
