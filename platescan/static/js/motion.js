@@ -522,32 +522,47 @@ export function slideIndicator(indicator, target, { axis = 'y', animate = true }
 /** Give a segmented control a sliding pill: `group` holds items (`item` selector, default
  *  '.seg-item') that each wrap a radio. The pill sits under the checked item and slides to
  *  a new one with the spring (FLIP: the new size and place are set at once, the move is a
- *  transform). The group gets .has-pill, which turns off the per-item checked background.
- *  Returns {update, destroy}; ui.js segmented() calls this for you. */
+ *  transform). The group gets .has-pill, which turns off the per-item checked background of
+ *  .seg (a view's own markup needs its own .has-pill rule), and becomes position: relative
+ *  if it was static. Items must be position: relative (or z-index above the pill) to sit on
+ *  top of it. Returns {update, destroy}; ui.js segmented() calls this for you.
+ *    segPill(rangeEl, {item: 'label'})  */
 export function segPill(group, { item = '.seg-item' } = {}) {
   if (!group) return { update() {}, destroy() {} };
   let pill = group.querySelector(':scope > .seg-pill');
   if (!pill) { pill = hidden(span('seg-pill')); group.prepend(pill); }
+  if (getComputedStyle(group).position === 'static') group.style.position = 'relative'; // the pill's frame
   group.classList.add('has-pill');
   let last = null;
   const update = ({ animate = true } = {}) => {
     const on = [...group.querySelectorAll(item)].find(el => el.querySelector('input:checked'));
     if (!on) { pill.hidden = true; last = null; return; }
-    const x = on.offsetLeft;
-    const y = on.offsetTop;
+    pill.hidden = false;
+    // Where the pill sits untransformed, from its box minus its current transform (a
+    // <fieldset> places absolute children inside its padding, other boxes at their padding
+    // edge, so offsets alone would be off by that much). The pill scales from its left edge.
+    const t = getComputedStyle(pill).transform;
+    const m = t && t !== 'none' ? new DOMMatrixReadOnly(t) : { e: 0, f: 0 };
+    const pr = pill.getBoundingClientRect();
+    const r = on.getBoundingClientRect();
+    const x = Math.round((r.left - (pr.left - m.e)) * 100) / 100;
+    const y = Math.round((r.top - (pr.top - m.f)) * 100) / 100;
     const w = on.offsetWidth;
     const hgt = on.offsetHeight;
-    pill.hidden = false;
     pill.style.width = `${w}px`;
     pill.style.height = `${hgt}px`;
     pill.style.transform = `translate(${x}px, ${y}px)`;
     const prev = last;
     last = { x, y, w };
     if (!animate || !prev || (prev.x === x && prev.y === y && prev.w === w) || reducedMotion() || !canAnimate(pill)) return;
-    pill.animate([
-      { transform: `translate(${prev.x}px, ${prev.y}px) scaleX(${prev.w / w})` },
-      { transform: `translate(${x}px, ${y}px) scaleX(1)` },
-    ], { duration: 380, easing: EASE.settle }); // a softer spring: the pill never leaves the control
+    // A second change mid-slide carries on from where the pill is now (its width is
+    // already the new one, so its current scale is rebased onto it).
+    const moving = pill.getAnimations().length > 0 && m.a !== undefined;
+    for (const a of pill.getAnimations()) a.cancel();
+    const from = moving ? `translate(${m.e}px, ${m.f}px) scaleX(${(m.a * prev.w) / w})`
+      : `translate(${prev.x}px, ${prev.y}px) scaleX(${prev.w / w})`;
+    pill.animate([{ transform: from }, { transform: `translate(${x}px, ${y}px) scaleX(1)` }],
+      { duration: 380, easing: EASE.settle }); // a softer spring: the pill never leaves the control
   };
   const onChange = () => update();
   group.addEventListener('change', onChange);
