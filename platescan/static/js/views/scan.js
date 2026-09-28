@@ -587,8 +587,31 @@ export function mount(root) {
       refreshHighlight();
       if (n !== null) goToRow(n);
     });
-    item.shot = { src: picture, frame, img, boxes };
+    // The number tags are placed by measuring the photo as shown, so again when it resizes.
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { const ov = mine(); if (ov) placeTags(ov); }) : null;
+    if (ro) ro.observe(img);
+    item.shot = { src: picture, frame, img, boxes, ro };
     return item.shot;
+  }
+
+  /** Each box's number tag goes where it fits inside the photo: above the box, or below it
+   *  when the box is too near the top; from the box's left, or ending at its right when it
+   *  would run off the right edge. */
+  function placeTags(ov) {
+    const { item, img } = ov;
+    const w = img ? img.clientWidth : 0;
+    const ht = img ? img.clientHeight : 0;
+    if (!w || !ht || !item.result) return;
+    const { width: W, height: H } = item.result;
+    for (const read of item.reads) {
+      const box = ov.boxFor.get(read.n);
+      const tag = box && box.querySelector('.box-num');
+      if (!tag) continue;
+      const x1 = (read.box[0] / W) * w;
+      const y1 = (read.box[1] / H) * ht;
+      box.classList.toggle('num-below', y1 < tag.offsetHeight + 6);
+      box.classList.toggle('num-end', Math.max(0, x1 - 5) + tag.offsetWidth > w);
+    }
   }
 
   /** A read's box over the photo, placed in percentages of the photo so it scales with it.
@@ -596,12 +619,20 @@ export function mount(root) {
   function boxEl(item, read, hi) {
     const { width: W, height: H } = item.result;
     const [x1, y1, x2, y2] = read.box;
+    const bw = Math.max(1, x2 - x1);
+    const bh = Math.max(1, y2 - y1);
     const at = v => `${(v * 100).toFixed(3)}%`;
+    const gap = (v, size) => (Math.max(0, v) / size).toFixed(4);
     const box = h('span', {
       class: ['box', `tone-${toneOf(read)}`, hi === read.n ? 'is-hi' : null,
         y1 / H < 0.09 ? 'num-below' : null, x1 / W > 0.94 ? 'num-end' : null],
       'data-n': read.n,
-      style: { left: at(x1 / W), top: at(y1 / H), width: at((x2 - x1) / W), height: at((y2 - y1) / H) },
+      style: {
+        left: at(x1 / W), top: at(y1 / H), width: at(bw / W), height: at(bh / H),
+        // The room between the box and each edge of the photo, in box widths or heights:
+        // the brackets and the tag stay inside the photo (scan.css clamps them with it).
+        '--gl': gap(x1, bw), '--gr': gap(W - x2, bw), '--gt': gap(y1, bh), '--gb': gap(H - y2, bh),
+      },
     },
     h('span', { class: 'box-num' }, String(read.n)),
     h('span', { class: 'lock' }, h('i'), h('i'), h('i'), h('i')));
@@ -622,6 +653,7 @@ export function mount(root) {
       return;
     }
     stopStageSweep(); // it fades out while the boxes lock on
+    placeTags(ov);
     const fresh = Boolean(item.fresh) && item.status === 'done';
     item.fresh = false;
     if (!item.reads.length) {
@@ -638,7 +670,13 @@ export function mount(root) {
     if (plates) countUp(plates, item.reads.length, { duration: 700 });
     if (took) countUp(took, item.result.ms, { duration: 700, format: fmtMs });
     const rows = [...ov.rowFor.values()];
-    readSequence({ boxes: [...ov.boxFor.values()], rows: rows.slice(0, READ_ROWS) }).then(() => {
+    // Box n locks on as row n rises beside it (both step left to right at about the same
+    // pace), so the reads column is never an empty panel while the boxes lock on. Each half
+    // keeps within readSequence's 1.2 s.
+    Promise.all([
+      readSequence({ boxes: [...ov.boxFor.values()] }),
+      readSequence({ rows: rows.slice(0, READ_ROWS) }),
+    ]).then(() => {
       if (disposed || overlay !== ov) return;
       // A read that raised an alert rings once, in the alert's colour.
       for (const li of rows) {
@@ -1424,7 +1462,10 @@ export function mount(root) {
     timers.clear();
     // Scan lines loop until stopped: stop them so nothing keeps the old page alive.
     stopStageSweep();
-    for (const p of photos) if (p.sweep) { p.sweep.stop(); p.sweep = null; }
+    for (const p of photos) {
+      if (p.sweep) { p.sweep.stop(); p.sweep = null; }
+      if (p.shot && p.shot.ro) p.shot.ro.disconnect();
+    }
     for (const off of offs) off();
     for (const d of [...dialogs]) d.close();
     for (const u of objectUrls) URL.revokeObjectURL(u);

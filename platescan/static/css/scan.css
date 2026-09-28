@@ -366,7 +366,11 @@
 }
 .v-scan .stage-title .icon { color: var(--fog); }
 .v-scan .stage-head dl.pairs { gap: 4px 22px; }
-.v-scan .stage-head dl.pairs dd { font: 600 20px/1.2 var(--font-display); letter-spacing: .01em; }
+.v-scan .stage-head dl.pairs dd {
+  font: 600 20px/1.2 var(--font-display);
+  font-variant-numeric: tabular-nums; /* after the shorthand, which resets it: the rolled numbers keep their width */
+  letter-spacing: .01em;
+}
 .v-scan .stage-grid { display: grid; gap: 16px; align-items: start; }
 @container stage (min-width: 940px) {
   .v-scan .stage-grid:not(.no-figure) { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
@@ -402,10 +406,14 @@
 .v-scan .box.tone-stop { --tone: var(--box-stop); }
 /* a thin outline under the bright corner brackets, with a dark hairline so it holds on a
    bright photo */
+/* Outline, brackets and tag reach past the box by a few px, but never past the photo's edge:
+   --gl/--gr/--gt/--gb (scan.js) are the room to each edge in box widths or heights. */
 .v-scan .box::before, .v-scan .box::after {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset:
+    max(-2px, calc(var(--gt, 1) * -100%)) max(-2px, calc(var(--gr, 1) * -100%))
+    max(-2px, calc(var(--gb, 1) * -100%)) max(-2px, calc(var(--gl, 1) * -100%));
   border-radius: 3px;
 }
 .v-scan .box::before { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--tone) 72%, transparent), 0 0 0 3px rgba(4, 6, 18, .3); }
@@ -420,13 +428,15 @@
 .v-scan .box.is-hi::after { opacity: 1; }
 .v-scan .shot-frame.has-hi .box:not(.is-hi) { opacity: .4; }
 .v-scan .box .lock {
-  inset: -5px;
+  inset:
+    max(-5px, calc(var(--gt, 1) * -100%)) max(-5px, calc(var(--gr, 1) * -100%))
+    max(-5px, calc(var(--gb, 1) * -100%)) max(-5px, calc(var(--gl, 1) * -100%));
   filter: drop-shadow(0 0 1px rgba(4, 6, 18, .9)) drop-shadow(0 0 4px color-mix(in srgb, var(--tone) 70%, transparent));
 }
 .v-scan .box .lock i { width: 11px; height: 11px; }
 .v-scan .box-num {
   position: absolute;
-  left: -5px;
+  left: max(-5px, calc(var(--gl, 1) * -100%));
   bottom: calc(100% + 6px);
   min-width: 20px;
   height: 20px;
@@ -440,7 +450,7 @@
   text-align: center;
 }
 .v-scan .box.num-below .box-num { top: calc(100% + 6px); bottom: auto; }
-.v-scan .box.num-end .box-num { left: auto; right: -5px; }
+.v-scan .box.num-end .box-num { left: auto; right: max(-5px, calc(var(--gr, 1) * -100%)); }
 /* on a phone-sized photo the tags shrink, so they cover less of it */
 @container stage (max-width: 560px) {
   .v-scan .box-num { bottom: calc(100% + 5px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 12px; line-height: 16px; }
@@ -757,7 +767,7 @@
 .v-scan .tl:first-child::before { top: 50%; }
 .v-scan .tl:last-child::before { bottom: 50%; }
 .v-scan .tl:only-child::before { display: none; }
-.v-scan .tl-ts { grid-area: ts; position: relative; padding-left: 22px; font: 600 17px/1 var(--font-display); letter-spacing: .01em; }
+.v-scan .tl-ts { grid-area: ts; position: relative; padding-left: 22px; font: 600 17px/1 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: .01em; }
 .v-scan .tl-ts::before {
   content: "";
   position: absolute;
