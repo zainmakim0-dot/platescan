@@ -3,10 +3,11 @@
 // The filters live in the URL query, so a search can be shared and Back returns to it.
 // The URL is updated with replaceQuery (not navigate()), because navigate() would remount
 // the view on every keystroke and drop focus from the search field.
-// Motion: the time presets' pill slides, the count rolls like an odometer, and every new
-// set of results arrives like a departures board: the rows rise one after another while
-// their plates flip in and their confidence bars run out. A row that arrives live flips in
-// and flashes once. The text is in the DOM before any of it moves.
+// Motion: the time presets' pill slides, the count rolls like an odometer, and a new set of
+// results (a filter, a preset, a page, Enter) arrives like a departures board: the rows rise
+// one after another while their plates flip in and their confidence bars run out. While you
+// type, rows that stay put stay still and only rows new to the list fade in. A row that
+// arrives live flips in and flashes once. The text is in the DOM before any of it moves.
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, segPill } from '../motion.js';
@@ -171,6 +172,7 @@ export function mount(root, params) {
   let alive = true;
   let seq = 0;
   let loadCtl = null; // the table request in flight: a newer one, or leaving, aborts it
+  let busyTimer = 0; // marks the results .is-loading once a load has taken 150 ms
   const life = new AbortController();
   let cameraNames = new Map();
   let shown = new Map(); // event id -> the event rendered in the table
@@ -282,8 +284,7 @@ export function mount(root, params) {
   function syncControls() {
     if (qInput.value.trim().toUpperCase() !== state.q) qInput.value = state.q;
     lookalike.checked = state.lookalike;
-    for (const p of presetInputs) p.input.checked = p.key === state.range;
-    pill.update(); // setting checked in code fires no change event
+    for (const p of presetInputs) p.input.checked = p.key === state.range; // the pill follows (segPill)
     customBox.hidden = state.range !== 'custom';
     fromInput.value = state.from;
     toInput.value = state.to;
@@ -317,7 +318,7 @@ export function mount(root, params) {
     countFilters();
     if (now) { typed.cancel(); writeUrl(); load(); } else typed();
   }
-  const typed = debounce(() => { writeUrl(); load(); }, 250);
+  const typed = debounce(() => { writeUrl(); load({ typing: true }); }, 250);
 
   function setPage(page) {
     state = { ...state, page: Math.max(1, page) };
@@ -417,7 +418,7 @@ export function mount(root, params) {
   }
 
   // -- rendering --
-  function renderResults(r, anyData, { arrivedFrom, announce = true } = {}) {
+  function renderResults(r, anyData, { arrivedFrom, announce = true, typing = false } = {}) {
     const items = Array.isArray(r.items) ? r.items : [];
     const total = Number(r.total) || 0;
     const active = filtersActive(state);
@@ -467,6 +468,7 @@ export function mount(root, params) {
     pager.hidden = total <= state.limit && state.page === 1;
 
     const keep = focusedRowId();
+    const was = shown;
     shown = new Map(items.map(ev => [ev.id, ev]));
     const rows = items.map(ev => row(ev, { arrived: arrivedFrom ? !arrivedFrom.has(ev.id) : false }));
     tbody.replaceChildren(...rows);
@@ -474,7 +476,15 @@ export function mount(root, params) {
     if (keep) { const tr = tbody.querySelector(`tr[data-id="${CSS.escape(keep)}"]`); if (tr) tr.focus({ preventScroll: true }); }
     reveal(head, null);
     if (arrivedFrom) arriving(rows.filter(tr => tr.classList.contains('arrive')));
+    else if (typing) narrowing(rows.filter((tr, i) => !was.has(items[i].id)));
     else board(rows);
+  }
+
+  /** While you type, the list narrows or widens under your eyes: rows that were already
+   *  there stay still (they are rebuilt, identical), and only rows new to the list fade in. */
+  function narrowing(fresh) {
+    for (const tr of fresh) tr.dataset.reveal = 'fade';
+    reveal(fresh, null, { stagger: 20, max: 8, duration: 260 });
   }
 
   /** The heading's count: the real number goes in first, then it rolls from what it showed. */
@@ -525,13 +535,17 @@ export function mount(root, params) {
     }));
   }
 
-  async function load({ top = false, arrived = false } = {}) {
+  async function load({ top = false, arrived = false, typing = false } = {}) {
     const mine = ++seq;
     if (loadCtl) loadCtl.abort();
     const ctl = new AbortController();
     loadCtl = ctl;
     const { signal } = ctl;
     results.setAttribute('aria-busy', 'true');
+    // The dim and the reader beam show only for a load that takes a while (a class from a
+    // timer, so a quick answer never flashes them, reduced motion included).
+    clearTimeout(busyTimer);
+    busyTimer = setTimeout(() => { if (alive && mine === seq) results.classList.add('is-loading'); }, 150);
     const f = apiFilters(state);
     try {
       const r = await get('/api/events', { ...f, limit: state.limit, offset: (state.page - 1) * state.limit }, { signal });
@@ -551,13 +565,17 @@ export function mount(root, params) {
         anyData = Boolean(all && all.total);
       }
       const before = arrived ? new Set(shown.keys()) : null;
-      renderResults({ items, total }, anyData, { arrivedFrom: before && before.size ? before : null, announce: !arrived });
+      renderResults({ items, total }, anyData, { arrivedFrom: before && before.size ? before : null, announce: !arrived, typing });
       if (top) table.scrollTop = 0;
     } catch (err) {
       if (!alive || mine !== seq) return;
       renderError(err);
     } finally {
-      if (alive && mine === seq) results.removeAttribute('aria-busy');
+      if (alive && mine === seq) {
+        results.removeAttribute('aria-busy');
+        clearTimeout(busyTimer);
+        results.classList.remove('is-loading');
+      }
       if (loadCtl === ctl) loadCtl = null;
     }
   }
@@ -605,6 +623,7 @@ export function mount(root, params) {
   return () => {
     alive = false;
     pill.destroy();
+    clearTimeout(busyTimer);
     typed.cancel();
     arrive.cancel();
     for (const off of offs) off();

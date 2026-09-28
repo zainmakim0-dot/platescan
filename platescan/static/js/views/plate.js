@@ -6,6 +6,8 @@
 // an odometer, and the timeline is drawn as a road: its lane line draws downward, lighting
 // each sighting's cat's eye as it passes, first as far as the screen shows and then on as
 // the rest scrolls into view. A sighting that arrives live flips in and its cat's eye pulses.
+// Nothing waits for the camera names: the page renders at once with "Camera 2" and the names
+// are written into those places when they come.
 import { get, send } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal } from '../motion.js';
@@ -49,6 +51,9 @@ function latestRgb(s) {
 
 const TIME_OF_DAY = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const timeOfDay = ts => (iso(ts) ? TIME_OF_DAY.format(new Date(ts * 1000)) : '');
+
+/** Each tone's cat's eye colour (plates.css): fixed and bright in both themes, on asphalt. */
+const EYES = { fog: '--eye-white', go: '--eye-go', amber: '--eye-amber', stop: '--eye-stop' };
 
 /** The colour of a sighting's cat's eye on the road, as its badges say it: tail-light red
  *  for an alert, amber for a possible match or a lookalike of a listed plate, green on your
@@ -106,7 +111,10 @@ function driveRoad(road, { delay = 0 } = {}) {
     let t = Math.min(H, target);
     if (stops.every(st => st.y <= t)) t = H; // no stop further down: draw to the road's end
     if (t <= drawn + 0.5) return;
-    const ms = Math.round(Math.min(rise ? 760 : 680, Math.max(260, (t - drawn) / 1.3)));
+    // The first pass ends inside the ~1.2 s entrance: its last row starts rising when the line
+    // reaches it and takes 380 ms (on a tall screen the line just draws faster).
+    const cap = rise ? Math.max(260, 1200 - wait - 380) : 680;
+    const ms = Math.round(Math.min(cap, Math.max(260, (t - drawn) / 1.3)));
     for (const st of stops) {
       if (st.y > t || !st.el.classList.contains('is-off')) continue;
       const at = wait + Math.max(0, Math.round(((st.y - drawn) / (t - drawn)) * ms));
@@ -170,6 +178,7 @@ export function mount(root, params) {
   let shownIds = null; // the sightings the last render showed: new ones arrive with motion
   let visitsShown = null;
   let road = { finish() {} };
+  let hero = null; // {sig, chip, light}: an unchanged plate keeps its node, so a re-render never cuts its flip
 
   /** The address does not name a plate: the server keeps plates of 1 to 10 letters and digits. */
   const notAPlate = () => emptyState({
@@ -380,16 +389,13 @@ export function mount(root, params) {
   }
 
   // -- rendering --
-  /** The facts, and the numbers in them that roll in (`rolls`: [element, value, options]). */
+  /** The facts, and the counts in them that roll in (`rolls`: [element, value, options]).
+   *  The times do not roll (a clock's digits spinning past 1:98 PM reads as a glitch); they
+   *  rise with their fact. */
   function factsNode(s) {
-    const cams = (s.cameras || []).map(id => cameraNames.get(id) || `Camera ${id}`);
+    const ids = Array.isArray(s.cameras) ? s.cameras : [];
     const rolls = [];
-    // Times roll their clock digits from an hour before; only the digits move.
-    const clock = ts => {
-      const el = h('time', { datetime: iso(ts) }, fmtTime(ts));
-      rolls.push([el, ts, { from: ts - 3540, format: fmtTime }]);
-      return el;
-    };
+    const clock = ts => h('time', { datetime: iso(ts) }, fmtTime(ts));
     const visits = Number(s.visits) || 0;
     const visitsEl = h('span', { class: 'pd-visits' }, visits.toLocaleString());
     rolls.push([visitsEl, visits, {}]);
@@ -404,9 +410,27 @@ export function mount(root, params) {
         ['Last seen', s.last_seen ? [clock(s.last_seen), h('span', { class: 'pd-ago' }, timeAgo(s.last_seen))] : none('Never')],
         ['Visits', visitsEl],
         ['Average time in view', dwell],
-        ['Cameras', cams.length ? h('span', { class: 'pd-cams' }, cams.join(', ')) : none('No camera has seen it')],
+        ['Cameras', ids.length
+          ? h('span', { class: 'pd-cams', 'data-cams': ids.join(',') }, camerasText(ids)) : none('No camera has seen it')],
       ].map(([k, v]) => h('div', { class: 'pd-fact' }, h('dt', null, k), h('dd', null, v))));
     return { node, rolls, visitsEl, visits };
+  }
+
+  const cameraName = id => cameraNames.get(Number(id)) || `Camera ${id}`;
+  const camerasText = ids => ids.map(cameraName).join(', ');
+
+  /** The camera names came after the page was drawn: write them into the places that show a
+   *  camera, in place, so nothing is rebuilt and no entrance is cut short. */
+  function patchCameraNames() {
+    for (const el of view.querySelectorAll('[data-cam]')) {
+      const text = cameraName(el.dataset.cam) + (el.dataset.at ? `, at ${el.dataset.at}` : '');
+      if (el.textContent !== text) el.textContent = text;
+    }
+    for (const el of view.querySelectorAll('[data-cams]')) {
+      const text = camerasText(el.dataset.cams.split(','));
+      if (el.textContent !== text) el.textContent = text;
+    }
+    for (const c of cache.values()) c.name = cameraNames.get(c.cam) || ''; // the entries now say what a render would
   }
 
   /** Under the hero plate: it is watched, and how many alerts it has raised. */
@@ -472,8 +496,11 @@ export function mount(root, params) {
     const [whereKey, where] = whereOf(ev, cameraNames);
     const when = fmtTime(ev.first_seen);
     const alert = alertBadge(ev);
+    const at = ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined ? fmtClock(ev.video_ts) : null;
+    const hasCam = ev.camera_id !== null && ev.camera_id !== undefined;
+    const whereText = at ? `${where}, at ${at}` : where;
     const facts = [
-      [whereKey, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined ? `${where}, at ${fmtClock(ev.video_ts)}` : where],
+      [whereKey, hasCam ? h('span', { 'data-cam': ev.camera_id, 'data-at': at }, whereText) : whereText],
       hasDwell(ev) ? ['Time in view', fmtDuration(ev.dwell) || '0 s'] : null,
       ev.direction ? ['Direction', DIRECTIONS[ev.direction] || ev.direction] : null,
       ['Confidence', pct(ev.confidence)],
@@ -519,10 +546,12 @@ export function mount(root, params) {
     const groups = [];
     let current = null;
     for (const ev of events) {
-      const sig = `${JSON.stringify(ev)}|${cameraNames.get(ev.camera_id) || ''}|${timeAgo(ev.first_seen)}`;
+      const json = JSON.stringify(ev);
+      const name = cameraNames.get(ev.camera_id) || '';
+      const ago = timeAgo(ev.first_seen);
       const hit = cache.get(ev.id);
-      const node = hit && hit.sig === sig ? hit.node : entry(ev);
-      next.set(ev.id, { sig, node });
+      const node = hit && hit.json === json && hit.name === name && hit.ago === ago ? hit.node : entry(ev);
+      next.set(ev.id, { json, name, ago, node, cam: ev.camera_id });
       const label = dayLabel(ev.first_seen);
       if (!current || current.label !== label) {
         current = { label, items: [] };
@@ -551,12 +580,19 @@ export function mount(root, params) {
     const keep = focusAfter || (active && view.contains(active) ? active.dataset.key : null);
     focusAfter = null;
     road.finish(); // its sightings may be reused below: they must not stay unlit
-    const chip = latest && plateKey(latest.display || latest.plate) === plateKey(display)
-      ? readChip({
-        display, read: latest.read, chars: latest.chars, match: latest.match_kind, corrected: latest.corrected, size: 'lg',
-      })
-      : unreadChip(display);
-    const light = h('span', { class: 'pd-light', 'aria-hidden': 'true' });
+    const read = latest && plateKey(latest.display || latest.plate) === plateKey(display) ? latest : null;
+    const heroSig = JSON.stringify(read
+      ? [display, read.read, read.chars, read.match_kind, read.corrected] : [display]);
+    if (!hero || hero.sig !== heroSig) {
+      hero = {
+        sig: heroSig,
+        chip: read
+          ? readChip({ display, read: read.read, chars: read.chars, match: read.match_kind, corrected: read.corrected, size: 'lg' })
+          : unreadChip(display),
+        light: h('span', { class: 'pd-light', 'aria-hidden': 'true' }),
+      };
+    }
+    const { chip, light } = hero; // moved, not rebuilt: a flip or glint in progress carries on
     const status = statusNode(s);
     const facts = factsNode(s);
     const about = h('div', { class: 'pd-about' },
@@ -590,7 +626,7 @@ export function mount(root, params) {
       if (!li) return;
       reveal(li, null, { again: true, delay: i * 60 });
       flipIn(li.querySelector('.plate'), { delay: 120 + i * 60, stagger: 40 });
-      pulse(li.querySelector('.pd-node'), { tone: `var(--${li.dataset.tone || 'xenon'})`, times: 2 });
+      pulse(li.querySelector('.pd-node'), { tone: `var(${EYES[li.dataset.tone] || '--eye-white'})`, times: 2 });
     });
     if (latest && fresh.some(ev => ev.id === latest.id)) flipIn(chip, { glint: true, stagger: 45 });
   }
@@ -637,6 +673,7 @@ export function mount(root, params) {
     });
     road.finish();
     shownIds = new Set();
+    hero = null;
     const chip = unreadChip(display);
     const light = h('span', { class: 'pd-light', 'aria-hidden': 'true' });
     view.replaceChildren(h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, light, chip)), empty);
@@ -668,10 +705,6 @@ export function mount(root, params) {
     view.setAttribute('aria-busy', 'true');
     try {
       const s = await get(`/api/plates/${encodeURIComponent(key)}`, null, { signal: ctl.signal });
-      if (!alive || mine !== seq) return;
-      // The camera names re-render the page when they come; on the first answer, wait for
-      // them a moment so they do not cut the entrance short.
-      if (!painted) await Promise.race([namesReady, new Promise(ok => { setTimeout(ok, 400); })]);
       if (!alive || mine !== seq) return;
       if (s && s.found === false && !s.record) { // never seen, and not on your list
         if (movedTo && movedTo !== key) { // its only sighting was corrected to another plate: follow it
@@ -709,12 +742,12 @@ export function mount(root, params) {
   offs.push(bus.on('list', () => soon()));
   offs.push(bus.on('data.cleared', () => soon()));
 
-  const namesReady = loadCameraNames(life.signal).then(names => {
+  load();
+  loadCameraNames(life.signal).then(names => {
     if (!alive || !names.size) return;
     cameraNames = names;
-    if (summary && !(summary.found === false && !summary.record)) render(summary);
+    patchCameraNames(); // before the first answer this finds nothing, and that render uses the names
   });
-  load();
 
   return () => {
     alive = false;

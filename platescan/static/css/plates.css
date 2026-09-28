@@ -35,7 +35,7 @@
   transform: translateY(-50%);
   color: var(--fog);
   pointer-events: none;
-  transition: color var(--t) var(--ease-out), filter var(--t) var(--ease-out);
+  transition: filter var(--t) var(--ease-out); /* the colour switches at once; only the glow fades */
 }
 /* the search lights up like a headlight while you type in it */
 .pl-q-box:focus-within > .icon {
@@ -93,10 +93,11 @@
 /* ================================================================== */
 .pl-results { display: grid; gap: 14px; min-width: 0; }
 .pl-body { position: relative; min-width: 0; }
-/* While results load, the table dims and a xenon reader beam runs along its top edge; both
-   wait 150 ms, so a quick answer never flashes them. */
+/* While results load, the table dims and a xenon reader beam runs along its top edge. Both
+   key on .is-loading, which plates.js sets only once a load has taken 150 ms, so a quick
+   answer never flashes them (a CSS transition-delay would not hold under reduced motion). */
 .pl-table-wrap { transition: opacity var(--t-fast) var(--ease-out); }
-.pl-results[aria-busy="true"] .pl-table-wrap { opacity: .6; transition-delay: 150ms; }
+.pl-results.is-loading .pl-table-wrap { opacity: .6; }
 .pl-beam {
   position: absolute;
   z-index: 3;
@@ -110,7 +111,7 @@
   pointer-events: none;
   transition: opacity var(--t-fast) var(--ease-out);
 }
-.pl-results[aria-busy="true"] .pl-beam { opacity: 1; transition-delay: 150ms; }
+.pl-results.is-loading .pl-beam { opacity: 1; }
 .pl-beam::before {
   content: "";
   position: absolute;
@@ -122,7 +123,7 @@
   box-shadow: 0 0 10px var(--beam);
   transform: translateX(-100%);
 }
-.pl-results[aria-busy="true"] .pl-beam::before { animation: pl-beam 1.1s var(--ease-out) infinite; }
+.pl-results.is-loading .pl-beam::before { animation: pl-beam 1.1s var(--ease-out) infinite; }
 @keyframes pl-beam { to { transform: translateX(320%); } }
 
 .pl-head {
@@ -476,6 +477,7 @@
 }
 .pd-entry + .pd-entry .pd-card { border-top: 1px solid var(--line); }
 .pd-frame {
+  position: relative;
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -486,8 +488,19 @@
   background: var(--road-3);
   box-shadow: 0 0 0 1px var(--line);
   cursor: zoom-in;
-  transition: box-shadow var(--t) var(--ease-out);
 }
+/* pointing at a frame: the photo leans in and a headlight edge comes up (opacity only) */
+.pd-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--beam), inset 0 0 18px -4px color-mix(in srgb, var(--beam) 60%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
+}
+.pd-frame:hover::after { opacity: 1; }
 .pd-frame img {
   display: block;
   width: 100%;
@@ -495,8 +508,8 @@
   object-fit: cover;
   transition: transform var(--t-slow) var(--ease-out);
 }
-.pd-frame:hover { box-shadow: 0 0 0 1px var(--line-strong), 0 8px 22px -10px rgba(0, 0, 0, .6); }
 .pd-frame:hover img { transform: scale(1.045); }
+.pd-frame-none::after { content: none; }
 .pd-frame-none {
   display: grid;
   place-items: center;
@@ -568,6 +581,12 @@
 
 .pd-missing-body { display: grid; gap: 8px; }
 .pd-missing-body > p:not(.pd-watched) { color: var(--fog); }
+
+/* ---- print: the whole road, lit (parts below the fold wait for scroll on screen) ---- */
+@media print {
+  .pd-node.is-off, .pd-day-mark.is-off { opacity: 1; transform: none; transition: none !important; }
+  .pd-lane, .pd-lane-line { transform: none !important; transition: none !important; }
+}
 
 /* ---- reduced motion: the loading beam stands still across the table's top edge ---- */
 @media (prefers-reduced-motion: reduce) {
