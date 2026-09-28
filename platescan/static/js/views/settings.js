@@ -150,12 +150,21 @@ export function mount(root) {
     seenHooks.get(groupEl).push(fn);
   }
 
-  function markSeen(groupEl, delay = 0) {
+  /** A group comes into view: it rises in with its sign popping, or, when it arrived already
+   *  mostly on screen (a jump, find in page, Page Down), only fades in briefly. */
+  function markSeen(groupEl, delay = 0, { jump = false } = {}) {
     if (seenGroups.has(groupEl)) return;
     seenGroups.add(groupEl);
-    reveal([...groupEl.children], null, { delay, stagger: 70 });
+    const parts = [...groupEl.children];
+    if (jump) {
+      for (const el of parts) el.dataset.reveal = 'fade';
+      reveal(parts, null, { stagger: 0, duration: 180 });
+      for (const el of parts) delete el.dataset.reveal;
+    } else {
+      reveal(parts, null, { delay, stagger: 70 });
+    }
     const signEl = groupEl.querySelector('.s-sign');
-    if (signEl && !reducedMotion() && typeof signEl.animate === 'function') {
+    if (!jump && signEl && !reducedMotion() && typeof signEl.animate === 'function') {
       signEl.animate([{ opacity: 0, transform: 'scale(.4) rotate(-24deg)' }, { opacity: 1, transform: 'none' }],
         { duration: 460, delay: delay + 80, easing: EASE.spring, fill: 'backwards' });
     }
@@ -163,7 +172,7 @@ export function mount(root) {
     seenHooks.delete(groupEl);
     if (!hooks.length) return;
     if (reducedMotion()) hooks.forEach(fn => fn());
-    else later(() => { if (alive) hooks.forEach(fn => fn()); }, delay + 160);
+    else later(() => { if (alive) hooks.forEach(fn => fn()); }, jump ? 60 : delay + 160);
   }
 
   function watchGroups(groups) {
@@ -179,7 +188,8 @@ export function mount(root) {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         groupWatch.unobserve(e.target);
-        markSeen(e.target);
+        // Scrolling brings a group in a few pixels at a time; a jump lands it well inside.
+        markSeen(e.target, 0, { jump: e.intersectionRect.height > 160 || e.intersectionRatio > 0.5 });
       }
     });
     below.forEach(g => groupWatch.observe(g));
@@ -489,21 +499,48 @@ export function mount(root) {
   });
   const usage = h('div', { class: 's-usage' }, h('p', { class: 'muted' }, 'Measuring…'));
 
-  const bytes = n => fmtBytes(n) || '0 B';
-  const USAGE = [['Sightings', 'events', n => nf.format(n)], ['Database', 'db_bytes', bytes], ['Images', 'media_bytes', bytes]];
-  let usageShown = null; // the values last shown: a changed one rolls from there
+  /** A number as the page shows it: {text, value, format}. `value` is the shown number (4.5
+   *  for "4.5 MB") and `format` writes any number the same way, so a roll moves in shown
+   *  units. A size whose shown form cannot be rebuilt exactly gets no format (no roll). */
+  const countShown = n => ({ text: nf.format(n), value: n, format: v => nf.format(v) });
+  function sizeShown(n) {
+    const text = fmtBytes(n) || '0 B';
+    const unit = text.slice(text.lastIndexOf(' ') + 1);
+    let x = Math.max(0, n);
+    let steps = 0;
+    while (x >= 1000 && steps < 8) { x /= 1000; steps += 1; }
+    const digits = steps === 0 || x >= 10 ? 0 : 1; // as fmtBytes rounds
+    const nfSize = new Intl.NumberFormat(undefined, { maximumFractionDigits: digits });
+    const format = v => `${nfSize.format(v)} ${unit}`;
+    const value = Number(x.toFixed(digits));
+    return format(value) === text ? { text, value, format } : { text, value: null, format: null };
+  }
+  const USAGE = [['Sightings', 'events', countShown], ['Database', 'db_bytes', sizeShown], ['Images', 'media_bytes', sizeShown]];
+  let usageShown = null; // what was last shown, so only a change in the shown text rolls
+  const digitCount = text => text.replace(/\D/g, '').length;
 
   function renderUsage(st) {
     if (!st) return;
-    const vals = USAGE.map(([, key]) => Number(st[key]) || 0);
+    const now = USAGE.map(([, key, shownAs]) => shownAs(Number(st[key]) || 0));
     const was = usageShown;
-    usageShown = vals;
-    usage.replaceChildren(pairs(USAGE.map(([label, , format], i) => [label, format(vals[i])])));
-    if (was && was.every((v, i) => v === vals[i])) return;
+    usageShown = now;
+    usage.replaceChildren(pairs(USAGE.map(([label], i) => [label, now[i].text])));
+    if (was && was.every((w, i) => w.text === now[i].text)) return;
     const dds = [...usage.querySelectorAll('dd')];
     onSeen(storage, () => dds.forEach((dd, i) => {
-      if (!dd.isConnected || (was && was[i] === vals[i])) return;
-      countUp(dd, vals[i], { from: was ? was[i] : 0, format: USAGE[i][2], duration: was ? 500 : 900, delay: was ? 0 : i * 80 });
+      const to = now[i];
+      const from = was && was[i];
+      if (!dd.isConnected || !to.format || (from && from.text === to.text)) return;
+      if (!from) { // first view: rolls up from 0
+        countUp(dd, to.value, { format: to.format, delay: i * 80 });
+        return;
+      }
+      // A live change rolls from the old shown number, in the same unit and digit count;
+      // anything else (KB to MB) just shows the new text.
+      const sameUnit = from.format && from.format(from.value) === from.text && to.format(from.value) === from.text;
+      if (sameUnit && digitCount(from.text) === digitCount(to.text)) {
+        countUp(dd, to.value, { from: from.value, format: to.format, duration: 500 });
+      }
     }));
   }
 

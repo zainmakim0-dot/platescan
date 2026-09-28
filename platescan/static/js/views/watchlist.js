@@ -15,6 +15,11 @@ import {
 } from '../ui.js';
 
 const ALERT_LIMIT = 100; // the server's default page for GET /api/alerts
+// A refresh can bring many alerts at once (back online after a night of cameras). Only the
+// newest few get the full arrival, and only the newest two pulse; the rest fade in together,
+// so the whole batch settles in about 0.6 s and nothing waits on its animation.
+const ARRIVE_FULL = 5;
+const ARRIVE_PULSE = 2;
 const WILDCARD = /[*?]/;
 
 // The server keeps letters, digits, * and ? (upper case); do the same so duplicates are caught here.
@@ -549,19 +554,40 @@ export function mount(root) {
       reveal(rows, null, { stagger: 35, max: 10 });
       return;
     }
-    list.filter(a => !seen.has(a.id)).forEach((a, i) => {
+    const fresh = list.filter(a => !seen.has(a.id) && rowOf(a.id));
+    fresh.slice(0, ARRIVE_FULL).forEach((a, i) => {
       const row = rowOf(a.id);
-      if (!row) return;
-      const delay = i * 90;
+      const delay = i * 60; // the fifth starts at 240 ms and has risen by 600 ms
       reveal(row, null, { delay, duration: 360 });
       const chip = row.querySelector('.wl-alert-plate .plate');
-      if (chip) flipIn(chip, { delay: delay + 60, stagger: 40 });
-      if (!a.acked) {
-        const tone = isPossible(a.reason) ? 'var(--amber)' : 'var(--stop)';
-        later(() => { if (row.isConnected) pulse(row, { tone }); }, delay + 320);
-      }
+      if (chip) flipIn(chip, { delay: delay + 40, stagger: 30 });
+      if (i < ARRIVE_PULSE && !a.acked) later(() => arrivalPulse(a), delay + 300);
     });
+    // The rest fade in together, at once.
+    if (fresh.length > ARRIVE_FULL && !reducedMotion()) {
+      for (const a of fresh.slice(ARRIVE_FULL)) {
+        const row = rowOf(a.id);
+        if (typeof row.animate === 'function') row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: EASE.out });
+      }
+    }
     for (const a of list) if (a.acked && wasOpen.has(a.id)) lightOut(rowOf(a.id));
+  }
+
+  /** A new alert asks for a look: its row glows from the inside in its tail-light colour
+   *  (red, or amber for a possible match), staying within the list's rounded shape, and its
+   *  reason badge pulses (motion.js pulse). The row is looked up when this runs, so a
+   *  re-render in the meantime (another refresh, a dismissal) still gets the pulse. */
+  function arrivalPulse(a) {
+    if (reducedMotion()) return;
+    const row = alertsBody.querySelector(`.wl-alert[data-id="${CSS.escape(String(a.id))}"]`);
+    if (!row || !row.classList.contains('is-open') || typeof row.animate !== 'function') return;
+    const tone = isPossible(a.reason) ? 'var(--amber)' : 'var(--stop)';
+    const glow = h('span', { class: 'wl-flash', 'aria-hidden': 'true' });
+    row.append(glow);
+    glow.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: 900, iterations: 2, easing: EASE.inOut })
+      .finished.then(() => glow.remove(), () => glow.remove());
+    const badge = row.querySelector('.wl-alert-title .badge');
+    if (badge) pulse(badge, { tone });
   }
 
   /** A dismissed alert's tail light fades and shrinks away (a temporary copy of the edge). */
