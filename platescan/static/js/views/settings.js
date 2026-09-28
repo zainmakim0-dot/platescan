@@ -1,8 +1,16 @@
 // Settings: recognition, camera visits, storage, notifications, the plate list, vehicle
 // lookup, exports and version. Every control saves itself with PATCH /api/settings and says
 // "Saved" (or the server's reason it was not) right next to it.
+//
+// Night drive: each group stands by a round road sign in the colour of the page it belongs
+// with (the rail's colours), and the sign and title stay beside their panel while it scrolls.
+// Groups rise in as they come into view; what is in them answers then: the usage and list
+// counts roll, the list's first plates flip in, and on the phone panel the QR code is swept
+// slowly by a reader line while it is on screen and the access code flips in. A save says
+// "Saved" with a spring and its check drawing; a region you pick catches the light.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { EASE, countUp, flipIn, glint, lockOn, reducedMotion, reveal, scanSweep, segPill } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
   sentence, svg, toast, uid,
@@ -84,6 +92,31 @@ function cleanQr(markup, label) {
 /** replaceChildren that skips null and false, like h() does. */
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
 
+// Two signs ui.js has no icon for, drawn the same way (24 px grid, 1.75 px stroke).
+const SIGNS = {
+  storage: [['ellipse', { cx: 12, cy: 6, rx: 7.5, ry: 2.75 }],
+    ['path', { d: 'M4.5 6v12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75V6M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75' }]],
+  phone: [['rect', { x: 6.5, y: 2.5, width: 11, height: 19, rx: 2.5 }], ['path', { d: 'M10.5 18h3' }]],
+};
+function sign(name) {
+  if (!SIGNS[name]) return icon(name);
+  return svg('svg', {
+    class: `icon icon-${name}`, viewBox: '0 0 24 24', width: 24, height: 24, fill: 'none', stroke: 'currentColor',
+    'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+  }, SIGNS[name].map(([tag, attrs]) => svg(tag, attrs)));
+}
+
+/** A switch that was just flipped gives a small spring: it squashes and settles. */
+function springSwitch(input) {
+  if (reducedMotion() || typeof input.animate !== 'function') return;
+  input.animate([
+    { transform: 'scale(1)' },
+    { transform: 'scale(1.14, .86)', offset: 0.3 },
+    { transform: 'scale(.97, 1.04)', offset: 0.62 },
+    { transform: 'scale(1)' },
+  ], { duration: 460, easing: EASE.out });
+}
+
 export function mount(root) {
   setTitle('Settings');
   let alive = true;
@@ -102,18 +135,93 @@ export function mount(root) {
     return t;
   };
 
+  // ---- groups come into view ---------------------------------------------------------
+  // A group rises in the first time it comes into view (the ones on screen at once, one
+  // after another), its sign popping on the spring. Then what is in it plays its own
+  // entrance (onSeen): counts roll, plates flip. Nothing is hidden before that: a group
+  // below the fold is fully drawn and only animates as it arrives.
+  const seenGroups = new WeakSet();
+  const seenHooks = new Map(); // group -> [fn] waiting for it to come into view
+  let groupWatch = null; // IntersectionObserver for the groups below the fold
+
+  function onSeen(groupEl, fn) {
+    if (seenGroups.has(groupEl)) { fn(); return; }
+    if (!seenHooks.has(groupEl)) seenHooks.set(groupEl, []);
+    seenHooks.get(groupEl).push(fn);
+  }
+
+  function markSeen(groupEl, delay = 0) {
+    if (seenGroups.has(groupEl)) return;
+    seenGroups.add(groupEl);
+    reveal([...groupEl.children], null, { delay, stagger: 70 });
+    const signEl = groupEl.querySelector('.s-sign');
+    if (signEl && !reducedMotion() && typeof signEl.animate === 'function') {
+      signEl.animate([{ opacity: 0, transform: 'scale(.4) rotate(-24deg)' }, { opacity: 1, transform: 'none' }],
+        { duration: 460, delay: delay + 80, easing: EASE.spring, fill: 'backwards' });
+    }
+    const hooks = seenHooks.get(groupEl) || [];
+    seenHooks.delete(groupEl);
+    if (!hooks.length) return;
+    if (reducedMotion()) hooks.forEach(fn => fn());
+    else later(() => { if (alive) hooks.forEach(fn => fn()); }, delay + 160);
+  }
+
+  function watchGroups(groups) {
+    if (reducedMotion() || typeof IntersectionObserver !== 'function') { groups.forEach(g => markSeen(g)); return; }
+    const below = [];
+    let k = 0;
+    for (const g of groups) {
+      if (g.getBoundingClientRect().top < window.innerHeight) markSeen(g, (k++) * 90);
+      else below.push(g);
+    }
+    if (!below.length) return;
+    groupWatch = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        groupWatch.unobserve(e.target);
+        markSeen(e.target);
+      }
+    });
+    below.forEach(g => groupWatch.observe(g));
+  }
+
   // ---- save plumbing -----------------------------------------------------------------
 
-  /** A status slot that says "Saved" for a moment after a save lands. */
+  /** A status slot that says "Saved" for a moment after a save lands: it springs in with its
+   *  check drawing left to right, and fades away. */
   function savedSlot() {
     const el = h('span', { class: 's-saved', role: 'status' });
+    let gen = 0;
+    const still = () => reducedMotion() || typeof el.animate !== 'function';
     el.show = () => {
       clearTimeout(el.timer);
       timers.delete(el.timer);
-      el.replaceChildren(icon('check'), 'Saved');
-      el.timer = later(() => el.replaceChildren(), SAVED_MS);
+      const mine = ++gen;
+      for (const a of el.getAnimations()) a.cancel();
+      const check = icon('check');
+      el.replaceChildren(check, 'Saved');
+      if (!still()) {
+        el.animate([{ opacity: 0, transform: 'translateX(-6px) scale(.86)' }, { opacity: 1, transform: 'none' }],
+          { duration: 380, easing: EASE.spring });
+        check.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }],
+          { duration: 300, delay: 100, easing: EASE.out, fill: 'backwards' });
+      }
+      el.timer = later(() => {
+        if (still()) { el.replaceChildren(); return; }
+        el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 240, easing: EASE.out, fill: 'forwards' })
+          .finished.then(() => {
+            if (mine !== gen) return; // saved again meanwhile: that "Saved" stays
+            el.replaceChildren();
+            for (const a of el.getAnimations()) a.cancel();
+          }, () => {});
+      }, SAVED_MS);
     };
-    el.clear = () => { clearTimeout(el.timer); el.replaceChildren(); };
+    el.clear = () => {
+      gen += 1;
+      clearTimeout(el.timer);
+      for (const a of el.getAnimations()) a.cancel();
+      el.replaceChildren();
+    };
     return el;
   }
 
@@ -185,6 +293,7 @@ export function mount(root) {
     input.addEventListener('change', async () => {
       const want = input.checked;
       const release = hold([input]);
+      springSwitch(input);
       try {
         if (before && !(await before(want, { error, input }))) {
           input.checked = current ? !!current[key] : !want;
@@ -242,10 +351,15 @@ export function mount(root) {
     };
   }
 
-  function group(id, title, lede, ...body) {
+  /** A group: its sign, name and a line of direction, then the panel of controls. `tone`
+   *  and `mark` pick the sign: the colour and icon of the page the group belongs with. */
+  function group(id, { tone, mark }, title, lede, ...body) {
     const titleId = `s-${id}-title`;
-    return h('section', { class: 's-group', id: `s-${id}`, 'aria-labelledby': titleId },
-      h('div', { class: 's-intro' }, h('h2', { id: titleId }, title), lede ? h('p', { class: 's-lede' }, lede) : null),
+    return h('section', { class: 's-group', id: `s-${id}`, 'aria-labelledby': titleId, 'data-tone': tone },
+      h('div', { class: 's-intro' },
+        h('span', { class: 's-sign', 'aria-hidden': 'true' }, sign(mark)),
+        h('div', { class: 's-intro-text' },
+          h('h2', { id: titleId }, title), lede ? h('p', { class: 's-lede' }, lede) : null)),
       h('div', { class: 'panel s-panel' }, body));
   }
 
@@ -265,15 +379,18 @@ export function mount(root) {
       });
       describe(input, regionsHint.id, regionsError.id);
       guard(input);
+      const chip = plateChip({ display: r.example, size: 'sm', title: `A ${r.name} plate` });
       input.addEventListener('change', onRegionChange);
-      return { r, input };
+      // A region you pick catches the light.
+      input.addEventListener('change', () => { if (input.checked) glint(chip); });
+      return { r, input, chip };
     });
-    regionsList.replaceChildren(...regionInputs.map(({ r, input }) => h('label', { class: 's-region' },
+    regionsList.replaceChildren(...regionInputs.map(({ r, input, chip }) => h('label', { class: 's-region' },
       input,
       h('span', { class: 's-region-name' },
         h('span', null, r.name),
         r.country && r.country !== r.name ? h('span', { class: 's-region-country' }, r.country) : null),
-      plateChip({ display: r.example, size: 'sm', title: `A ${r.name} plate` }))));
+      chip)));
   }
 
   function showRegions(codes) {
@@ -312,6 +429,9 @@ export function mount(root) {
   const showConf = () => {
     confOut.textContent = pct(confInput.value);
     confInput.setAttribute('aria-valuetext', pct(confInput.value));
+    // how far along the track the thumb is, for the amber fill up to it (settings.css)
+    const at = (Number(confInput.value) - Number(confInput.min)) / (Number(confInput.max) - Number(confInput.min));
+    confInput.style.setProperty('--at', `${Math.round(Math.min(1, Math.max(0, at)) * 1000) / 10}%`);
   };
   const saveConf = debounce(async () => {
     const v = Math.round(Number(confInput.value) * 100) / 100;
@@ -331,7 +451,7 @@ export function mount(root) {
     hint: 'A local model looks at the car around each plate.',
   });
 
-  const recognition = group('recognition', 'Recognition', 'How plates are read and written.',
+  const recognition = group('recognition', { tone: 'amber', mark: 'scan' }, 'Recognition', 'How plates are read and written.',
     h('div', { class: 's-row', role: 'group', 'aria-labelledby': regionsTitleId },
       h('div', { class: 's-line' }, h('h3', { id: regionsTitleId }, 'Home regions'), regionsSaved),
       regionsHint, regionsList, regionsError),
@@ -353,7 +473,7 @@ export function mount(root) {
     check: v => (v < 1 || v > 1440 ? 'Enter between 1 and 1440 minutes.' : null),
     toServer: v => Math.round(v * 60), fromServer: minutes,
   });
-  const visits = group('visits', 'Camera visits', 'When a returning car starts a new visit.', gap.el);
+  const visits = group('visits', { tone: 'go', mark: 'camera' }, 'Camera visits', 'When a returning car starts a new visit.', gap.el);
 
   // ---- storage -----------------------------------------------------------------------
   const photos = switchRow({
@@ -369,13 +489,22 @@ export function mount(root) {
   });
   const usage = h('div', { class: 's-usage' }, h('p', { class: 'muted' }, 'Measuring…'));
 
-  function renderUsage(storage) {
-    if (!storage) return;
-    usage.replaceChildren(pairs([
-      ['Sightings', nf.format(Number(storage.events) || 0)],
-      ['Database', fmtBytes(storage.db_bytes) || '0 B'],
-      ['Images', fmtBytes(storage.media_bytes) || '0 B'],
-    ]));
+  const bytes = n => fmtBytes(n) || '0 B';
+  const USAGE = [['Sightings', 'events', n => nf.format(n)], ['Database', 'db_bytes', bytes], ['Images', 'media_bytes', bytes]];
+  let usageShown = null; // the values last shown: a changed one rolls from there
+
+  function renderUsage(st) {
+    if (!st) return;
+    const vals = USAGE.map(([, key]) => Number(st[key]) || 0);
+    const was = usageShown;
+    usageShown = vals;
+    usage.replaceChildren(pairs(USAGE.map(([label, , format], i) => [label, format(vals[i])])));
+    if (was && was.every((v, i) => v === vals[i])) return;
+    const dds = [...usage.querySelectorAll('dd')];
+    onSeen(storage, () => dds.forEach((dd, i) => {
+      if (!dd.isConnected || (was && was[i] === vals[i])) return;
+      countUp(dd, vals[i], { from: was ? was[i] : 0, format: USAGE[i][2], duration: was ? 500 : 900, delay: was ? 0 : i * 80 });
+    }));
   }
 
   const deleteBtn = h('button', { type: 'button', class: 'btn danger' }, icon('trash'), 'Delete all history');
@@ -420,7 +549,7 @@ export function mount(root) {
     sync();
   }
 
-  const storage = group('storage', 'Storage', 'What is kept, and for how long.',
+  const storage = group('storage', { tone: 'dusk', mark: 'storage' }, 'Storage', 'What is kept, and for how long.',
     photos.el,
     retention.el,
     h('div', { class: 's-row' }, h('h3', null, 'Usage'), usage),
@@ -509,10 +638,13 @@ export function mount(root) {
         release();
       }
     });
-    return { input, el: h('label', { class: 's-seg' }, input, h('span', null, text)) };
+    return { input, el: h('label', { class: 'seg-item s-seg' }, input, h('span', null, text)) };
   });
+  const eventsSegs = h('div', { class: 'seg s-segs' }, eventRadios.map(r => r.el));
+  const eventsPill = segPill(eventsSegs); // slides on a change; update() follows a value set here
   function syncEvents(s) {
     for (const { input } of eventRadios) input.checked = input.value === (s.webhook_events || 'alerts');
+    eventsPill.update();
   }
   syncers.push(s => {
     if (!eventRadios.some(r => r.input === document.activeElement || held(r.input))) syncEvents(s);
@@ -528,6 +660,7 @@ export function mount(root) {
       const r = await send('POST', '/api/notify/test');
       if (!alive) return;
       testResult.replaceChildren(...testLines(r));
+      reveal([...testResult.children], null, { stagger: 110, again: true });
     } catch (err) {
       if (alive) testResult.replaceChildren(resultLine(false, 'Test alert', `Did not send: ${sentence(errMessage(err))}`));
     } finally {
@@ -553,14 +686,14 @@ export function mount(root) {
     return lines;
   }
 
-  const notifications = group('notifications', 'Notifications', 'How alerts reach you.',
+  const notifications = group('notifications', { tone: 'stop', mark: 'bell' }, 'Notifications', 'How alerts reach you.',
     sound.el, mac.el, browser.el,
     h('div', { class: 's-row' },
       h('div', { class: 's-line' }, h('label', { for: hookId, class: 's-label' }, 'Webhook address'), hookSaved),
       hookInput, hookHint, hookError),
     h('div', { class: 's-row', role: 'radiogroup', 'aria-labelledby': eventsTitleId },
       h('div', { class: 's-line' }, h('span', { class: 's-label', id: eventsTitleId }, 'Send to webhook'), eventsSaved),
-      h('div', { class: 's-segs' }, eventRadios.map(r => r.el)),
+      eventsSegs,
       eventsError),
     h('div', { class: 's-row' },
       h('div', { class: 's-line' }, testBtn),
@@ -568,10 +701,45 @@ export function mount(root) {
       testResult));
 
   // ---- use on your phone -------------------------------------------------------------
-  const phone = group('phone', 'Use on your phone', 'Read plates and get alerts on a phone on the same network.',
+  const phone = group('phone', { tone: 'xenon', mark: 'phone' }, 'Use on your phone', 'Read plates and get alerts on a phone on the same network.',
     h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Checking how platescan was started…')));
   const phonePanel = phone.querySelector('.s-panel');
   let lanSig = '';
+  let phoneMotion = null; // {stop()}: the QR code's reader line and what starts it
+
+  /** The phone panel's entrance, once it is on screen: a camera's brackets lock onto the QR
+   *  code, then a reader line sweeps it slowly for as long as it is in view (not at all under
+   *  reduced motion: the code stays clear to scan), and the access code flips in and catches
+   *  the light. */
+  function phoneEntrance() {
+    if (phoneMotion) { phoneMotion.stop(); phoneMotion = null; }
+    const chip = phonePanel.querySelector('.s-code-chip');
+    const box = phonePanel.querySelector('.s-qr');
+    if (!chip && !box) return;
+    let stopped = false;
+    let io = null;
+    let sweep = null;
+    phoneMotion = {
+      stop() {
+        stopped = true;
+        if (io) io.disconnect();
+        if (sweep) { sweep.stop(); sweep = null; }
+      },
+    };
+    onSeen(phone, () => {
+      if (stopped) return;
+      if (chip && chip.isConnected) flipIn(chip, { delay: 260, stagger: 60, ticks: false, glint: true });
+      if (!box || !box.isConnected) return;
+      lockOn(box).then(() => {
+        if (stopped || reducedMotion() || typeof IntersectionObserver !== 'function') return;
+        io = new IntersectionObserver(([e]) => {
+          if (e.isIntersecting && !sweep) sweep = scanSweep(box, { duration: 3600 });
+          else if (!e.isIntersecting && sweep) { sweep.stop(); sweep = null; }
+        });
+        io.observe(box);
+      });
+    });
+  }
 
   function copyButton(text, what, { label = 'Copy', iconOnly = false } = {}) {
     const onCopy = async () => {
@@ -662,6 +830,7 @@ export function mount(root) {
     } catch (err) {
       if (!alive) return;
       lanSig = '';
+      if (phoneMotion) { phoneMotion.stop(); phoneMotion = null; }
       fill(phonePanel, h('div', { class: 's-row' },
         h('p', { class: 's-error' }, failed('How to reach platescan from a phone', 'load', err))));
       return;
@@ -672,6 +841,7 @@ export function mount(root) {
     lanSig = sig;
     const hadFocus = phonePanel.contains(document.activeElement);
     fill(phonePanel, r.lan ? phoneOn(r) : phoneOff());
+    phoneEntrance();
     if (hadFocus) { // what had focus is gone: keep it in this group
       const title = phone.querySelector('h2');
       title.tabIndex = -1;
@@ -693,15 +863,28 @@ export function mount(root) {
     if (file) confirmReplace(file);
   });
 
+  let listShown = null; // the count and first plates last shown, so a refresh with the same list stays still
+
   function renderList(r) {
     const count = Number(r && r.count) || 0;
+    const was = listCount;
     listCount = count;
     const sample = (r && Array.isArray(r.sample) ? r.sample : []).slice(0, 5);
+    const numEl = h('strong', null, nf.format(count));
     fill(listSummary,
-      h('p', { class: 's-count' }, h('strong', null, nf.format(count)), count === 1 ? ' plate on your list' : ' plates on your list'),
+      h('p', { class: 's-count' }, numEl, count === 1 ? ' plate on your list' : ' plates on your list'),
       sample.length ? h('div', { class: 's-chips', 'aria-label': 'The first plates on your list', role: 'group' },
         sample.map(rec => plateChip({ display: rec.plate || '', size: 'sm' }))) : null,
       count === 0 ? h('p', { class: 's-hint' }, 'Reads are not checked against a list until you add one.') : null);
+    const sig = JSON.stringify([count, sample.map(rec => rec.plate)]);
+    if (sig === listShown) return;
+    listShown = sig;
+    const chips = [...listSummary.querySelectorAll('.s-chips .plate')];
+    onSeen(plateList, () => {
+      if (!numEl.isConnected) return;
+      countUp(numEl, count, { from: was || 0, duration: was ? 600 : 900 });
+      chips.forEach((chip, i) => flipIn(chip, { delay: 120 + i * 80, stagger: 30, ticks: false }));
+    });
   }
 
   function confirmReplace(file) {
@@ -738,7 +921,7 @@ export function mount(root) {
     dialogs.add(d);
   }
 
-  const plateList = group('list', 'Plate list', 'The plates each read is checked against.',
+  const plateList = group('list', { tone: 'go', mark: 'plates' }, 'Plate list', 'The plates each read is checked against.',
     h('div', { class: 's-row' }, listSummary),
     h('div', { class: 's-row' },
       h('div', { class: 's-line' }, replaceBtn, fileInput),
@@ -766,11 +949,11 @@ export function mount(root) {
         ? 'Lookup is off until platescan restarts. Check the key and the plan with the service, then restart platescan.'
         : 'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.';
   }
-  const lookup = group('lookup', 'Vehicle lookup', 'Make and model from an online service.',
+  const lookup = group('lookup', { tone: 'xenon', mark: 'search' }, 'Vehicle lookup', 'Make and model from an online service.',
     h('div', { class: 's-row' }, lookupStatus, lookupError, lookupHint));
 
   // ---- data export -------------------------------------------------------------------
-  const exportsGroup = group('export', 'Data export', 'Your history as files.',
+  const exportsGroup = group('export', { tone: 'dusk', mark: 'download' }, 'Data export', 'Your history as files.',
     h('div', { class: 's-row' },
       h('div', { class: 's-line' },
         h('a', { class: 'btn', href: '/api/events.csv', download: 'platescan-events.csv' }, icon('download'), 'Download all history (CSV)')),
@@ -782,7 +965,7 @@ export function mount(root) {
 
   // ---- about -------------------------------------------------------------------------
   const aboutBody = h('div', { class: 's-about' }, h('p', { class: 'muted' }, 'Loading…'));
-  const about = group('about', 'About', null, h('div', { class: 's-row' }, aboutBody));
+  const about = group('about', { tone: 'fog', mark: 'settings' }, 'About', null, h('div', { class: 's-row' }, aboutBody));
 
   async function loadAbout() {
     try {
@@ -820,7 +1003,11 @@ export function mount(root) {
       if (!alive) return;
       if (!built) {
         built = true;
-        view.replaceChildren(recognition, visits, storage, notifications, phone, plateList, lookup, exportsGroup, about);
+        const groups = [recognition, visits, storage, notifications, phone, plateList, lookup, exportsGroup, about];
+        view.replaceChildren(...groups);
+        applyPayload(r);
+        watchGroups(groups);
+        return;
       }
       applyPayload(r);
     } catch (err) {
@@ -867,6 +1054,9 @@ export function mount(root) {
     refresh.cancel();
     refreshUsage.cancel();
     saveConf.cancel();
+    if (groupWatch) groupWatch.disconnect();
+    if (phoneMotion) phoneMotion.stop();
+    eventsPill.destroy();
     timers.forEach(clearTimeout);
     timers.clear();
     dialogs.forEach(d => d.close());

@@ -1,7 +1,14 @@
 // Watchlist: the plates and patterns to hear about, the "not on my list" alarm, and the
 // history of every alert with its photo.
+//
+// Night drive: the blank plate you type onto sits under a streetlight; open alerts glow like
+// tail lights (amber for a possible match) and go dark when dismissed. Motion answers what
+// changed: the rules reveal on arrival, a new rule flips in with a green pulse, the active
+// switch springs (a resumed rule's plate catches the light again), a new alert rises, flips
+// and pulses, and the counts roll.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { EASE, countUp, flipIn, glint, pulse, reducedMotion, reveal } from '../motion.js';
 import {
   REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, saveWatch,
   timeAgo, toast, uid, whereOf,
@@ -35,6 +42,25 @@ function guard(el) {
   return el;
 }
 
+/** A switch that was just flipped gives a small spring: it squashes toward the knob's side
+ *  and settles (transform only, on the input itself). */
+function springSwitch(input) {
+  if (reducedMotion() || typeof input.animate !== 'function') return;
+  input.animate([
+    { transform: 'scale(1)' },
+    { transform: 'scale(1.14, .86)', offset: 0.3 },
+    { transform: 'scale(.97, 1.04)', offset: 0.62 },
+    { transform: 'scale(1)' },
+  ], { duration: 460, easing: EASE.out });
+}
+
+/** New words in a small status slot arrive with a short spring from below. */
+function popText(el) {
+  if (reducedMotion() || typeof el.animate !== 'function') return;
+  el.animate([{ opacity: 0, transform: 'translateY(6px) scale(.9)' }, { opacity: 1, transform: 'none' }],
+    { duration: 320, easing: EASE.spring });
+}
+
 /** Re-render inside `box` and put keyboard focus back on the control with the same data-focus. */
 function keepFocus(box, fallback, fn) {
   const active = document.activeElement;
@@ -65,6 +91,14 @@ export function mount(root) {
 
   const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
 
+  // What the last paint showed, so the next one animates only what changed.
+  let rulesPainted = false; // the rules have been shown once (their reveal has played)
+  let addedId = null; // the rule just added or turned back on here: it flips in
+  const hitsShown = new Map(); // rule id -> hits last shown: a rising count rolls
+  let alertsSeen = null; // alert ids last shown (null until the first paint)
+  let openShown = new Set(); // ids of the alerts last shown open
+  let openCountShown = 0;
+
   // ---- add form ----------------------------------------------------------------------
   const ids = { pattern: uid('wl-pattern'), label: uid('wl-label'), hint: uid('wl-hint'), err: uid('wl-err'),
     fuzzyHint: uid('wl-fuzzy'), unlistedHint: uid('wl-unl') };
@@ -79,6 +113,7 @@ export function mount(root) {
   });
   const fuzzyInput = h('input', { type: 'checkbox', role: 'switch', name: 'fuzzy', checked: true, 'aria-describedby': ids.fuzzyHint });
   const patternError = h('p', { class: 'error', id: ids.err, role: 'alert' });
+  fuzzyInput.addEventListener('change', () => springSwitch(fuzzyInput));
   const formStatus = h('p', { class: 'wl-form-status', role: 'status' });
   const addBtn = h('button', { type: 'submit', class: 'btn primary' }, icon('watch'), 'Add to watchlist');
 
@@ -121,12 +156,14 @@ export function mount(root) {
       if (!alive) return;
       rules = [rule, ...(rules || []).filter(r => r.id !== rule.id)];
       rulesError = null;
+      addedId = rule.id;
       renderRules();
       patternInput.value = '';
       labelInput.value = '';
       fuzzyInput.checked = true;
       setPatternError('');
       formStatus.textContent = existing ? `Watching ${shown(rule)} again.` : `Added ${shown(rule)} to your watchlist.`;
+      popText(formStatus);
       patternInput.focus();
     } catch (err) {
       if (alive) { setPatternError(failed('The rule', 'save', err)); patternInput.focus(); }
@@ -135,11 +172,19 @@ export function mount(root) {
     }
   }
 
+  // The blank plate sits under a streetlight: it glows brighter while you type on it, and
+  // catches the light (a glint) as you come to it, unless it is showing a problem.
+  const plateFrame = h('span', { class: 'wl-plate-frame' },
+    h('span', { class: 'wl-plate-light', 'aria-hidden': 'true' }), patternInput);
+  patternInput.addEventListener('focus', () => {
+    if (patternInput.getAttribute('aria-invalid') !== 'true') glint(plateFrame);
+  });
+
   const form = h('form', { class: 'panel wl-add', novalidate: true, onSubmit: onAdd, 'aria-labelledby': 'wl-add-title' },
     h('h2', { id: 'wl-add-title' }, 'Watch a plate'),
     h('div', { class: 'field' },
       h('label', { for: ids.pattern }, 'Plate or pattern'),
-      h('span', { class: 'wl-plate-frame' }, patternInput),
+      plateFrame,
       h('p', { class: 'hint', id: ids.hint }, 'Use * for any run of characters and ? for one, like AXJL*.'),
       patternError),
     h('div', { class: 'field' },
@@ -172,6 +217,7 @@ export function mount(root) {
   unlistedInput.addEventListener('change', async () => {
     const want = unlistedInput.checked;
     const release = hold(unlistedInput);
+    springSwitch(unlistedInput);
     unlistedError.textContent = '';
     unlistedSaved.replaceChildren();
     try {
@@ -179,6 +225,7 @@ export function mount(root) {
       if (!alive) return;
       unlistedConfirmed = !!(r && r.settings && r.settings.alert_unlisted);
       unlistedSaved.replaceChildren(icon('check'), 'Saved');
+      popText(unlistedSaved);
       later(() => unlistedSaved.replaceChildren(), 2500);
     } catch (err) {
       if (!alive) return;
@@ -230,10 +277,22 @@ export function mount(root) {
       'data-focus': `${field}-${rule.id}`,
     }));
     const setText = () => {
-      text.textContent = rule[field] ? onWord : offWord;
-      if (field === 'active') input.closest('tr')?.classList.toggle('is-paused', !rule.active);
+      const word = rule[field] ? onWord : offWord;
+      const changed = text.textContent !== '' && text.textContent !== word;
+      text.textContent = word;
+      if (!changed) return;
+      popText(text);
+      if (field !== 'active') return;
+      const row = input.closest('tr');
+      row?.classList.toggle('is-paused', !rule.active);
+      // Watching again: the plate catches the light. Paused: it dims (CSS).
+      const chip = rule.active && row ? row.querySelector('.wl-pattern-cell .plate') : null;
+      if (chip) glint(chip, { delay: 120 });
     };
-    input.addEventListener('change', () => patchRule(rule, field, input, setText));
+    input.addEventListener('change', () => {
+      springSwitch(input);
+      patchRule(rule, field, input, setText);
+    });
     setText();
     return h('label', { class: 'switch wl-toggle' }, input, text);
   }
@@ -276,7 +335,7 @@ export function mount(root) {
     }, icon('trash'));
     del.addEventListener('click', () => confirmDelete(rule));
     const hits = Number(rule.hits) || 0;
-    const row = h('tr', { class: rule.active ? null : 'is-paused' },
+    const row = h('tr', { class: rule.active ? null : 'is-paused', 'data-id': rule.id },
       h('td', { class: 'wl-pattern-cell' }, patternView(shown(rule))),
       h('td', { class: 'wrap wl-label' }, rule.label ? rule.label : h('span', { class: 'muted' }, 'No label')),
       h('td', { class: 'wl-fuzzy-cell', 'data-label': 'Lookalikes' }, toggleCell(rule, 'fuzzy', 'On', 'Off', 'Lookalike reads')),
@@ -319,6 +378,36 @@ export function mount(root) {
             h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Delete')))),
           h('tbody', null, rules.map(ruleRow)))));
     });
+    animateRules();
+  }
+
+  /** After a paint: the first time, the rules reveal one after another. Later, a rule just
+   *  added flips in with a green pulse, and a rule whose hits went up rolls its count. */
+  function animateRules() {
+    const rows = [...rulesBody.querySelectorAll('tbody tr[data-id]')];
+    const byId = id => rows.find(r => r.dataset.id === String(id));
+    if (!rules || !rules.length) { rulesPainted = rulesPainted || rules !== null; addedId = null; return; }
+    if (!rulesPainted) {
+      rulesPainted = true;
+      reveal(rows, null, { stagger: 40, max: 10 });
+    } else if (addedId !== null) {
+      const row = byId(addedId);
+      if (row) {
+        reveal(row, null, { duration: 360 });
+        const chip = row.querySelector('.wl-pattern-cell .plate');
+        if (chip) flipIn(chip, { delay: 60, stagger: 40, ticks: false });
+        pulse(row, { tone: 'var(--go)', times: 1 });
+      }
+    }
+    addedId = null;
+    for (const rule of rules) {
+      const hits = Number(rule.hits) || 0;
+      const was = hitsShown.get(rule.id);
+      hitsShown.set(rule.id, hits);
+      if (was === undefined || hits <= was) continue;
+      const cell = byId(rule.id)?.querySelector('.wl-hits');
+      if (cell) countUp(cell, hits, { from: was, duration: 600 });
+    }
   }
 
   async function loadRules() {
@@ -337,7 +426,7 @@ export function mount(root) {
   }
 
   // ---- alert history -----------------------------------------------------------------
-  const openCount = h('span', { class: 'wl-count' });
+  const openCount = h('span', { class: 'wl-count wl-open' });
   const dismissAllBtn = h('button', { type: 'button', class: 'btn sm', disabled: true, 'data-focus': 'dismiss-all' },
     icon('check'), 'Dismiss all');
   const alertsBody = h('div', { class: 'wl-alerts-body' }, h('p', { class: 'muted' }, 'Loading alerts…'));
@@ -375,7 +464,8 @@ export function mount(root) {
       info.push(['Rule', rule ? shown(rule) : a.pattern]);
     }
     info.push(whereOf(a, cameraNames));
-    return h('li', { class: ['wl-alert', a.acked ? 'is-dismissed' : 'is-open'] },
+    // An open alert glows like a tail light on its left edge: red, or amber for a possible match.
+    return h('li', { class: ['wl-alert', a.acked ? 'is-dismissed' : 'is-open', `tone-${reason.tone}`], 'data-id': a.id },
       a.crop_url
         ? h('img', { class: 'wl-crop', src: a.crop_url, alt: `Photo of plate ${display}`, loading: 'lazy', decoding: 'async' })
         : h('span', { class: 'wl-crop is-empty', 'aria-hidden': 'true' }, icon('plates')),
@@ -405,7 +495,7 @@ export function mount(root) {
     const nextFocus = () => alertsBody.querySelector('[data-focus^="ack-"]') || historyTitle;
     keepFocus(alertsSection, nextFocus, () => {
       if (alerts === null && alertsError) {
-        openCount.textContent = '';
+        showOpenCount(0);
         dismissAllBtn.disabled = true;
         dismissAllBtn.hidden = true;
         alertsBody.replaceChildren(h('div', { class: 'wl-error' },
@@ -415,7 +505,7 @@ export function mount(root) {
       }
       if (alerts === null) return;
       const open = alerts.filter(a => !a.acked).length;
-      openCount.textContent = open ? `${open} open` : '';
+      showOpenCount(open);
       dismissAllBtn.disabled = open === 0;
       dismissAllBtn.hidden = alerts.length === 0;
       if (!alerts.length) {
@@ -428,6 +518,60 @@ export function mount(root) {
       alertsBody.replaceChildren(h('ul', { class: 'wl-alerts' }, alerts.map(alertRow)));
       if (alerts.length >= ALERT_LIMIT) alertsBody.append(h('p', { class: 'hint wl-more' }, `Showing the latest ${ALERT_LIMIT} alerts.`));
     });
+    animateAlerts();
+  }
+
+  /** "3 open" as a tail-light pill: the number rolls when it changes, and bumps when it rises. */
+  function showOpenCount(open) {
+    const was = openCountShown;
+    openCountShown = open;
+    if (!open) { openCount.replaceChildren(); return; }
+    const text = n => `${n} open`;
+    if (!was || was === open) { openCount.textContent = text(open); return; }
+    countUp(openCount, open, { from: was, duration: 500, format: text });
+    if (open > was) pulse(openCount, { times: 1 });
+  }
+
+  /** After a paint: the first time, the alerts reveal one after another. Later, an alert that
+   *  was not there before rises in, its plate flips and it pulses red (amber for a possible
+   *  match); an alert just dismissed puts its tail light out. */
+  function animateAlerts() {
+    const list = alerts || [];
+    const rows = [...alertsBody.querySelectorAll('.wl-alert[data-id]')];
+    const rowOf = id => rows.find(r => r.dataset.id === String(id));
+    const first = alertsSeen === null;
+    const seen = alertsSeen || new Set();
+    alertsSeen = new Set(list.map(a => a.id));
+    const wasOpen = openShown;
+    openShown = new Set(list.filter(a => !a.acked).map(a => a.id));
+    if (alerts === null) { alertsSeen = null; return; }
+    if (first) {
+      reveal(rows, null, { stagger: 35, max: 10 });
+      return;
+    }
+    list.filter(a => !seen.has(a.id)).forEach((a, i) => {
+      const row = rowOf(a.id);
+      if (!row) return;
+      const delay = i * 90;
+      reveal(row, null, { delay, duration: 360 });
+      const chip = row.querySelector('.wl-alert-plate .plate');
+      if (chip) flipIn(chip, { delay: delay + 60, stagger: 40 });
+      if (!a.acked) {
+        const tone = isPossible(a.reason) ? 'var(--amber)' : 'var(--stop)';
+        later(() => { if (row.isConnected) pulse(row, { tone }); }, delay + 320);
+      }
+    });
+    for (const a of list) if (a.acked && wasOpen.has(a.id)) lightOut(rowOf(a.id));
+  }
+
+  /** A dismissed alert's tail light fades and shrinks away (a temporary copy of the edge). */
+  function lightOut(row) {
+    if (!row || reducedMotion() || typeof row.animate !== 'function') return;
+    const edge = h('span', { class: 'wl-edge-out', 'aria-hidden': 'true' });
+    row.prepend(edge);
+    edge.animate([{ opacity: 1, transform: 'scaleY(1)' }, { opacity: 0, transform: 'scaleY(.2)' }],
+      { duration: 420, easing: EASE.out, fill: 'forwards' })
+      .finished.then(() => edge.remove(), () => edge.remove());
   }
 
   async function loadAlerts() {
@@ -480,11 +624,12 @@ export function mount(root) {
   }
 
   // ---- layout, live updates, cleanup -------------------------------------------------
-  root.append(h('div', { class: 'v-watchlist' },
-    h('div', { class: 'wl-top' },
-      h('div', { class: 'wl-side' }, form, unlistedPanel),
-      rulesSection),
-    alertsSection));
+  // Wide: the form stands in its own column beside the rules and the history. Narrow: one
+  // column, in reading order.
+  root.append(h('div', { class: 'v-watchlist' }, h('div', { class: 'wl-layout' },
+    h('div', { class: 'wl-side' }, form, unlistedPanel),
+    rulesSection,
+    alertsSection)));
 
   loadRules();
   loadAlerts();
