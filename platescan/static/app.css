@@ -40,6 +40,7 @@
   --xenon-text: var(--xenon);
   --dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));
   --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
+  --stop-fill: color-mix(in srgb, var(--stop) 76%, #000); /* a solid red button under a white label */
 
   --glow-amber: 14%;
   --glow-xenon: 13%;
@@ -806,9 +807,10 @@ a.plate:hover {
     color-mix(in srgb, var(--plate-ink) 34%, var(--plate)) 48.5% 51.5%,
     color-mix(in srgb, var(--plate-ink) 11%, var(--plate)) 51.5%);
   box-shadow: 0 1px 2px rgba(15, 30, 80, .25);
-  transform-origin: 50% 0;
   pointer-events: none;
 }
+/* the card drops from its top hinge (outranks .plate-text > span's 50% 40%) */
+.plate-text > .flip-card { transform-origin: 50% 0; }
 /* A small chip link is under 40 px tall: on touch screens an invisible box around it takes
    the tap (the rivets already use ::before and ::after). */
 .plate-hit { display: none; }
@@ -897,9 +899,11 @@ a.plate:hover {
   background: color-mix(in srgb, var(--stop) 12%, transparent);
   box-shadow: 0 0 16px -4px color-mix(in srgb, var(--stop) 50%, transparent);
 }
+/* Solid red: white label on --stop-fill (4.5:1+ in both themes). The top highlight fades
+   out by 32% of the height, above the label, so the label never sits on it. */
 .btn.primary.danger {
   border-color: transparent;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, 0) 50%), color-mix(in srgb, var(--stop) 88%, #000);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, 0) 32%), var(--stop-fill);
   color: #fff;
 }
 .btn.primary.danger::after { box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--stop) 70%, transparent); }
@@ -1463,11 +1467,14 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   background: var(--glass-3);
   background-clip: padding-box;
   color: var(--ink);
-  box-shadow: var(--shadow-dialog), 0 0 40px -10px color-mix(in srgb, var(--alert-tone) 55%, transparent), inset 0 1px 0 var(--hi);
+  box-shadow: var(--shadow-dialog), 0 0 40px -10px color-mix(in srgb, var(--alert-glow) 55%, transparent), inset 0 1px 0 var(--hi);
 }
-/* red for a watched plate or an unlisted one; amber for a lookalike read (a possible match) */
-.alert-banner { --alert-tone: var(--stop); }
-.alert-banner.is-possible { --alert-tone: var(--amber-fill); }
+/* Red for a watched plate or an unlisted one; amber for a lookalike read (a possible match).
+   --alert-tone draws what must be seen (the left border, the bell: 3:1 on the banner in
+   both themes, scripts/check_contrast.py); --alert-glow is light only (halo, beacon, the
+   bell's disc), so it can stay the bright sodium amber in daylight. */
+.alert-banner { --alert-tone: var(--stop); --alert-glow: var(--stop); }
+.alert-banner.is-possible { --alert-tone: var(--amber); --alert-glow: var(--amber-fill); }
 /* arrival: it drops in from the top on the spring, and the bell swings */
 .alert-banner.drop { animation: banner-drop var(--t-slow) var(--ease-spring) both; }
 .alert-banner.pulse .alert-icon .icon { animation: bell-swing 1100ms var(--ease-out); }
@@ -1498,8 +1505,8 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   width: 34%;
   height: 100%;
   background:
-    linear-gradient(90deg, transparent, var(--alert-tone) 50%, transparent) top / 100% 2px no-repeat,
-    radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--alert-tone) 30%, transparent), transparent);
+    linear-gradient(90deg, transparent, var(--alert-glow) 50%, transparent) top / 100% 2px no-repeat,
+    radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--alert-glow) 30%, transparent), transparent);
   animation: beacon 3.2s var(--ease-out) infinite;
   will-change: transform;
 }
@@ -1514,9 +1521,9 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--alert-tone) 18%, transparent);
+  background: color-mix(in srgb, var(--alert-glow) 18%, transparent);
   color: var(--alert-tone);
-  box-shadow: 0 0 16px -2px color-mix(in srgb, var(--alert-tone) 60%, transparent);
+  box-shadow: 0 0 16px -2px color-mix(in srgb, var(--alert-glow) 60%, transparent);
 }
 .alert-icon .icon { transform-origin: 50% 4px; }
 .alert-banner:not(.is-possible) .alert-icon { color: color-mix(in srgb, var(--stop) 80%, var(--ink)); }

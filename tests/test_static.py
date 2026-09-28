@@ -85,11 +85,37 @@ def test_daylight_tokens_match_in_both_blocks():
     assert _declarations(css, ':root:not([data-theme="dark"])') == _declarations(css, ':root[data-theme="light"]')
 
 
-def test_colour_contrast_meets_targets(capsys):
+def _contrast_script():
     import importlib.util
 
     path = Path(__file__).parent.parent / "scripts" / "check_contrast.py"
     spec = importlib.util.spec_from_file_location("check_contrast", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.main() == 0, capsys.readouterr().out
+    return mod
+
+
+def test_colour_contrast_meets_targets(capsys):
+    assert _contrast_script().main([]) == 0, capsys.readouterr().out
+
+
+def test_contrast_check_reads_every_colour_from_the_css(capsys):
+    # The derived colours (mixes, glows, badges, the banner's tone, the danger fill) are read
+    # from app.css, not mirrored by hand: drift in any of them fails the gate.
+    mod = _contrast_script()
+    css = (STATIC / "app.css").read_text()
+    for old, new, reported in (
+        ("--dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));",
+         "--dusk-text: color-mix(in srgb, var(--dusk) 100%, var(--ink));", "night --dusk-text:"),
+        ("background: color-mix(in srgb, var(--tone) 16%, transparent);",
+         "background: color-mix(in srgb, var(--tone) 60%, transparent);", "badge text on stop badge:"),
+        ("--glow-xenon: 13%;", "--glow-xenon: 70%;", "road under xenon glow"),
+        ("--stop-fill: color-mix(in srgb, var(--stop) 76%, #000);",
+         "--stop-fill: color-mix(in srgb, var(--stop) 88%, #000);", "night white label on --stop-fill"),
+        # the daylight possible-match banner drawn in the bright amber fill: 1.7:1
+        (".alert-banner.is-possible { --alert-tone: var(--amber);",
+         ".alert-banner.is-possible { --alert-tone: var(--amber-fill);", "daylight alert banner border, possible match"),
+    ):
+        assert css.count(old) == 1, old
+        assert mod.main([], css=css.replace(old, new)) == 1, new
+        assert reported in capsys.readouterr().out, new

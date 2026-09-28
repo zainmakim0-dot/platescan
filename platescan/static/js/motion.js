@@ -43,14 +43,28 @@ const hidden = el => { el.setAttribute('aria-hidden', 'true'); return el; };
 
 // ---- hidden tab: loops pause --------------------------------------------------------------
 
-const loops = new Set();
+const loops = new Map(); // running WAAPI loop -> {alive(), end()}
+let loopCheck = null;
+
+// A loop whose element left the page (its container removed without stop()) ends itself:
+// checked about once a second while any loop runs, and on every visibility change.
+function sweepLoops() {
+  for (const [a, { alive, end }] of loops) {
+    if (alive()) continue;
+    loops.delete(a);
+    try { a.cancel(); } catch { /* already gone */ }
+    try { end(); } catch (err) { console.error('motion: loop cleanup failed', err); }
+  }
+  if (!loops.size && loopCheck) { clearInterval(loopCheck); loopCheck = null; }
+}
 
 function syncHidden() {
   const off = document.hidden;
   // CSS loops (atmosphere drift, status pulses, the alert beacon, empty-state lanes) pause
   // through this class; WAAPI loops are paused one by one.
   document.documentElement.classList.toggle('is-hidden', off);
-  for (const a of loops) {
+  sweepLoops();
+  for (const a of loops.keys()) {
     try { if (off) a.pause(); else a.play(); } catch { /* finished or cancelled */ }
   }
 }
@@ -59,11 +73,14 @@ if (typeof document !== 'undefined') {
   syncHidden();
 }
 
-function loop(anim) {
-  loops.add(anim);
+/** Register an infinite animation: it pauses while the tab is hidden, and it is cancelled
+ *  (then `end` runs) once `alive()` turns false, e.g. its element was removed. */
+function loop(anim, { alive = () => true, end = () => {} } = {}) {
+  loops.set(anim, { alive, end });
   if (document.hidden) anim.pause();
   const drop = () => loops.delete(anim);
   anim.finished.then(drop, drop);
+  if (!loopCheck) loopCheck = setInterval(sweepLoops, 1000);
   return anim;
 }
 
@@ -121,7 +138,9 @@ const isDigit = ch => ch >= '0' && ch <= '9';
  *  slides (transform only) to its value, the right-hand digits spinning further. The
  *  element's box has its final width from the first frame, and its final text replaces the
  *  odometer when it stops. Screen readers get the final value at once (a visually hidden
- *  copy, and aria-label while it rolls).
+ *  copy, and aria-label while it rolls). While it rolls, the element's textContent and
+ *  innerText are the wheels (every numeral on them): code and tests that read the number
+ *  mid-roll read aria-label, or await the promise first.
  *    countUp(el, 1284)                                  // "1,284"
  *    countUp(el, 0.9, {format: v => pct(v)})            // "90%": only the digits roll
  *    countUp(el, n, {from: previous})                   // a live count moving on */
@@ -230,9 +249,10 @@ export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shi
   }
   const landed = delay + Math.max(0, i - 1) * stagger + D * 0.8;
   if (ticks) {
+    const tickStep = Math.min(28, stagger / 2); // the ticks keep pace with a tighter flip
     [...chip.querySelectorAll('.tick')].forEach((t, k) => {
       anims.push(t.animate([{ transform: 'scaleX(0)', offset: 0 }],
-        { duration: 200, delay: landed - 120 + k * 28, easing: EASE.out, fill: 'backwards' }));
+        { duration: 200, delay: landed - 120 + k * tickStep, easing: EASE.out, fill: 'backwards' }));
     });
   }
   const all = settleAll(anims).then(() => { for (const c of cards) c.remove(); });
@@ -282,26 +302,29 @@ export function scanSweep(container, { duration = 1500 } = {}) {
   container.append(layer);
 
   let anim = null;
+  let stopping = null;
+  const teardown = () => {
+    if (anim) anim.cancel();
+    layer.remove();
+    if (restorePosition) container.style.position = '';
+  };
   if (reducedMotion() || !canAnimate(line)) {
     layer.classList.add('is-still');
   } else {
     layer.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DUR.fast, easing: EASE.out });
     // The line box is 30% of the container: -100% is just above it, 334% just below.
+    // A container removed without stop() ends the loop by itself (within about a second).
     anim = loop(line.animate(
       [{ transform: 'translateY(-100%)' }, { transform: 'translateY(334%)' }],
-      { duration, iterations: Infinity, easing: EASE.inOut }));
+      { duration, iterations: Infinity, easing: EASE.inOut }),
+    { alive: () => layer.isConnected, end: () => { stopping = stopping || Promise.resolve(); teardown(); } });
   }
 
-  let stopping = null;
   const stop = () => {
     if (stopping) return stopping;
-    const out = !reducedMotion() && canAnimate(layer)
+    const out = !reducedMotion() && canAnimate(layer) && layer.isConnected
       ? layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE.out, fill: 'forwards' }) : null;
-    stopping = settle(out).then(() => {
-      if (anim) anim.cancel();
-      layer.remove();
-      if (restorePosition) container.style.position = '';
-    });
+    stopping = settle(out).then(teardown);
     return stopping;
   };
   return { el: layer, stop };
@@ -455,28 +478,51 @@ export function headlight(el, { delay = 0 } = {}) {
 
 const routes = new WeakMap(); // viewEl -> {gen, anim}
 
+/** Run a swap callback; a throw is logged, never passed on (the helpers never reject). */
+async function runSwap(swap) {
+  if (!swap) return undefined;
+  try {
+    return await swap();
+  } catch (err) {
+    console.error('routeTransition: the swap failed', err);
+    return undefined;
+  }
+}
+
 /** The page change. With `swap`: the outgoing view fades out (120 ms), `await swap()`
  *  replaces the content, then the incoming view rises in (240 ms); resolves with swap's
  *  result. Without `swap`: only the rise in, for content a view replaces by itself. Only
  *  opacity and transform move, so focus, scroll and the view's own listeners are untouched.
- *  A newer call on the same element takes over: the older one stops animating it.
+ *  A newer call on the same element takes over: the older one stops animating it, and the
+ *  fade carries on from wherever the view is (never back up to full opacity first). If
+ *  swap() throws, the error is logged, the view still rises in, and the promise resolves
+ *  with undefined.
  *    await routeTransition(viewEl, async () => { unmount(); mount(viewEl) });  */
 export async function routeTransition(viewEl, swap) {
-  if (!viewEl) return swap ? swap() : undefined;
+  if (!viewEl) return runSwap(swap);
   const state = routes.get(viewEl) || { gen: 0, anim: null };
   routes.set(viewEl, state);
   const gen = ++state.gen;
   const mine = () => state.gen === gen;
   const still = reducedMotion() || !canAnimate(viewEl);
-  if (state.anim) { state.anim.cancel(); state.anim = null; }
+  // Where the view stands now: mid-fade, faded out while an older swap waits, or mid-rise.
+  let from = { opacity: 1, transform: 'none' };
+  if (state.anim) {
+    const cs = getComputedStyle(viewEl);
+    from = { opacity: Number(cs.opacity), transform: cs.transform };
+    state.anim.cancel();
+    state.anim = null;
+  }
   if (swap && !still && viewEl.childElementCount) {
-    const out = viewEl.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }],
-      { duration: 120, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+    // A fresh fade takes 120 ms; one that carries on takes only what is left of it.
+    const left = Math.max(0, Math.min(1, Number.isFinite(from.opacity) ? from.opacity : 1));
+    const out = viewEl.animate([from, { opacity: 0, transform: 'translateY(-4px)' }],
+      { duration: Math.max(1, Math.round(120 * left)), easing: left < 1 ? 'linear' : 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
     state.anim = out;
     await settle(out);
     if (!mine()) return undefined; // a newer page change owns the view now
   }
-  const result = swap ? await swap() : undefined;
+  const result = await runSwap(swap);
   if (!mine()) return result;
   if (state.anim) { state.anim.cancel(); state.anim = null; }
   if (!still) {
@@ -488,12 +534,13 @@ export async function routeTransition(viewEl, swap) {
   return result;
 }
 
-const indicatorAt = new WeakMap(); // indicator -> {pos, size}
+const indicatorAt = new WeakMap(); // indicator -> {pos, size, anim}
 
 /** Slide a marker (the rail's amber lane line, the tab bar's) onto `target` along `axis`
  *  ('y' or 'x'): the final place is set at once and the move is played from the old place
- *  (FLIP), stretching like a light streak on the way. `null` hides it. The marker is
- *  absolutely positioned in the same offset parent as the targets' container. */
+ *  (FLIP), stretching like a light streak on the way. A new target mid-slide carries on
+ *  from where the marker is now. `null` hides it. The marker is absolutely positioned in
+ *  the same offset parent as the targets' container. */
 export function slideIndicator(indicator, target, { axis = 'y', animate = true } = {}) {
   if (!indicator) return;
   if (!target || !target.getClientRects().length) { indicator.hidden = true; return; }
@@ -505,19 +552,37 @@ export function slideIndicator(indicator, target, { axis = 'y', animate = true }
   const size = axis === 'y' ? r.height : r.width;
   const was = indicatorAt.get(indicator);
   const wasHidden = indicator.hidden;
+  if (was && was.pos === pos && was.size === size && !wasHidden) return; // already there (or on its way)
+  // Mid-slide, the marker is where its animation has it, not at the last target: read that
+  // before the new place is set, then take over from it.
+  let now = null;
+  if (was && was.anim && was.anim.playState === 'running') {
+    const t = getComputedStyle(indicator).transform;
+    if (t && t !== 'none') now = t;
+  }
+  if (was && was.anim) was.anim.cancel();
   indicator.hidden = false;
   indicator.style.setProperty(axis === 'y' ? 'height' : 'width', `${size}px`);
   const move = v => (axis === 'y' ? `translate3d(0, ${v}px, 0)` : `translate3d(${v}px, 0, 0)`);
   indicator.style.transform = move(pos);
-  indicatorAt.set(indicator, { pos, size });
-  if (!animate || wasHidden || !was || was.pos === pos || reducedMotion() || !canAnimate(indicator)) return;
+  const at = { pos, size, anim: null };
+  indicatorAt.set(indicator, at);
+  if (!animate || wasHidden || !was || reducedMotion() || !canAnimate(indicator)) return;
+  let fromPos = was.pos;
+  if (now) {
+    const m = new DOMMatrixReadOnly(now);
+    fromPos = axis === 'y' ? m.f : m.e;
+  }
+  if (Math.abs(fromPos - pos) < 0.5) return; // only the size changed
   const stretch = axis === 'y' ? 'scaleY(1.5)' : 'scaleX(1.35)';
-  indicator.animate([
-    { transform: `${move(was.pos)}` },
-    { transform: `${move((was.pos + pos) / 2)} ${stretch}`, offset: 0.45 },
+  at.anim = indicator.animate([
+    { transform: now || move(fromPos) },
+    { transform: `${move((fromPos + pos) / 2)} ${stretch}`, offset: 0.45 },
     { transform: move(pos) },
   ], { duration: 380, easing: EASE.out });
 }
+
+const pills = new WeakMap(); // group -> its segPill controller
 
 /** Give a segmented control a sliding pill: `group` holds items (`item` selector, default
  *  '.seg-item') that each wrap a radio. The pill sits under the checked item and slides to
@@ -526,9 +591,19 @@ export function slideIndicator(indicator, target, { axis = 'y', animate = true }
  *  .seg (a view's own markup needs its own .has-pill rule), and becomes position: relative
  *  if it was static. Items must be position: relative (or z-index above the pill) to sit on
  *  top of it. Returns {update, destroy}; ui.js segmented() calls this for you.
+ *  It follows the checked radio however it changes: a click or arrow key (change/input
+ *  events), code setting `radio.checked = true` (the group's radios report it), and radios
+ *  added later. Anything else that moves the checked state without touching `.checked`
+ *  (form.reset()) needs a call to update(). Calling segPill() again on the same group
+ *  returns the same controller (a different `item` selector replaces it).
  *    segPill(rangeEl, {item: 'label'})  */
 export function segPill(group, { item = '.seg-item' } = {}) {
   if (!group) return { update() {}, destroy() {} };
+  const existing = pills.get(group);
+  if (existing) {
+    if (existing.item === item) { existing.update({ animate: false }); return existing; }
+    existing.destroy();
+  }
   let pill = group.querySelector(':scope > .seg-pill');
   if (!pill) { pill = hidden(span('seg-pill')); group.prepend(pill); }
   if (getComputedStyle(group).position === 'static') group.style.position = 'relative'; // the pill's frame
@@ -564,24 +639,72 @@ export function segPill(group, { item = '.seg-item' } = {}) {
     pill.animate([{ transform: from }, { transform: `translate(${x}px, ${y}px) scaleX(1)` }],
       { duration: 380, easing: EASE.settle }); // a softer spring: the pill never leaves the control
   };
+  let live = true;
+  let queued = false;
+  const soon = () => { // one update after the current task's changes (unchecking one radio, checking another)
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; if (live) update(); });
+  };
+  // `radio.checked = true` in code fires no event: each radio's own `checked` setter wraps
+  // the native one and reports the change. destroy() puts the native one back.
+  const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+  const watched = new Set();
+  const watch = () => {
+    if (!native || !native.set) return;
+    for (const input of group.querySelectorAll('input[type="radio"]')) {
+      if (watched.has(input)) continue;
+      watched.add(input);
+      Object.defineProperty(input, 'checked', {
+        configurable: true,
+        enumerable: true,
+        get() { return native.get.call(this); },
+        set(v) { native.set.call(this, v); soon(); },
+      });
+    }
+  };
+  watch();
   const onChange = () => update();
   group.addEventListener('change', onChange);
+  group.addEventListener('input', onChange);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => update({ animate: false })) : null;
   if (ro) ro.observe(group);
+  // Items added or replaced later: watch their radios, and place the pill without a slide.
+  const mo = typeof MutationObserver === 'function'
+    ? new MutationObserver(() => { watch(); update({ animate: false }); }) : null;
+  if (mo) mo.observe(group, { childList: true, subtree: true });
   update({ animate: false });
-  return {
+  const controller = {
+    item,
     update,
-    destroy() { group.removeEventListener('change', onChange); if (ro) ro.disconnect(); pill.remove(); group.classList.remove('has-pill'); },
+    destroy() {
+      if (!live) return;
+      live = false;
+      pills.delete(group);
+      group.removeEventListener('change', onChange);
+      group.removeEventListener('input', onChange);
+      if (ro) ro.disconnect();
+      if (mo) mo.disconnect();
+      for (const input of watched) delete input.checked; // the native accessor again
+      watched.clear();
+      pill.remove();
+      group.classList.remove('has-pill');
+    },
   };
+  pills.set(group, controller);
+  return controller;
 }
 
 // ---- the read -------------------------------------------------------------------------------
 
+const READ_CAP = 1200; // "the read" ends by then, however many boxes and rows
+
 /** "The read", the signature sequence, once the server has answered (stop the scanSweep
  *  first): boxes lock on left to right, each result row rises with its plate flipping in
- *  and its ticks drawing, and the rows' badges pop in last. About 1.2 s at most; all the
- *  data is already in the DOM. `light: true` skips the boxes and tightens the timing
- *  (Live, Overview's latest reads, the plate detail).
+ *  and its ticks drawing, and the rows' badges pop in last. It ends by 1.2 s whatever the
+ *  count: a large read shortens every delay and stagger by one factor (the animations
+ *  themselves keep their length). All the data is already in the DOM. `light: true` skips
+ *  the boxes and tightens the timing (Live, Overview's latest reads, the plate detail).
  *    await sweep.stop();
  *    readSequence({boxes: [...frame.querySelectorAll('.box')], rows: [...list.children]});  */
 export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = '.badge', light = false } = {}) {
@@ -591,21 +714,45 @@ export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = 
   }
   const ordered = [...boxes].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
   const boxStep = ordered.length > 1 ? Math.min(70, 280 / (ordered.length - 1)) : 0;
-  const jobs = ordered.map((b, i) => lockOn(b, { delay: i * boxStep }));
   const rowsAt = ordered.length ? 160 + Math.min(280, (ordered.length - 1) * boxStep) : 0;
   const list = [...rows];
   const rowStep = list.length > 1 ? Math.min(light ? 60 : 90, 300 / (list.length - 1)) : 0;
-  list.forEach((row, i) => {
-    const at = rowsAt + i * rowStep;
-    jobs.push(reveal(row, null, { delay: at, again: true, duration: 360 }));
+  const flipStep = light ? 40 : 55;
+  const badgeAt = light ? 420 : 560;
+  const plan = list.map((row, i) => {
     const plate = chip ? (row.matches(chip) ? row : row.querySelector(chip)) : null;
-    if (plate) jobs.push(flipIn(plate, { delay: at + 60, stagger: light ? 40 : 55 }));
-    const pops = badges ? [...row.querySelectorAll(badges)] : [];
-    pops.forEach((badge, k) => {
-      if (!canAnimate(badge)) return;
-      jobs.push(settle(badge.animate([{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
-        { duration: 320, delay: at + (light ? 420 : 560) + k * 50, easing: EASE.spring, fill: 'backwards' })));
-    });
+    return {
+      row,
+      plate,
+      at: rowsAt + i * rowStep,
+      glyphs: plate ? plate.querySelectorAll('.plate-text > span:not(.sep):not(.flip-card)').length : 0,
+      ticks: plate ? plate.querySelectorAll('.tick').length : 0,
+      pops: badges ? [...row.querySelectorAll(badges)].filter(canAnimate) : [],
+    };
   });
+
+  // When each part ends, as [the part that scales, the part that does not] (ms). The
+  // delays and staggers scale; each animation's own length does not.
+  const ends = [];
+  if (ordered.length) ends.push([(ordered.length - 1) * boxStep, 540]); // lockOn: 220 + 320
+  for (const p of plan) {
+    ends.push([p.at, 360]);
+    if (p.plate) { // flipIn: the last card lands, then the last tick draws (ticks step at half the stagger)
+      ends.push([p.at + 60 + Math.max(0, p.glyphs - 1) * flipStep + Math.max(0, p.ticks - 1) * (flipStep / 2), 320]);
+    }
+    if (p.pops.length) ends.push([p.at + badgeAt + (p.pops.length - 1) * 50, 320]);
+  }
+  const k = Math.min(1, ...ends.map(([s, f]) => (s > 0 ? Math.max(0, READ_CAP - f) / s : 1)));
+
+  const jobs = ordered.map((b, i) => lockOn(b, { delay: i * boxStep * k }));
+  for (const p of plan) {
+    const at = p.at * k;
+    jobs.push(reveal(p.row, null, { delay: at, again: true, duration: 360 }));
+    if (p.plate) jobs.push(flipIn(p.plate, { delay: at + 60 * k, stagger: flipStep * k }));
+    p.pops.forEach((badge, j) => {
+      jobs.push(settle(badge.animate([{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
+        { duration: 320, delay: at + (badgeAt + j * 50) * k, easing: EASE.spring, fill: 'backwards' })));
+    });
+  }
   return Promise.all(jobs).then(() => undefined);
 }

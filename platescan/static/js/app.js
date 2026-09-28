@@ -181,6 +181,15 @@ async function render({ focus = true } = {}) {
   const { route, params } = found;
   rendered = currentPage();
 
+  // The old view's cleanup runs first, as the route changes: its timers, requests and
+  // listeners stop now, so none of them writes onto the next page's URL or title while the
+  // next view loads. Only its DOM stays, for the fade out (a cleanup cancels work; it does
+  // not remove nodes).
+  if (unmount) {
+    const fn = unmount;
+    unmount = null;
+    try { fn(); } catch (err) { console.error('view cleanup failed', err); }
+  }
   // Nothing modal outlives the page it was opened on.
   closeSheet();
   if (search) search.close({ restoreFocus: false });
@@ -189,9 +198,11 @@ async function render({ focus = true } = {}) {
   markNav(route.nav);
   setTitle(route.view === 'plate' ? params.plate : route.title);
   drawStreak();
+  // The fading old view takes no clicks and holds no focus; the swap clears this.
+  viewEl.inert = true;
 
-  // The view module loads while the old view fades out (motion.js routeTransition); the old
-  // view is unmounted, and the new one mounted, only once the fade is done.
+  // The view module loads while the old view fades out (motion.js routeTransition); the swap
+  // then only replaces the old DOM and mounts the new view.
   const loading = import(`./views/${route.view}.js`);
   loading.catch(() => { /* reported below */ });
   await routeTransition(viewEl, async () => {
@@ -200,18 +211,20 @@ async function render({ focus = true } = {}) {
     try { mod = await loading; } catch (err) { loadError = err; }
     if (token !== renderToken) return; // a newer navigation won; it swaps the view
 
-    if (unmount) {
-      const fn = unmount;
-      unmount = null;
-      try { fn(); } catch (err) { console.error('view cleanup failed', err); }
-    }
+    viewEl.inert = false;
     viewEl.replaceChildren();
     if (loadError) {
       showLoadError(loadError);
     } else {
       try {
         const cleanup = mod.mount(viewEl, { ...params, query: new URLSearchParams(location.search) });
-        unmount = typeof cleanup === 'function' ? cleanup : null;
+        const fn = typeof cleanup === 'function' ? cleanup : null;
+        if (token !== renderToken) {
+          // The view navigated away while mounting: that render found nothing to clean up.
+          if (fn) try { fn(); } catch (err) { console.error('view cleanup failed', err); }
+          return;
+        }
+        unmount = fn;
       } catch (err) {
         showLoadError(err);
       }
@@ -437,7 +450,7 @@ function renderBanner({ pulse: arriving = false } = {}) {
     void bannerEl.offsetWidth; // restart the animations
     bannerEl.classList.add('pulse');
     if (wasHidden) bannerEl.classList.add('drop');
-    else pulse(bannerEl, { tone: 'var(--alert-tone)', times: 1 });
+    else pulse(bannerEl, { tone: 'var(--alert-glow)', times: 1 });
   }
 }
 
