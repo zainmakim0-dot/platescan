@@ -893,3 +893,22 @@ def test_a_refused_vehicle_lookup_is_explained_in_settings(app_svc):
         {"provider": None, "error": "CarsXE: Your plan does not include plate decoding"}
     c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")})
     assert Refusing.calls == 1                                   # not asked again this session
+
+
+def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp_path, monkeypatch):
+    # The CLI's --camera stores a local file as an absolute path; a camera added or edited on
+    # the web does the same, so "samples/lot.mp4" still works when the app starts elsewhere.
+    # Device indexes, URLs and paths that do not exist (yet) are kept as typed.
+    c, s = app_svc
+    (tmp_path / "samples").mkdir()
+    (tmp_path / "samples" / "lot.mp4").write_bytes(b"not really a video")
+    monkeypatch.chdir(tmp_path)
+    off = {"enabled": False}
+    cam = c.post("/api/cameras", json={"name": "Lot", "source": "samples/lot.mp4", **off}).json()
+    want = str((tmp_path / "samples" / "lot.mp4").resolve())
+    assert cam["source"] == want
+    assert s.store.list_cameras()[0]["source"] == want
+    for typed in ("0", "rtsp://user:pw@gate/stream", "samples/missing.mp4", want):
+        assert c.patch(f"/api/cameras/{cam['id']}", json={"source": typed}).json()["source"] == typed
+    assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "./samples/lot.mp4"}).json()["source"] == want
+    assert c.post("/api/cameras", json={"name": "USB", "source": 1, **off}).json()["source"] == "1"

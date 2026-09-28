@@ -7,6 +7,7 @@ import re
 import shutil
 import time
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -55,7 +56,17 @@ def _source(body: dict, default=None):
     src = body.get("source", default)
     if isinstance(src, int) and not isinstance(src, bool):  # a USB camera index sent as a number
         body = {**body, "source": str(src)}
-    return str_field(body, "source", default, max_len=4096)
+    return _stored(str_field(body, "source", default, max_len=4096))
+
+
+def _stored(source):
+    """A relative path to a file that exists is stored absolute, as the CLI's --camera does
+    (server.camera_source), so the camera still works when the app is started from another
+    folder. Device indexes, URLs, absolute paths and paths that do not exist are kept as typed."""
+    if not source or source.isdigit() or "://" in source or Path(source).is_absolute():
+        return source
+    path = Path(source).expanduser()
+    return str(path.resolve()) if path.is_file() else source
 
 
 @router.post("/api/cameras")
