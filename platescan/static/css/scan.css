@@ -1,74 +1,282 @@
-/* scan view: styles owned by static/js/views/scan.js. Shared components live in app.css. */
+/* scan view: styles owned by static/js/views/scan.js. Shared components live in app.css.
+   Night drive: the drop zone is a lane waiting for a photo. While the server reads, the
+   reader's xenon line sweeps the photo; then each read locks on in its own colour (xenon,
+   green on your list, amber matched, red for an alert), and that colour runs from its box
+   over the photo to its row beside it. A video's progress is a stretch of lit road. */
 
 .v-scan {
+  /* Over a photo the read colours stay at full headlight brightness in both themes (like
+     --beam in app.css): a photo is the same photo in daylight. The number tags' dark ink
+     reads on all four (6:1 or more). */
+  --box-xenon: var(--beam);
+  --box-go: #2FD07F;
+  --box-amber: #FFB224;
+  --box-stop: #FF4D6A;
+  --box-ink: #0B1026;
   display: grid;
   gap: 24px;
   max-width: 1240px;
 }
 .v-scan h2 { font-size: 22px; }
 .v-scan .badge .icon { width: 14px; height: 14px; }
-.v-scan .spinner {
-  display: inline-block;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: scan-spin 800ms linear infinite;
-}
-@keyframes scan-spin { to { transform: rotate(360deg); } }
 
-/* ---- intake: the drop zone (a plain block, nothing layered over its buttons) ---- */
+/* ---- intake: the drop zone, a lane waiting for a photo ---- */
 .v-scan .scan-drop {
+  --lane: var(--line-strong);
+  --lane-r: 20px;
+  --lane-w: 2px;
   position: relative;
-  grid-template-columns: minmax(0, 1fr);
-  max-width: none;
-  padding: 40px 32px 36px;
-  background: color-mix(in srgb, var(--road-2) 55%, transparent);
+  isolation: isolate;
+  container: drop / inline-size;
+  border-radius: var(--lane-r);
+  background:
+    radial-gradient(60% 130% at 86% 0%, color-mix(in srgb, var(--xenon) 9%, transparent), transparent 64%),
+    color-mix(in srgb, var(--road-2) 62%, transparent);
+  box-shadow: inset 0 1px 0 var(--hi);
 }
-.v-scan .scan-drop .empty-icon { margin-bottom: 4px; }
-.v-scan .drop-text { display: grid; gap: 8px; }
-.v-scan .drop-title { font-size: 30px; }
-.v-scan .drop-body { max-width: 56ch; color: var(--fog); font-size: 17px; }
+
+/* The lane: four straight edges whose dash strips slide clockwise (transform only), joined
+   by solid corner curves. It draws itself in, edge by edge, when the page opens. */
+.v-scan .lane {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  color: var(--lane);
+  pointer-events: none;
+}
+.v-scan .lane-edge { position: absolute; overflow: hidden; animation: 240ms var(--ease-out) backwards; }
+.v-scan .lane-top, .v-scan .lane-bottom { left: var(--lane-r); right: var(--lane-r); height: var(--lane-w); }
+.v-scan .lane-left, .v-scan .lane-right { top: var(--lane-r); bottom: var(--lane-r); width: var(--lane-w); }
+.v-scan .lane-top { top: 0; transform-origin: 0 50%; animation-name: scan-draw-x; }
+.v-scan .lane-right { right: 0; transform-origin: 50% 0; animation-name: scan-draw-y; animation-delay: 180ms; }
+.v-scan .lane-bottom { bottom: 0; transform-origin: 100% 50%; animation-name: scan-draw-x; animation-delay: 360ms; }
+.v-scan .lane-left { left: 0; transform-origin: 50% 100%; animation-name: scan-draw-y; animation-delay: 540ms; }
+.v-scan .lane-edge > i {
+  --lane-dir: 90deg;
+  position: absolute;
+  display: block;
+  background: repeating-linear-gradient(var(--lane-dir), currentColor 0 16px, transparent 16px 28px);
+  animation: 2.8s linear infinite;
+  will-change: transform;
+}
+.v-scan .lane-top > i, .v-scan .lane-bottom > i { top: 0; bottom: 0; left: -28px; right: -28px; }
+.v-scan .lane-left > i, .v-scan .lane-right > i { --lane-dir: 180deg; left: 0; right: 0; top: -28px; bottom: -28px; }
+.v-scan .lane-top > i { animation-name: scan-lane-east; }
+.v-scan .lane-right > i { animation-name: scan-lane-south; }
+.v-scan .lane-bottom > i { animation-name: scan-lane-west; }
+.v-scan .lane-left > i { animation-name: scan-lane-north; }
+.v-scan .lane-corner {
+  position: absolute;
+  width: var(--lane-r);
+  height: var(--lane-r);
+  border: 0 solid currentColor;
+  animation: scan-fade 180ms var(--ease-out) backwards;
+}
+.v-scan .lane-tl { top: 0; left: 0; border-width: var(--lane-w) 0 0 var(--lane-w); border-top-left-radius: var(--lane-r); animation-delay: 700ms; }
+.v-scan .lane-tr { top: 0; right: 0; border-width: var(--lane-w) var(--lane-w) 0 0; border-top-right-radius: var(--lane-r); animation-delay: 160ms; }
+.v-scan .lane-br { bottom: 0; right: 0; border-width: 0 var(--lane-w) var(--lane-w) 0; border-bottom-right-radius: var(--lane-r); animation-delay: 340ms; }
+.v-scan .lane-bl { bottom: 0; left: 0; border-width: 0 0 var(--lane-w) var(--lane-w); border-bottom-left-radius: var(--lane-r); animation-delay: 520ms; }
+@keyframes scan-draw-x { from { transform: scaleX(0); } }
+@keyframes scan-draw-y { from { transform: scaleY(0); } }
+@keyframes scan-fade { from { opacity: 0; } }
+@keyframes scan-lane-east { to { transform: translateX(28px); } }
+@keyframes scan-lane-west { to { transform: translateX(-28px); } }
+@keyframes scan-lane-south { to { transform: translateY(28px); } }
+@keyframes scan-lane-north { to { transform: translateY(-28px); } }
+
+/* A file dragged over the page: the lane lights amber and races, a pool of streetlight
+   fills the zone, the brackets breathe and the plate's cards riffle, ready for it. */
+.v-scan .drop-pool {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(70% 140% at 22% 115%, color-mix(in srgb, var(--amber-fill) 24%, transparent), transparent 70%),
+    color-mix(in srgb, var(--amber-fill) 6%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
+}
+.v-scan .scan-drop.is-dragging { --lane: var(--amber); }
+.v-scan .scan-drop.is-dragging .lane { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--amber-fill) 75%, transparent)); }
+.v-scan .scan-drop.is-dragging .lane-edge > i { animation-duration: .7s; }
+.v-scan .scan-drop.is-dragging .drop-pool { opacity: 1; }
+/* Once photos are on the stage the lane rests, until something is dragged again. */
+.v-scan .scan-drop.is-compact:not(.is-dragging) .lane-edge > i { animation-play-state: paused; }
+
+.v-scan .drop-in {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "art" "text" "actions";
+  justify-items: start;
+  gap: 20px;
+  padding: 24px 22px 26px;
+}
+.v-scan .drop-text { grid-area: text; display: grid; gap: 10px; }
+.v-scan .drop-in > .actions { grid-area: actions; }
+.v-scan .drop-title { font-size: 30px; font-weight: 700; line-height: 1.04; }
+.v-scan .drop-body { max-width: 52ch; color: var(--fog); font-size: 15px; }
 .v-scan .drop-hint { color: var(--fog); font-size: 13px; }
 .v-scan .drop-hint kbd { margin-left: 2px; }
-.v-scan .scan-drop .actions { margin-top: 12px; }
-.v-scan .scan-drop.is-dragging {
-  border-color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 9%, transparent);
+.v-scan .drop-in > .actions .btn { flex: 1 1 auto; min-height: 44px; padding: 0 18px; border-radius: 12px; }
+.v-scan .drop-icon {
+  grid-area: icon;
+  display: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--road-3);
+  color: var(--fog);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: transform var(--t) var(--ease-spring);
 }
-.v-scan .scan-drop.is-dragging .empty-icon { color: var(--amber); }
+.v-scan .scan-drop.is-dragging .drop-icon { color: var(--amber-text); transform: translateY(-2px) scale(1.08); }
+@container drop (min-width: 520px) {
+  .v-scan .drop-in { padding: 32px; }
+  .v-scan .drop-title { font-size: 36px; }
+  .v-scan .drop-body { font-size: 17px; }
+  .v-scan .drop-in > .actions .btn { flex: none; }
+}
+@container drop (min-width: 760px) {
+  .v-scan .drop-in {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "text art" "actions art";
+    align-items: center;
+    gap: 26px 48px;
+    padding: 48px 56px 48px 48px;
+  }
+  .v-scan .drop-text { align-self: end; }
+  .v-scan .drop-in > .actions { align-self: start; }
+  .v-scan .drop-title { font-size: 42px; }
+  .v-scan .drop-in > .actions .btn { min-height: 48px; padding: 0 22px; font-size: 16px; }
+}
 
-.v-scan .scan-drop.is-compact {
+/* The picture: the Scan icon grown into a viewfinder, a blank plate waiting in it with its
+   split-flap cards, and the reader's brackets locked on (motion.js lockOn, at mount). */
+.v-scan .drop-art {
+  grid-area: art;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 244px;
+  height: 142px;
+}
+.v-scan .drop-art::before, .v-scan .drop-art::after {
+  content: "";
+  position: absolute;
+  inset: 4% 0;
+  border-radius: 50%;
+  transition: opacity var(--t) var(--ease-out);
+}
+/* headlights on the plate; streetlight while a file is dragged */
+.v-scan .drop-art::before { background: radial-gradient(closest-side, color-mix(in srgb, var(--xenon) 22%, transparent), transparent); }
+.v-scan .drop-art::after { background: radial-gradient(closest-side, color-mix(in srgb, var(--amber-fill) 30%, transparent), transparent); opacity: 0; }
+.v-scan .scan-drop.is-dragging .drop-art::before { opacity: 0; }
+.v-scan .scan-drop.is-dragging .drop-art::after { opacity: 1; }
+.v-scan .art-corners i { position: absolute; width: 28px; height: 28px; border: 0 solid var(--line-strong); }
+.v-scan .art-corners i:nth-child(1) { top: 0; left: 0; border-width: 2px 0 0 2px; border-top-left-radius: 12px; }
+.v-scan .art-corners i:nth-child(2) { top: 0; right: 0; border-width: 2px 2px 0 0; border-top-right-radius: 12px; }
+.v-scan .art-corners i:nth-child(3) { bottom: 0; right: 0; border-width: 0 2px 2px 0; border-bottom-right-radius: 12px; }
+.v-scan .art-corners i:nth-child(4) { bottom: 0; left: 0; border-width: 0 0 2px 2px; border-bottom-left-radius: 12px; }
+.v-scan .art-target { --lock-color: var(--xenon); position: relative; }
+.v-scan .art-target .lock { inset: -13px; }
+.v-scan .art-target .lock i { width: 16px; height: 16px; }
+.v-scan .scan-drop.is-dragging .art-target { --lock-color: var(--amber); }
+.v-scan .scan-drop.is-dragging .art-target .lock { animation: scan-lock-breathe .8s var(--ease-out) infinite alternate; }
+@keyframes scan-lock-breathe { from { transform: scale(1.12); } to { transform: scale(1); } }
+.v-scan .art-face {
+  position: relative;
+  display: block;
+  padding: 11px 14px 12px;
+  border-radius: 8px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 38%, rgba(0, 0, 0, 0) 70%, rgba(31, 59, 143, .06)),
+    var(--plate);
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)),
+    0 1px 0 var(--emboss),
+    var(--plate-drop);
+}
+/* rivets */
+.v-scan .art-face::before, .v-scan .art-face::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0 18%, #b7b09a 55%, #7a7461 100%);
+}
+.v-scan .art-face::before { left: 22%; }
+.v-scan .art-face::after { right: 22%; }
+.v-scan .art-slots { display: flex; align-items: center; gap: 4px; }
+.v-scan .art-slots i {
+  display: block;
+  width: 16px;
+  height: 28px;
+  border-radius: 2px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--plate-ink) 7%, var(--plate)) 0 48.5%,
+    color-mix(in srgb, var(--plate-ink) 34%, var(--plate)) 48.5% 51.5%,
+    color-mix(in srgb, var(--plate-ink) 11%, var(--plate)) 51.5%);
+  box-shadow: 0 1px 2px rgba(15, 30, 80, .25);
+  transform-origin: 50% 0;
+}
+.v-scan .art-slots i.sep { width: 7px; height: 3px; margin: 0 1px; border-radius: 1px; background: color-mix(in srgb, var(--plate-ink) 45%, var(--plate)); box-shadow: none; }
+.v-scan .scan-drop.is-dragging .art-slots i:not(.sep) { animation: scan-slot-riffle 1.3s var(--ease-out) infinite; animation-delay: calc(var(--i, 0) * 55ms); }
+@keyframes scan-slot-riffle {
+  0%, 36%, 100% { transform: perspective(90px) rotateX(0); }
+  16% { transform: perspective(90px) rotateX(-84deg); }
+}
+@container drop (min-width: 760px) {
+  .v-scan .drop-art { justify-self: end; width: 344px; height: 200px; margin: -8px 0; }
+  .v-scan .art-corners i { width: 34px; height: 34px; }
+  .v-scan .art-slots { gap: 5px; }
+  .v-scan .art-slots i { width: 21px; height: 38px; }
+  .v-scan .art-slots i.sep { width: 9px; }
+  .v-scan .art-face { padding: 14px 18px 15px; border-radius: 10px; }
+  .v-scan .art-face::before, .v-scan .art-face::after { top: 5px; width: 5px; height: 5px; }
+  .v-scan .art-target .lock { inset: -17px; }
+  .v-scan .art-target .lock i { width: 22px; height: 22px; }
+}
+
+/* compact: once photos are on the stage the zone is a slim bar above them */
+.v-scan .scan-drop.is-compact { --lane-r: 16px; }
+.v-scan .scan-drop.is-compact .drop-in {
   grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "icon text actions";
   align-items: center;
   gap: 4px 16px;
   padding: 14px 16px 14px 14px;
 }
-.v-scan .scan-drop.is-compact .empty-icon { width: 40px; height: 40px; margin: 0; }
-.v-scan .scan-drop.is-compact .drop-text { gap: 2px; }
-.v-scan .scan-drop.is-compact .drop-title { font-size: 17px; }
-.v-scan .scan-drop.is-compact .actions { margin: 0; justify-content: flex-end; }
-@media (max-width: 699px) {
-  .v-scan .scan-drop { padding: 24px 20px; }
-  .v-scan .drop-title { font-size: 22px; }
-  .v-scan .drop-body { font-size: 15px; }
-  .v-scan .scan-drop.is-compact { grid-template-columns: auto minmax(0, 1fr); padding: 12px; }
-  .v-scan .scan-drop.is-compact .actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; }
-  .v-scan .scan-drop.is-compact .actions .btn { flex: 1 1 0; }
+.v-scan .scan-drop.is-compact .drop-art { display: none; }
+.v-scan .scan-drop.is-compact .drop-icon { display: grid; }
+.v-scan .scan-drop.is-compact .drop-text { gap: 2px; align-self: center; }
+.v-scan .scan-drop.is-compact .drop-title { font-size: 19px; font-weight: 600; line-height: 1.15; }
+.v-scan .scan-drop.is-compact .drop-in > .actions { justify-self: end; align-self: center; }
+.v-scan .scan-drop.is-compact .drop-in > .actions .btn { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 15px; }
+@container drop (max-width: 599px) {
+  .v-scan .scan-drop.is-compact .drop-in {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "icon text" "actions actions";
+    padding: 12px;
+  }
+  .v-scan .scan-drop.is-compact .drop-in > .actions { justify-self: stretch; margin-top: 8px; }
+  .v-scan .scan-drop.is-compact .drop-in > .actions .btn { flex: 1 1 0; }
 }
 
-/* ---- batch strip ---- */
+/* ---- batch strip: every photo in this session; the one being read has its own scan line ---- */
 .v-scan .scan-batch { display: grid; gap: 10px; min-width: 0; }
 .v-scan .batch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .v-scan .batch-head h2 { font-size: 17px; }
 .v-scan .batch-sum { color: var(--fog); font-size: 13px; font-variant-numeric: tabular-nums; }
 .v-scan .strip {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
-  padding: 3px 3px 10px;
+  padding: 4px 4px 14px;
   list-style: none;
   overflow-x: auto;
   scroll-snap-type: x proximity;
@@ -79,28 +287,35 @@
   display: grid;
   align-content: start;
   gap: 4px;
-  width: 144px;
+  width: 152px;
   min-height: 100%;
-  padding: 6px 6px 8px;
+  padding: 6px 6px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--road-2);
+  border-radius: 12px;
+  background: var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
   color: var(--ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: transform var(--t) var(--ease-out);
 }
-.v-scan .strip-item:hover { border-color: color-mix(in srgb, var(--fog) 60%, var(--line)); }
-.v-scan .strip-item[aria-pressed="true"] { border-color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
-.v-scan .strip-thumb {
+.v-scan .strip-item:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+.v-scan .strip-item:active { transform: scale(.98); }
+.v-scan .strip-item[aria-pressed="true"] {
+  border-color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber), 0 10px 26px -14px color-mix(in srgb, var(--amber-fill) 80%, transparent);
+}
+.v-scan .strip-shot {
+  position: relative;
   display: block;
-  width: 100%;
+  margin-bottom: 4px;
+  overflow: hidden;
+  border-radius: 7px;
   aspect-ratio: 3 / 2;
-  margin-bottom: 2px;
-  border-radius: 4px;
   background: var(--road-3);
-  object-fit: cover;
 }
+.v-scan .strip-thumb { display: block; width: 100%; height: 100%; object-fit: cover; }
 .v-scan .strip-thumb.none { display: grid; place-items: center; color: var(--fog); }
 .v-scan .strip-thumb.failed { background: color-mix(in srgb, var(--stop) 10%, var(--road-2)); color: var(--stop-text); }
 .v-scan .strip-name {
@@ -113,13 +328,15 @@
 .v-scan .strip-status {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   font-size: 13px;
   line-height: 1.35;
 }
-.v-scan .strip-status.ink { font: 600 17px/1.2 var(--font-display); letter-spacing: .01em; }
-.v-scan .strip-status.fog, .v-scan .strip-status.busy { color: var(--fog); }
+.v-scan .strip-status.ink { font: 600 18px/1.2 var(--font-display); letter-spacing: .01em; }
+.v-scan .strip-status.fog { color: var(--fog); }
+.v-scan .strip-status.busy { color: var(--xenon-text); font-weight: 500; }
+.v-scan .strip-status .dot { margin-left: 2px; }
 .v-scan .strip-status.stop { align-items: flex-start; color: var(--stop-text); }
 .v-scan .strip-status.stop .strip-status-text {
   display: -webkit-box;
@@ -136,17 +353,20 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px 24px;
-  margin-bottom: 14px;
+  gap: 6px 28px;
+  margin-bottom: 16px;
 }
 .v-scan .stage-title {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  font-size: 26px;
   overflow-wrap: anywhere;
 }
 .v-scan .stage-title .icon { color: var(--fog); }
+.v-scan .stage-head dl.pairs { gap: 4px 22px; }
+.v-scan .stage-head dl.pairs dd { font: 600 20px/1.2 var(--font-display); letter-spacing: .01em; }
 .v-scan .stage-grid { display: grid; gap: 16px; align-items: start; }
 @container stage (min-width: 940px) {
   .v-scan .stage-grid:not(.no-figure) { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
@@ -155,33 +375,87 @@
   .v-scan .shot-img { max-height: calc(100dvh - 140px - var(--banner-space, 0px)); }
 }
 
-/* the photo, with the numbered boxes drawn on a canvas that never takes the pointer */
+/* the photo, with a box over each read that never takes the pointer (the frame does) */
 .v-scan .shot { margin: 0; min-width: 0; }
 .v-scan .shot-frame {
   position: relative;
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--road-2);
+  box-shadow: 0 0 0 1px var(--line), 0 26px 60px -30px rgba(0, 0, 0, .8);
   line-height: 0;
   vertical-align: top;
 }
 .v-scan .shot-frame.on-box { cursor: pointer; }
 .v-scan .shot-img { display: block; width: auto; max-width: 100%; height: auto; max-height: 70dvh; }
-.v-scan .shot-boxes {
+.v-scan .shot-boxes { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.v-scan .box {
+  --tone: var(--box-xenon);
+  --lock-color: var(--tone);
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
+  transition: opacity var(--t) var(--ease-out);
+}
+.v-scan .box.tone-go { --tone: var(--box-go); }
+.v-scan .box.tone-amber { --tone: var(--box-amber); }
+.v-scan .box.tone-stop { --tone: var(--box-stop); }
+/* a thin outline under the bright corner brackets, with a dark hairline so it holds on a
+   bright photo */
+.v-scan .box::before, .v-scan .box::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 3px;
+}
+.v-scan .box::before { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--tone) 72%, transparent), 0 0 0 3px rgba(4, 6, 18, .3); }
+/* the highlighted read fills and glows */
+.v-scan .box::after {
+  background: color-mix(in srgb, var(--tone) 26%, transparent);
+  box-shadow: 0 0 20px 2px color-mix(in srgb, var(--tone) 50%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+}
+.v-scan .box.is-hi { z-index: 1; }
+.v-scan .box.is-hi::after { opacity: 1; }
+.v-scan .shot-frame.has-hi .box:not(.is-hi) { opacity: .4; }
+.v-scan .box .lock {
+  inset: -5px;
+  filter: drop-shadow(0 0 1px rgba(4, 6, 18, .9)) drop-shadow(0 0 4px color-mix(in srgb, var(--tone) 70%, transparent));
+}
+.v-scan .box .lock i { width: 11px; height: 11px; }
+.v-scan .box-num {
+  position: absolute;
+  left: -5px;
+  bottom: calc(100% + 6px);
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--tone);
+  color: var(--box-ink);
+  box-shadow: 0 2px 8px rgba(4, 6, 18, .55);
+  font: 600 15px/20px var(--font-display);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.v-scan .box.num-below .box-num { top: calc(100% + 6px); bottom: auto; }
+.v-scan .box.num-end .box-num { left: auto; right: -5px; }
+/* on a phone-sized photo the tags shrink, so they cover less of it */
+@container stage (max-width: 560px) {
+  .v-scan .box-num { bottom: calc(100% + 5px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 12px; line-height: 16px; }
+  .v-scan .box.num-below .box-num { top: calc(100% + 5px); }
 }
 
-/* ---- read rows ---- */
+/* ---- read rows: each in its read's colour, from its number to its highlight ---- */
 .v-scan .reads-col { container: reads / inline-size; min-width: 0; }
 .v-scan .reads { margin: 0; padding: 0; list-style: none; }
 /* The saved crop sits right beside the chip: the evidence next to the read. */
 .v-scan .read {
+  --tone: var(--xenon);
+  --tone-text: var(--xenon-text);
+  position: relative;
+  isolation: isolate;
   display: grid;
   grid-template-columns: 24px auto minmax(0, 1fr) auto;
   grid-template-areas:
@@ -190,10 +464,33 @@
   align-items: center;
   gap: 14px 16px;
   padding: 16px 16px 14px;
-  background: var(--road-2);
 }
+.v-scan .read.tone-go { --tone: var(--go); --tone-text: var(--go-text); }
+.v-scan .read.tone-amber { --tone: var(--amber); --tone-text: var(--amber-text); }
+.v-scan .read.tone-stop { --tone: var(--stop); --tone-text: var(--stop-text); }
 .v-scan .read + .read { border-top: 1px solid var(--line); }
-.v-scan .read.is-hi { background: color-mix(in srgb, var(--amber-fill) 7%, var(--road-2)); }
+.v-scan .read::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 13%, transparent), color-mix(in srgb, var(--tone) 3%, transparent) 70%);
+  box-shadow: inset 3px 0 0 var(--tone);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+}
+.v-scan .read.is-hi::before { opacity: 1; }
+/* a read that raised an alert keeps its tail-light edge */
+.v-scan .read.tone-stop::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--stop);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--stop) 60%, transparent);
+}
 .v-scan .read:focus { outline: none; }
 .v-scan .read:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
 .v-scan .read-num {
@@ -202,20 +499,20 @@
   place-items: center;
   width: 24px;
   height: 22px;
-  border: 1.5px solid var(--line);
-  border-radius: 4px;
-  color: var(--fog);
+  border: 1.5px solid color-mix(in srgb, var(--tone) 60%, var(--line));
+  border-radius: 5px;
+  color: var(--tone-text);
   font: 600 15px/1 var(--font-display);
   font-variant-numeric: tabular-nums;
 }
-.v-scan .read.is-hi .read-num { border-color: transparent; background: var(--amber-fill); color: var(--amber-ink); }
+.v-scan .read.is-hi .read-num { border-color: transparent; background: var(--tone); color: var(--road-2); }
 .v-scan .read-crop {
   /* One box for every crop (they come in many shapes), so rows keep one rhythm. */
   grid-area: crop;
   display: block;
   width: 120px;
   height: 64px;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--road-3);
   object-fit: contain;
 }
@@ -273,7 +570,7 @@
 }
 .v-scan .cands summary::-webkit-details-marker { display: none; }
 .v-scan .cands summary:hover { color: var(--ink); }
-.v-scan .cands summary .icon { width: 16px; height: 16px; }
+.v-scan .cands summary .icon { width: 16px; height: 16px; transition: transform var(--t) var(--ease-out); }
 .v-scan .cands[open] summary .icon { transform: rotate(90deg); }
 .v-scan .cands ul {
   display: flex;
@@ -283,6 +580,7 @@
   padding: 0 0 0 20px;
   list-style: none;
 }
+.v-scan .cands[open] ul { animation: rise-in 280ms var(--ease-out) backwards; }
 .v-scan .cands li { display: inline-flex; align-items: center; gap: 8px; color: var(--fog); font-size: 13px; }
 .v-scan .read-actions { gap: 6px; }
 
@@ -301,19 +599,93 @@
   .v-scan .read-actions .btn { flex: 1 1 auto; } /* the wrapped row fills evenly, no orphan link */
 }
 
-.v-scan .reads-state {
+/* ---- waiting, reading, nothing found, failed ---- */
+.v-scan .reads-state h3 { font-size: 17px; }
+.v-scan .reads-state p { color: var(--fog); }
+.v-scan .reads-state:not(.empty) {
   display: grid;
   justify-items: start;
   gap: 8px;
   padding: 20px;
-  border-radius: 12px;
-  background: var(--road-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
 }
-.v-scan .reads-state[role="status"] { display: flex; align-items: center; gap: 10px; color: var(--fog); }
-.v-scan .reads-state h3 { font-size: 17px; }
-.v-scan .reads-state p { color: var(--fog); }
-.v-scan .reads-state.failed { border: 1px solid color-mix(in srgb, var(--stop) 45%, var(--line)); }
+.v-scan .reads-state.empty { max-width: none; }
+.v-scan .reads-state.failed { border-style: solid; border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
+.v-scan .reads-state.failed:not(.empty) { background: color-mix(in srgb, var(--stop) 5%, var(--glass)); }
 .v-scan .reads-state .actions { margin-top: 6px; }
+.v-scan .reads-state.reads-wait { gap: 14px; justify-items: stretch; padding: 22px 20px 24px; }
+.v-scan .reads-wait .wait-title { color: var(--fog); font: 600 20px/1.2 var(--font-display); letter-spacing: .01em; }
+.v-scan .reads-wait.is-reading .wait-title { color: var(--xenon-text); }
+
+/* ---- the road: progress drawn as a stretch of road ----
+   The part covered so far is lit xenon, with lane dashes running along it and a headlight
+   at its front. Both slide with transform only: the fill and the beam are full width and
+   translate so their right edge sits at --p. */
+.v-scan .road { position: relative; height: 12px; }
+.v-scan .road-track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .28), inset 0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.v-scan .road-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--xenon) 58%, transparent) calc(100% - 160px), var(--xenon));
+  transform: translateX(calc((var(--p, 0) - 1) * 100%));
+  transition: transform 900ms var(--ease-out);
+}
+.v-scan .road-dashes {
+  position: absolute;
+  top: 50%;
+  left: -28px;
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  background: repeating-linear-gradient(90deg, var(--road) 0 14px, transparent 14px 28px);
+  opacity: .75;
+  animation: scan-lane-east .8s linear infinite;
+  will-change: transform;
+}
+.v-scan .road-beam {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc((var(--p, 0) - 1) * 100%));
+  transition: transform 900ms var(--ease-out);
+  pointer-events: none;
+}
+.v-scan .road-beam::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -14px;
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--beam-core), color-mix(in srgb, var(--beam) 55%, transparent) 45%, transparent);
+}
+.v-scan .road[aria-valuenow="0"] .road-beam { opacity: 0; }
+/* while a photo is read: the lane itself runs, xenon, with no end to fill up to */
+.v-scan .road.is-busy { height: 6px; }
+.v-scan .road.is-busy .road-dashes {
+  top: 0;
+  height: 100%;
+  margin: 0;
+  background: repeating-linear-gradient(90deg, var(--xenon) 0 14px, transparent 14px 28px);
+  opacity: 1;
+}
+.v-scan .reads-wait:not(.is-reading) .road-dashes {
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0 14px, transparent 14px 28px);
+  animation: none;
+}
 
 /* ---- video ---- */
 .v-scan .stage-video .stage-head { align-items: center; }
@@ -321,56 +693,100 @@
 .v-scan .video-body { display: grid; gap: 16px; }
 .v-scan .video-top { display: grid; gap: 12px; }
 .v-scan .video-top:empty { display: none; }
-.v-scan .video-progress,
-.v-scan .video-top > .progress-wrap {
-  padding: 16px;
-  border-radius: 12px;
-  background: var(--road-2);
+.v-scan .video-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "text pct stop" "road road road";
+  align-items: end;
+  gap: 16px 22px;
+  padding: 20px 22px 26px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background:
+    radial-gradient(50% 160% at 100% 0%, color-mix(in srgb, var(--xenon) 9%, transparent), transparent 70%),
+    var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
 }
-.v-scan .video-progress { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 20px; }
-.v-scan .video-progress .progress-wrap { flex: 1 1 280px; min-width: 0; }
-.v-scan .progress-label { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
-.v-scan .progress {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 12%, transparent);
+.v-scan .vp-text { grid-area: text; display: grid; gap: 2px; min-width: 0; }
+.v-scan .vp-title { font: 600 20px/1.2 var(--font-display); letter-spacing: .01em; overflow-wrap: anywhere; }
+.v-scan .vp-sub { color: var(--fog); font-variant-numeric: tabular-nums; }
+.v-scan .vp-sub:empty { display: none; }
+.v-scan .vp-pct {
+  grid-area: pct;
+  color: var(--xenon-text);
+  font: 700 46px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  filter: drop-shadow(0 0 16px color-mix(in srgb, var(--xenon) 32%, transparent));
 }
-.v-scan .progress-fill {
-  display: block;
-  width: calc(var(--p, 0) * 100%);
-  height: 100%;
-  border-radius: inherit;
-  background: var(--amber-fill);
+.v-scan .video-progress > .btn { grid-area: stop; align-self: center; }
+.v-scan .video-progress > .road { grid-area: road; }
+@container stage (max-width: 560px) {
+  .v-scan .video-progress {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "text pct" "road road" "stop stop";
+    padding: 18px 16px 18px;
+  }
+  .v-scan .video-progress > .btn { justify-self: start; }
+  .v-scan .vp-pct { font-size: 38px; }
 }
 .v-scan .video-note { color: var(--fog); }
 .v-scan .error-text { color: var(--stop-text); }
 
+/* a video's plates, in order along a lane: a dashed line down the time column, a node at
+   each plate */
 .v-scan .timeline { margin: 0; padding: 0; list-style: none; }
 .v-scan .tl {
+  position: relative;
   display: grid;
-  grid-template-columns: 52px 120px auto minmax(0, 1fr) auto;
+  grid-template-columns: 64px 120px auto minmax(0, 1fr) auto;
   grid-template-areas: "ts crop plate facts conf";
   align-items: center;
   gap: 10px 18px;
   padding: 12px 16px;
-  background: var(--road-2);
 }
 .v-scan .tl + .tl { border-top: 1px solid var(--line); }
-.v-scan .tl-ts { grid-area: ts; font: 600 17px/1 var(--font-display); letter-spacing: .01em; }
+.v-scan .tl::before {
+  content: "";
+  position: absolute;
+  left: 21px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: repeating-linear-gradient(180deg, color-mix(in srgb, var(--dusk) 60%, transparent) 0 8px, transparent 8px 16px);
+}
+.v-scan .tl:first-child::before { top: 50%; }
+.v-scan .tl:last-child::before { bottom: 50%; }
+.v-scan .tl:only-child::before { display: none; }
+.v-scan .tl-ts { grid-area: ts; position: relative; padding-left: 22px; font: 600 17px/1 var(--font-display); letter-spacing: .01em; }
+.v-scan .tl-ts::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--road-2);
+  box-shadow: inset 0 0 0 2px var(--dusk), 0 0 8px color-mix(in srgb, var(--dusk) 50%, transparent);
+}
 .v-scan .tl .read-crop { grid-area: crop; }
 .v-scan .tl-plate { grid-area: plate; }
 .v-scan .tl-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
 .v-scan .tl .read-conf { grid-area: conf; }
 @container stage (max-width: 760px) {
   .v-scan .tl {
-    grid-template-columns: 44px auto minmax(0, 1fr);
+    grid-template-columns: 56px auto minmax(0, 1fr);
     grid-template-areas: "ts crop conf" "ts plate plate" "ts facts facts";
     align-items: start;
     gap: 10px 12px;
     padding: 14px;
   }
-  .v-scan .tl-ts { padding-top: 4px; }
+  .v-scan .tl::before { left: 19px; }
+  .v-scan .tl:first-child::before { top: 24px; }
+  .v-scan .tl:last-child::before { bottom: auto; height: 24px; }
+  .v-scan .tl-ts { padding-top: 4px; padding-left: 20px; }
+  .v-scan .tl-ts::before { top: 12px; left: 1px; }
 }
 
 /* ---- recent videos ---- */
@@ -381,12 +797,15 @@
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 12px;
-  background: var(--road-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
   list-style: none;
 }
 .v-scan .recent-list > li + li { border-top: 1px solid var(--line); }
 .v-scan .recent-item {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -401,14 +820,40 @@
   text-align: left;
   cursor: pointer;
 }
-.v-scan .recent-item:hover { background: var(--tint); }
+/* the xenon edge of a passing headlight, as on the shared link rows */
+.v-scan .recent-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--xenon);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--xenon) 60%, transparent);
+  transform: scaleY(0);
+  transition: transform var(--t) var(--ease-out);
+}
+.v-scan .recent-item:hover { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
+.v-scan .recent-item:hover::before, .v-scan .recent-item:focus-visible::before { transform: scaleY(1); }
 .v-scan .recent-item:focus-visible { outline-offset: -2px; }
-.v-scan .recent-item[aria-current="true"] { background: var(--road-3); }
-.v-scan .recent-item[aria-current="true"] .recent-icon { color: var(--amber); }
+.v-scan .recent-item[aria-current="true"] { background: color-mix(in srgb, var(--amber-fill) 7%, transparent); }
+.v-scan .recent-item[aria-current="true"]::before { background: var(--amber); box-shadow: 0 0 10px color-mix(in srgb, var(--amber-fill) 60%, transparent); transform: none; }
+.v-scan .recent-item[aria-current="true"] .recent-icon { color: var(--amber-text); }
 .v-scan .recent-icon { grid-row: span 2; display: grid; place-items: center; width: 36px; height: 36px; color: var(--fog); }
 .v-scan .recent-name { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .v-scan .recent-item dl.pairs { grid-column: 2 / -1; gap: 2px 16px; font-size: 13px; }
 .v-scan .recent-item dl.pairs dd { color: var(--ink); }
+.v-scan .recent-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--xenon);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent);
+  transform: scaleX(var(--p, 0));
+  transform-origin: 0 50%;
+}
 
 /* ---- outside the view root: the correction dialog and the copy fallback ---- */
 .dialog.scan-dialog .plate-input {

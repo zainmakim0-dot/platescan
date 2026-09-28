@@ -4,8 +4,11 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  alertBadge, btn, copyText, dialog, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isTyping, likeDisplay, listBadge,
-  lookupFailed, modKey, pairs, pct, plateChip, plateHref, readChip, sentence, toast, uid, vehicleNode, watchPlate,
+  countUp, flipIn, glint, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep,
+} from '../motion.js';
+import {
+  alertBadge, btn, copyText, dialog, emptyState, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isPossible, isTyping,
+  likeDisplay, listBadge, lookupFailed, modKey, pairs, pct, plateChip, plateHref, readChip, sentence, toast, uid, vehicleNode, watchPlate,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -18,6 +21,7 @@ const ACTIVE = new Set(['queued', 'running']);
 const VIDEO_EXT = /\.(mp4|m4v|mov|avi|mkv|webm|mpe?g|wmv|3gp)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i;
 const COUNT_WORDS = ['no', 'one', 'two', 'three'];
+const READ_ROWS = 12; // "the read" animates this many rows; the rest (below the fold) just show
 
 // The server stops vehicle lookups for the session after a refusal: say so once.
 let lookupWarned = false;
@@ -63,6 +67,18 @@ async function preparePhoto(file) {
   } finally {
     bmp.close();
   }
+}
+
+const clamp01 = x => Math.max(0, Math.min(1, Number(x) || 0));
+
+/** The colour a read stands in, on its box over the photo and on its row: tail-light red for
+ *  an alert (amber when every alert is a possible match), green on your list, amber matched to
+ *  a listed plate, else the reader's xenon. */
+function toneOf(read) {
+  if (read.alerts.length) return read.alerts.every(a => isPossible(a.reason)) ? 'amber' : 'stop';
+  const kind = read.list && read.list.kind;
+  if (kind === 'exact') return 'go';
+  return kind ? 'amber' : 'xenon';
 }
 
 function differs(distance) {
@@ -170,7 +186,7 @@ export function mount(root) {
     offs.push(() => target.removeEventListener(type, fn, opts));
   };
   const openDialog = opts => {
-    const d = dialog({ ...opts, onClose: () => dialogs.delete(d) });
+    const d = dialog({ ...opts, onClose: () => { dialogs.delete(d); if (opts.onClose && !disposed) opts.onClose(); } });
     dialogs.add(d);
     return d;
   };
@@ -204,12 +220,31 @@ export function mount(root) {
   const dropBody = h('p', { class: 'drop-body' },
     'Plates are read on this Mac. Photos are saved to your history with the plate crop; nothing leaves the computer.');
   const dropHint = h('p', { class: 'drop-hint' }, 'You can also paste a photo with ', h('kbd', null, `${modKey}V`), '.');
-  const drop = h('section', { class: 'empty scan-drop', 'aria-labelledby': 'scan-drop-title' },
-    h('span', { class: 'empty-icon', 'aria-hidden': 'true' }, icon('upload')),
-    h('div', { class: 'drop-text' }, dropTitle, dropBody, dropHint),
-    h('div', { class: 'actions' },
-      btn({ label: 'Choose photos', kind: 'primary', icon: 'upload', fn: () => photoInput.click(), attrs: { 'data-action': 'choose-photos' } }),
-      btn({ label: 'Choose a video', icon: 'video', fn: () => videoInput.click(), attrs: { 'data-action': 'choose-video' } })),
+  // The lane: a dashed road marking around the drop zone. Four straight edges, each a strip
+  // of dashes that slides along it (transform only, clockwise), joined by solid corner
+  // curves. It draws itself in when the page opens and races, lit amber, while a file is
+  // dragged over the page.
+  const lane = h('span', { class: 'lane', 'aria-hidden': 'true' },
+    ['top', 'right', 'bottom', 'left'].map(side => h('span', { class: `lane-edge lane-${side}` }, h('i'))),
+    ['tl', 'tr', 'br', 'bl'].map(corner => h('span', { class: `lane-corner lane-${corner}` })));
+  // The picture: the Scan icon grown into a viewfinder. A blank plate waits with its
+  // split-flap cards; the reader's brackets lock onto it when the page opens.
+  const artFace = h('span', { class: 'art-face' },
+    h('span', { class: 'art-slots' }, [0, 1, 2, 3, 4, 5, 6, 7].map(i => h('i', { class: i === 4 ? 'sep' : null, style: { '--i': String(i) } }))),
+    h('span', { class: 'plate-sheen' }));
+  const artTarget = h('span', { class: 'art-target' }, artFace, h('span', { class: 'lock' }, h('i'), h('i'), h('i'), h('i')));
+  const art = h('span', { class: 'drop-art', 'aria-hidden': 'true' },
+    h('span', { class: 'art-corners' }, h('i'), h('i'), h('i'), h('i')), artTarget);
+  const drop = h('section', { class: 'scan-drop', 'aria-labelledby': 'scan-drop-title' },
+    lane,
+    h('span', { class: 'drop-pool', 'aria-hidden': 'true' }),
+    h('div', { class: 'drop-in' },
+      h('span', { class: 'drop-icon', 'aria-hidden': 'true' }, icon('upload')),
+      h('div', { class: 'drop-text' }, dropTitle, dropBody, dropHint),
+      h('div', { class: 'actions' },
+        btn({ label: 'Choose photos', kind: 'primary', icon: 'upload', fn: () => photoInput.click(), attrs: { 'data-action': 'choose-photos' } }),
+        btn({ label: 'Choose a video', icon: 'video', fn: () => videoInput.click(), attrs: { 'data-action': 'choose-video' } })),
+      art),
     photoInput, videoInput);
   dropTitle.id = 'scan-drop-title';
 
@@ -233,6 +268,8 @@ export function mount(root) {
 
   const view = h('div', { class: 'v-scan' }, drop, batch, stage, recent);
   root.append(view);
+  // The brackets lock onto the waiting plate once the page has risen in, then it glints.
+  lockOn(artTarget, { delay: 320 }).then(() => { if (!disposed && !drop.classList.contains('is-compact')) glint(artFace); });
 
   function setWorking() {
     const working = photos.length > 0 || sel !== null;
@@ -259,6 +296,7 @@ export function mount(root) {
   // ---- photos ------------------------------------------------------------------------
   function addPhotos(files) {
     autoSelect = true;
+    const stripWasHidden = batch.hidden;
     const added = files.map(file => {
       const item = {
         key: uid('photo'), file, name: file.name && file.name !== 'image.png' ? file.name : 'Pasted photo',
@@ -275,6 +313,8 @@ export function mount(root) {
     strip.scrollLeft = strip.scrollWidth;
     updateSummary();
     setWorking();
+    // The new thumbnails pop in; when the strip first shows, the photo already there does too.
+    if (!batch.hidden) reveal(stripWasHidden ? [...strip.children] : added.map(it => it.el), null, { stagger: 60, again: true });
     pump();
   }
 
@@ -317,6 +357,7 @@ export function mount(root) {
     item.status = 'reading';
     item.error = null;
     updateItem(item);
+    if (isSelected(item)) renderStage(); // the scan line starts over the photo
     try {
       await prepare(item);
       if (disposed) return;
@@ -326,6 +367,7 @@ export function mount(root) {
       item.reads = plates.map((p, i) => readFromScan(p, i + 1));
       item.result = { ms: res.ms, width: res.width, height: res.height };
       item.status = 'done';
+      item.fresh = true; // the stage plays the read the first time it shows this result
       if (res.lookup_error && !lookupWarned) {
         lookupWarned = true;
         // Name the service once and say what changed.
@@ -347,11 +389,13 @@ export function mount(root) {
   }
 
   function stripItem(item) {
+    // The thumbnail's frame is kept for the photo's life: its scan line runs across updates.
+    item.shotBox = h('span', { class: 'strip-shot' });
     const b = h('button', {
       type: 'button', class: 'strip-item', 'aria-pressed': false,
       onClick: () => { autoSelect = false; select({ kind: 'photo', item }); },
     });
-    return h('li', null, b);
+    return h('li', { 'data-reveal': 'pop' }, b);
   }
 
   function itemStatus(item) {
@@ -368,21 +412,34 @@ export function mount(root) {
     const alerts = item.reads.reduce((s, r) => s + r.alerts.length, 0);
     // The thumbnail node is kept once made, so status updates do not flash it.
     const picture = pictureOf(item);
+    let thumb = item.thumb;
     if (picture) {
-      if (!item.thumb || item.thumb.tagName !== 'IMG') item.thumb = h('img', { class: 'strip-thumb', src: picture, alt: '', decoding: 'async' });
+      if (!thumb || thumb.tagName !== 'IMG') thumb = h('img', { class: 'strip-thumb', src: picture, alt: '', decoding: 'async' });
     } else {
       const broken = item.status === 'failed';
-      item.thumb = h('span', { class: ['strip-thumb none', broken ? 'failed' : null], 'aria-hidden': 'true' }, icon(broken ? 'x' : 'scan'));
+      thumb = h('span', { class: ['strip-thumb none', broken ? 'failed' : null], 'aria-hidden': 'true' }, icon(broken ? 'x' : 'scan'));
+    }
+    if (thumb !== item.thumb) {
+      if (item.thumb) item.thumb.remove();
+      item.thumb = thumb;
+      item.shotBox.prepend(thumb);
     }
     b.replaceChildren(...[
-      item.thumb,
+      item.shotBox,
       h('span', { class: 'strip-name' }, item.name),
       h('span', { class: `strip-status ${st.tone}`, title: st.text },
-        st.tone === 'busy' ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
+        st.tone === 'busy' ? h('span', { class: 'dot xenon pulse', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'strip-status-text' }, st.text)),
       alerts ? h('span', { class: 'strip-alert' }, icon('bell'), plural(alerts, 'alert', 'alerts')) : null,
     ].filter(Boolean));
     b.setAttribute('aria-label', `${item.name}: ${st.text}${alerts ? `, ${plural(alerts, 'alert', 'alerts')}` : ''}`);
+    // The photo being read gets a scan line across its thumbnail too.
+    if (item.status === 'reading') {
+      if (!item.sweep) item.sweep = scanSweep(item.shotBox, { duration: 1300 });
+    } else if (item.sweep) {
+      item.sweep.stop();
+      item.sweep = null;
+    }
   }
 
   function updateSummary() {
@@ -419,19 +476,38 @@ export function mount(root) {
   }
 
   // ---- stage: a photo ----------------------------------------------------------------
-  let overlay = null; // {item, img, canvas, rowFor: Map(n -> li)}
-  let resizeObs = null;
+  // The photo on the stage: its frame, and its boxes and rows by read number.
+  let overlay = null; // {item, frame, img, boxFor: Map(n -> box), rowFor: Map(n -> li)}
+  let shown = null; // what the stage showed last: {kind, subject}
+  let stageSweep = null; // {frame, ctl}: the scan line over the photo while the server reads it
+
+  function stopStageSweep() {
+    if (stageSweep) { stageSweep.ctl.stop(); stageSweep = null; }
+  }
 
   function renderStage() {
-    if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
     overlay = null;
     const keepFocus = stage.contains(document.activeElement) ? focusKey(document.activeElement) : null;
+    const before = shown;
     stage.replaceChildren();
     stage.hidden = !sel;
-    if (!sel) return;
-    if (sel.kind === 'photo') stage.append(photoStage(sel.item));
-    else stage.append(videoStage(sel.v));
+    if (!sel) { shown = null; stopStageSweep(); return; }
+    const subject = sel.kind === 'photo' ? sel.item : sel.v;
+    shown = { kind: sel.kind, subject };
+    let after = null;
+    if (sel.kind === 'photo') {
+      const built = photoStage(sel.item);
+      stage.append(built.el);
+      after = built.after;
+    } else {
+      stopStageSweep();
+      stage.append(videoStage(sel.v));
+    }
     if (keepFocus) restoreFocus(keepFocus);
+    const changed = !before || before.subject !== subject;
+    // The stage rises in when it first shows, and when it swaps between a photo and a video.
+    if (!before || before.kind !== sel.kind) routeTransition(stage);
+    if (after) after(changed);
   }
 
   function focusKey(el) {
@@ -463,57 +539,152 @@ export function mount(root) {
         ['Size', `${res.width} × ${res.height} px`],
       ]) : null);
 
+    const shot = picture ? shotFor(item, picture) : null;
+    overlay = { item, frame: shot && shot.frame, img: shot && shot.img, boxFor: new Map(), rowFor: new Map() };
     let figure = null;
-    if (picture) {
-      const img = h('img', {
-        class: 'shot-img', src: picture, decoding: 'async',
-        alt: item.reads.length ? `${item.name}, with ${plural(item.reads.length, 'numbered plate box', 'numbered plate boxes')}` : item.name,
-      });
-      const canvas = h('canvas', { class: 'shot-boxes', 'aria-hidden': 'true' });
-      const frame = h('div', { class: 'shot-frame' }, img, canvas);
-      figure = h('figure', { class: 'shot' }, frame);
-      overlay = { item, img, canvas, frame, rowFor: new Map() };
-      const ov = overlay;
-      img.addEventListener('load', () => drawBoxes(ov));
-      resizeObs = new ResizeObserver(() => drawBoxes(ov));
-      resizeObs.observe(img);
-      frame.addEventListener('pointermove', e => {
-        const n = boxAt(ov, e);
-        frame.classList.toggle('on-box', n !== null);
-        setHover(n, 'box');
-      });
-      frame.addEventListener('pointerleave', () => { frame.classList.remove('on-box'); setHover(null, 'box'); });
-      frame.addEventListener('click', e => {
-        const n = boxAt(ov, e);
-        pinned = n;
-        refreshHighlight();
-        if (n !== null) goToRow(n);
-      });
+    if (shot) {
+      const hi = hover ?? pinned;
+      shot.img.alt = item.reads.length ? `${item.name}, with ${plural(item.reads.length, 'numbered plate box', 'numbered plate boxes')}` : item.name;
+      shot.boxes.replaceChildren(...(res ? item.reads.filter(r => r.box).map(r => boxEl(item, r, hi)) : []));
+      shot.frame.classList.toggle('has-hi', hi !== null && overlay.boxFor.has(hi));
+      shot.frame.classList.remove('on-box');
+      figure = h('figure', { class: 'shot' }, shot.frame);
     }
 
     const col = h('div', { class: 'reads-col' }, readsBody(item));
-    return h('div', { class: 'stage-photo' }, head,
+    const el = h('div', { class: 'stage-photo' }, head,
       h('div', { class: ['stage-grid', figure ? null : 'no-figure'] }, figure, col));
+    const ov = overlay;
+    return { el, after: changed => afterPhoto(ov, head, col, changed) };
+  }
+
+  /** The photo's frame (the picture and its box layer) is made once per photo and kept, so
+   *  the stage can be rebuilt around it: the picture never reloads, and the scan line that
+   *  runs while the server reads carries straight on into the read. */
+  function shotFor(item, picture) {
+    if (item.shot && item.shot.src === picture) return item.shot;
+    const img = h('img', { class: 'shot-img', src: picture, decoding: 'async', alt: item.name });
+    const boxes = h('div', { class: 'shot-boxes', 'aria-hidden': 'true' });
+    const frame = h('div', { class: 'shot-frame' }, img, boxes);
+    const mine = () => (overlay && overlay.frame === frame ? overlay : null);
+    frame.addEventListener('pointermove', e => {
+      const ov = mine();
+      if (!ov) return;
+      const n = boxAt(ov, e);
+      frame.classList.toggle('on-box', n !== null);
+      setHover(n, 'box');
+    });
+    frame.addEventListener('pointerleave', () => {
+      if (!mine()) return;
+      frame.classList.remove('on-box');
+      setHover(null, 'box');
+    });
+    frame.addEventListener('click', e => {
+      const ov = mine();
+      if (!ov) return;
+      const n = boxAt(ov, e);
+      pinned = n;
+      refreshHighlight();
+      if (n !== null) goToRow(n);
+    });
+    item.shot = { src: picture, frame, img, boxes };
+    return item.shot;
+  }
+
+  /** A read's box over the photo, placed in percentages of the photo so it scales with it.
+   *  Its corner brackets (the lock) and number tag are in the reader's colour for the read. */
+  function boxEl(item, read, hi) {
+    const { width: W, height: H } = item.result;
+    const [x1, y1, x2, y2] = read.box;
+    const at = v => `${(v * 100).toFixed(3)}%`;
+    const box = h('span', {
+      class: ['box', `tone-${toneOf(read)}`, hi === read.n ? 'is-hi' : null,
+        y1 / H < 0.09 ? 'num-below' : null, x1 / W > 0.94 ? 'num-end' : null],
+      'data-n': read.n,
+      style: { left: at(x1 / W), top: at(y1 / H), width: at((x2 - x1) / W), height: at((y2 - y1) / H) },
+    },
+    h('span', { class: 'box-num' }, String(read.n)),
+    h('span', { class: 'lock' }, h('i'), h('i'), h('i'), h('i')));
+    overlay.boxFor.set(read.n, box);
+    return box;
+  }
+
+  /** Once the stage is in the page: the scan line while the server reads; when the result
+   *  has just arrived, "the read" (boxes lock on left to right, rows rise with their plates
+   *  flipping in, badges pop in last); on switching to a photo read earlier, a quick settle. */
+  function afterPhoto(ov, head, col, changed) {
+    const { item } = ov;
+    if (item.status === 'reading' && ov.frame) {
+      if (!stageSweep || stageSweep.frame !== ov.frame) {
+        stopStageSweep();
+        stageSweep = { frame: ov.frame, ctl: scanSweep(ov.frame) };
+      }
+      return;
+    }
+    stopStageSweep(); // it fades out while the boxes lock on
+    const fresh = Boolean(item.fresh) && item.status === 'done';
+    item.fresh = false;
+    if (!item.reads.length) {
+      if (fresh || changed) reveal(col.firstElementChild, null, { again: true });
+      return;
+    }
+    if (fresh) playRead(ov, head);
+    else if (changed) settleIn(ov);
+  }
+
+  function playRead(ov, head) {
+    const { item } = ov;
+    const [plates, took] = head.querySelectorAll('dl.pairs dd');
+    if (plates) countUp(plates, item.reads.length, { duration: 700 });
+    if (took) countUp(took, item.result.ms, { duration: 700, format: fmtMs });
+    const rows = [...ov.rowFor.values()];
+    readSequence({ boxes: [...ov.boxFor.values()], rows: rows.slice(0, READ_ROWS) }).then(() => {
+      if (disposed || overlay !== ov) return;
+      // A read that raised an alert rings once, in the alert's colour.
+      for (const li of rows) {
+        for (const badge of li.querySelectorAll('.alert-badges .alert-badge')) {
+          pulse(badge, { tone: badge.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)', times: 1 });
+        }
+      }
+    });
+  }
+
+  function settleIn(ov) {
+    if (reducedMotion()) return;
+    [...ov.boxFor.values()].forEach((box, i) => lockOn(box, { delay: i * 28 }));
+    reveal([...ov.rowFor.values()].slice(0, READ_ROWS), null, { stagger: 35, duration: 360, again: true });
   }
 
   function readsBody(item) {
     if (item.status === 'queued' || item.status === 'reading') {
-      return h('div', { class: 'reads-state', role: 'status' },
-        h('span', { class: 'spinner', 'aria-hidden': 'true' }),
-        h('p', null, item.status === 'queued' ? 'Waiting for the photos before it.' : 'Reading plates…'));
+      const reading = item.status === 'reading';
+      return h('div', { class: ['reads-state', 'reads-wait', reading ? 'is-reading' : null], role: 'status' },
+        h('p', { class: 'wait-title' }, reading ? 'Reading plates…' : 'Waiting for the photos before it.'),
+        h('span', { class: 'road is-busy', 'aria-hidden': 'true' }, h('span', { class: 'road-track' }, h('span', { class: 'road-dashes' }))));
     }
     if (item.status === 'failed') {
-      return h('div', { class: 'reads-state failed', role: 'alert' },
-        h('h3', null, 'This photo did not scan'),
-        h('p', null, item.error),
-        item.retry ? h('div', { class: 'actions' }, btn({
+      const failedState = emptyState({
+        title: 'This photo did not scan',
+        body: item.error,
+        icon: 'x',
+        level: 3,
+        action: item.retry ? {
           label: 'Scan again', icon: 'scan', fn: () => { item.status = 'queued'; updateItem(item); renderStage(); updateSummary(); pump(); },
-        })) : null);
+        } : null,
+      });
+      failedState.classList.add('reads-state', 'failed');
+      failedState.setAttribute('role', 'alert');
+      return failedState;
     }
     if (!item.reads.length) {
-      return h('div', { class: 'reads-state' },
-        h('h3', null, 'No plate found in this photo.'),
-        h('p', null, 'Plates smaller than about 40 pixels wide are hard to read: try a closer shot.'));
+      const none = emptyState({
+        title: 'No plate found in this photo.',
+        body: 'Plates smaller than about 40 pixels wide are hard to read: try a closer shot.',
+        icon: 'plates',
+        level: 3,
+      });
+      none.classList.add('reads-state');
+      return none;
     }
     const list = h('ol', { class: 'rows reads', 'aria-label': 'Plates in this photo, left to right' },
       item.reads.map(r => readRow(item, r)));
@@ -522,7 +693,7 @@ export function mount(root) {
 
   function readRow(item, read) {
     const li = h('li', {
-      class: ['read', hover === read.n || pinned === read.n ? 'is-hi' : null], 'data-n': read.n, tabindex: '-1',
+      class: ['read', `tone-${toneOf(read)}`, hover === read.n || pinned === read.n ? 'is-hi' : null], 'data-n': read.n, tabindex: '-1',
       onPointerenter: () => setHover(read.n, 'row'),
       onPointerleave: () => setHover(null, 'row'),
       onFocusin: () => setHover(read.n, 'row'),
@@ -632,64 +803,6 @@ export function mount(root) {
     return best ? best.n : null;
   }
 
-  function drawBoxes(ov) {
-    if (!ov || ov !== overlay) return;
-    const { img, canvas, item } = ov;
-    const res = item.result;
-    const w = img.clientWidth;
-    const ht = img.clientHeight;
-    if (!w || !ht) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(ht * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, ht);
-    if (!res || !item.reads.length) return;
-    const css = getComputedStyle(view);
-    const amber = css.getPropertyValue('--amber-fill').trim() || '#f2b33d';
-    const ink = css.getPropertyValue('--amber-ink').trim() || '#1a1405';
-    const font = css.getPropertyValue('--font-display').trim() || 'sans-serif';
-    const sx = w / res.width;
-    const sy = ht / res.height;
-    const hi = hover ?? pinned;
-    ctx.font = `600 15px ${font}`;
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'center';
-    const order = [...item.reads].sort((a, b) => (a.n === hi) - (b.n === hi)); // highlighted on top
-    for (const read of order) {
-      const [x1, y1, x2, y2] = read.box;
-      const x = x1 * sx;
-      const y = y1 * sy;
-      const bw = (x2 - x1) * sx;
-      const bh = (y2 - y1) * sy;
-      const on = hi === read.n;
-      ctx.globalAlpha = hi !== null && !on ? 0.45 : 1;
-      if (on) {
-        ctx.fillStyle = amber;
-        ctx.globalAlpha = 0.22;
-        ctx.fillRect(x, y, bw, bh);
-        ctx.globalAlpha = 1;
-      }
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = amber;
-      ctx.strokeRect(x - 1.5, y - 1.5, bw + 3, bh + 3);
-      // the number tag sits on the box's top-left corner, inside the photo
-      const label = String(read.n);
-      const tw = Math.max(20, ctx.measureText(label).width + 10);
-      const th = 20;
-      const tx = Math.min(Math.max(0, x - 3), w - tw);
-      const ty = y - 3 - th >= 0 ? y - 3 - th : Math.min(ht - th, y + bh + 3);
-      ctx.fillStyle = amber;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(tx, ty, tw, th, 4); else ctx.rect(tx, ty, tw, th);
-      ctx.fill();
-      ctx.fillStyle = ink;
-      ctx.fillText(label, tx + tw / 2, ty + th / 2 + 1);
-    }
-    ctx.globalAlpha = 1;
-  }
-
   function setHover(n, from) {
     if (from === 'box' && n === null && hover !== null && overlay && overlay.rowFor.get(hover)?.matches(':hover, :focus-within')) return;
     if (hover === n) return;
@@ -697,18 +810,20 @@ export function mount(root) {
     refreshHighlight();
   }
 
+  // The highlighted read (hover, focus, or a clicked box): its row lights in its colour, its
+  // box fills and comes to the front, and the other boxes dim.
   function refreshHighlight() {
     if (!overlay) return;
     const hi = hover ?? pinned;
     for (const [n, li] of overlay.rowFor) li.classList.toggle('is-hi', n === hi);
-    drawBoxes(overlay);
+    for (const [n, box] of overlay.boxFor) box.classList.toggle('is-hi', n === hi);
+    if (overlay.frame) overlay.frame.classList.toggle('has-hi', overlay.boxFor.has(hi));
   }
 
   function goToRow(n) {
     const li = overlay && overlay.rowFor.get(n);
     if (!li) return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    li.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    li.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     li.focus({ preventScroll: true });
   }
 
@@ -722,14 +837,31 @@ export function mount(root) {
     }
   }
 
-  function rerenderRead(item, read) {
+  /** Redraw one read's row and box after it changed. `flip`: the plate itself changed, so
+   *  the new plate flips in. `ring`: a new alert joined it, so its badge rings once. */
+  function rerenderRead(item, read, { flip = false, ring = false } = {}) {
     if (!isSelected(item) || !overlay) { updateItem(item); return; }
     const old = overlay.rowFor.get(read.n);
     const keep = old && old.contains(document.activeElement) ? focusKey(document.activeElement) : null;
     const next = readRow(item, read);
     if (old) old.replaceWith(next);
     if (keep) restoreFocus(keep);
+    const box = overlay.boxFor.get(read.n);
+    if (box) {
+      box.classList.remove('tone-xenon', 'tone-go', 'tone-amber', 'tone-stop');
+      box.classList.add(`tone-${toneOf(read)}`);
+    }
     updateItem(item);
+    // A correction lands as the dialog closes: the plate flips in (hidden from now, so it
+    // never shows before it flips) and a new alert rings once the dialog has gone.
+    if (flip) flipIn(next.querySelector('.read-plate .plate'), { stagger: 45, delay: 160 });
+    if (ring) {
+      later(() => {
+        const badges = next.querySelectorAll('.alert-badges .alert-badge');
+        const last = badges[badges.length - 1];
+        if (last) pulse(last, { tone: last.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)', times: 1 });
+      }, 200);
+    }
   }
 
   /** Alerts the server raised for a read (a correction to a watched plate) join its row once. */
@@ -761,6 +893,15 @@ export function mount(root) {
       title: 'Correct this plate',
       className: 'scan-dialog',
       body,
+      // The row was redrawn while the dialog was open, so the button that opened it is gone:
+      // focus goes to the new row's Correct button instead of the page.
+      onClose: () => {
+        const at = document.activeElement;
+        if (at && at !== document.body && at.isConnected) return;
+        const row = overlay && overlay.rowFor.get(read.n);
+        const again = row && row.querySelector('[data-action="correct"]');
+        if (again) again.focus({ preventScroll: true });
+      },
       actions: [
         { label: 'Cancel', kind: 'ghost' },
         {
@@ -785,9 +926,9 @@ export function mount(root) {
               return false;
             }
             if (disposed) return undefined;
-            applyEvent(read, ev);
-            addAlerts(read, ev.alerts); // the alert banner says it too; the row keeps the badge
-            rerenderRead(item, read);
+            const changed = applyEvent(read, ev);
+            const rang = addAlerts(read, ev.alerts); // the alert banner says it too; the row keeps the badge
+            rerenderRead(item, read, { flip: changed, ring: rang });
             toast(`Saved ${read.display}`, { kind: 'ok' });
             return undefined;
           },
@@ -804,7 +945,7 @@ export function mount(root) {
     for (const item of photos) {
       for (const read of item.reads) {
         if (read.eventId !== ev.id) continue;
-        if (addAlerts(read, [{ id: data.alert, reason: data.reason, label: data.label }])) rerenderRead(item, read);
+        if (addAlerts(read, [{ id: data.alert, reason: data.reason, label: data.label }])) rerenderRead(item, read, { ring: true });
         return;
       }
     }
@@ -817,8 +958,7 @@ export function mount(root) {
       for (const read of item.reads) {
         if (read.eventId !== ev.id) continue;
         if (cleanKey(ev.plate) === cleanKey(read.plate) && Boolean(ev.corrected) === read.corrected) return;
-        applyEvent(read, ev);
-        rerenderRead(item, read);
+        rerenderRead(item, read, { flip: applyEvent(read, ev) });
         return;
       }
     }
@@ -912,12 +1052,13 @@ export function mount(root) {
     if (!disposed && sel && sel.v === v) pollVideo(v);
   }
 
+  // Uploading and reading are the reader at work: xenon, with a live dot.
   function statusOf(v) {
-    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'amber' };
+    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'xenon live' };
     if (v.phase === 'error') return { label: 'Upload failed', tone: 'stop' };
     const s = v.job && v.job.status;
     if (s === 'queued') return { label: 'Waiting', tone: 'fog' };
-    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'amber' };
+    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'xenon live' };
     if (s === 'done') return { label: 'Done', tone: 'go' };
     if (s === 'failed') return { label: 'Failed', tone: 'stop' };
     if (s === 'cancelled') return { label: 'Stopped', tone: 'fog' };
@@ -941,14 +1082,43 @@ export function mount(root) {
     return el;
   }
 
-  function progressBar(fraction, label) {
-    const f = Math.max(0, Math.min(1, Number(fraction) || 0));
-    return h('div', { class: 'progress-wrap' },
-      h('p', { class: 'progress-label' }, label),
-      h('div', {
-        class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
-        'aria-valuenow': String(Math.round(f * 100)), 'aria-label': label,
-      }, h('span', { class: 'progress-fill', style: { '--p': String(f) } })));
+  /** The video's progress as a stretch of road: the part read so far is lit xenon, with lane
+   *  dashes running along it and a headlight at its front; a big percentage beside it rolls
+   *  as the polls come in. `stop` is the Stop reading button, when the job can be stopped. */
+  function progressCard(v, stop) {
+    const t = progressText(v);
+    const f = clamp01(t.f);
+    const pctEl = h('span', { class: 'vp-pct num', 'aria-hidden': 'true', 'data-v': String(Math.round(f * 100)), hidden: !t.showPct },
+      `${Math.round(f * 100)}%`);
+    const road = h('div', {
+      class: 'road', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
+      'aria-valuenow': String(Math.round(f * 100)), 'aria-label': t.label, style: { '--p': String(f) },
+    },
+    h('span', { class: 'road-track' }, h('span', { class: 'road-fill' }, h('span', { class: 'road-dashes' }))),
+    h('span', { class: 'road-beam', 'aria-hidden': 'true' }));
+    return h('div', { class: 'video-progress' },
+      h('div', { class: 'vp-text' }, h('p', { class: 'vp-title' }, t.title), h('p', { class: 'vp-sub' }, t.sub || '')),
+      pctEl, stop || null, road);
+  }
+
+  function updateProgress(v) {
+    const t = progressText(v);
+    const f = clamp01(t.f);
+    const now = Math.round(f * 100);
+    const road = v.topEl.querySelector('.road');
+    road.setAttribute('aria-valuenow', String(now));
+    road.setAttribute('aria-label', t.label);
+    road.style.setProperty('--p', String(f));
+    v.topEl.querySelector('.vp-title').textContent = t.title;
+    v.topEl.querySelector('.vp-sub').textContent = t.sub || '';
+    const pctEl = v.topEl.querySelector('.vp-pct');
+    pctEl.hidden = !t.showPct;
+    const was = Number(pctEl.dataset.v) || 0;
+    if (now === was) return;
+    pctEl.dataset.v = String(now);
+    // An upload reports many times a second: its number is set, not rolled.
+    if (v.phase === 'uploading') pctEl.textContent = `${now}%`;
+    else countUp(pctEl, now, { from: was, duration: 600, format: n => `${n}%` });
   }
 
   function updateUploadProgress(v) {
@@ -968,10 +1138,18 @@ export function mount(root) {
 
   function progressText(v) {
     const job = v.job || {};
-    if (v.phase === 'uploading') return { f: v.progress, label: `Uploading ${v.name} (${pct(v.progress)})` };
-    if (job.status === 'queued') return { f: 0, label: `Waiting to read ${v.name}. Another video is being read first.` };
+    if (v.phase === 'uploading') {
+      return { f: v.progress, title: `Uploading ${v.name}`, sub: null, showPct: true, label: `Uploading ${v.name} (${pct(v.progress)})` };
+    }
+    if (job.status === 'queued') {
+      return {
+        f: 0, title: `Waiting to read ${v.name}.`, sub: 'Another video is being read first.', showPct: false,
+        label: `Waiting to read ${v.name}. Another video is being read first.`,
+      };
+    }
     const n = platesSoFar(v);
-    return { f: job.progress, label: `Reading ${v.name}: ${pct(job.progress)}, ${plural(n, 'plate', 'plates')} so far` };
+    const so = `${plural(n, 'plate', 'plates')} so far`;
+    return { f: job.progress, title: `Reading ${v.name}`, sub: cap(so), showPct: true, label: `Reading ${v.name}: ${pct(job.progress)}, ${so}` };
   }
 
   // The top of a video (progress, stop button, or the outcome) is rebuilt only when the
@@ -994,15 +1172,10 @@ export function mount(root) {
       v.topState = state;
       const top = [];
       if (state === 'uploading' || state === 'queued' || state === 'running') {
-        const { f, label } = progressText(v);
-        const bar = progressBar(f, label);
-        if (state === 'uploading') top.push(bar);
-        else {
-          top.push(h('div', { class: 'video-progress' }, bar, h('button', {
-            type: 'button', class: 'btn sm danger', 'data-action': 'stop-video',
-            onClick: e => cancelVideo(v, e.currentTarget),
-          }, icon('stop'), 'Stop reading')));
-        }
+        top.push(progressCard(v, state === 'uploading' ? null : h('button', {
+          type: 'button', class: 'btn sm danger', 'data-action': 'stop-video',
+          onClick: e => cancelVideo(v, e.currentTarget),
+        }, icon('stop'), 'Stop reading')));
       } else if (state === 'error') {
         top.push(h('div', { class: 'reads-state failed', role: 'alert' },
           h('h3', null, 'This video did not upload'), h('p', null, v.error)));
@@ -1023,13 +1196,7 @@ export function mount(root) {
         title.focus({ preventScroll: true });
       }
     } else if (state === 'uploading' || state === 'queued' || state === 'running') {
-      const { f, label } = progressText(v);
-      const bar = v.topEl.querySelector('.progress');
-      const frac = Math.max(0, Math.min(1, Number(f) || 0));
-      bar.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
-      bar.setAttribute('aria-label', label);
-      bar.firstElementChild.style.setProperty('--p', String(frac));
-      v.topEl.querySelector('.progress-label').textContent = label;
+      updateProgress(v);
     }
     if (state === 'cancelled') {
       const n = v.events ? v.events.length : 0;
@@ -1056,9 +1223,15 @@ export function mount(root) {
       v.rows.clear();
       const existing = v.bodyEl.querySelector('.reads-state.empty-video');
       if (done && v.job.status === 'done' && !existing) {
-        v.bodyEl.append(h('div', { class: 'reads-state empty-video' },
-          h('h3', null, 'No plate found in this video.'),
-          h('p', null, 'Plates smaller than about 40 pixels wide are hard to read: try a clip filmed closer to the cars.')));
+        const none = emptyState({
+          title: 'No plate found in this video.',
+          body: 'Plates smaller than about 40 pixels wide are hard to read: try a clip filmed closer to the cars.',
+          icon: 'plates',
+          level: 3,
+        });
+        none.classList.add('reads-state', 'empty-video');
+        v.bodyEl.append(none);
+        reveal(none, null);
       }
       return;
     }
@@ -1067,7 +1240,10 @@ export function mount(root) {
       v.timeline = h('ol', { class: 'rows timeline', 'aria-label': `Plates in ${v.name}, in order` });
       v.bodyEl.append(v.timeline);
     }
-    const animate = v.rows.size > 0 || (v.job && ACTIVE.has(v.job.status));
+    // Opening a video read earlier: its rows rise in. While it is being read, each new plate
+    // arrives the way a read does (its plate flips in, its badge pops).
+    const opening = v.rows.size === 0 && !(v.job && ACTIVE.has(v.job.status));
+    const arrived = [];
     const seen = new Set();
     let prev = null;
     for (const ev of events) {
@@ -1075,8 +1251,9 @@ export function mount(root) {
       let li = v.rows.get(ev.id);
       const sig = `${ev.plate}|${ev.match_kind}|${ev.crop_url}|${ev.vehicle_color}|${ev.vehicle_type}|${ev.vehicle_rgb}`;
       if (!li || li.dataset.sig !== sig) {
-        const next = timelineRow(ev, sig, animate && !li);
+        const next = timelineRow(ev, sig);
         if (li) li.replaceWith(next);
+        else arrived.push(next);
         li = next;
         v.rows.set(ev.id, li);
       }
@@ -1085,14 +1262,17 @@ export function mount(root) {
       prev = li;
     }
     for (const [id, li] of v.rows) if (!seen.has(id)) { li.remove(); v.rows.delete(id); }
+    if (!arrived.length) return;
+    if (opening) reveal(arrived.slice(0, READ_ROWS), null, { stagger: 35, again: true });
+    else readSequence({ rows: arrived.slice(0, READ_ROWS), light: true });
   }
 
-  function timelineRow(ev, sig, arrive) {
+  function timelineRow(ev, sig) {
     const display = ev.display || ev.plate;
     const crop = ev.crop_url
       ? h('img', { class: 'read-crop', src: ev.crop_url, width: CROP_W, height: 48, alt: `Saved crop of ${display}`, loading: 'lazy', decoding: 'async' })
       : h('span', { class: 'read-crop none' }, 'No crop');
-    return h('li', { class: ['tl', arrive ? 'arrive' : null], 'data-sig': sig },
+    return h('li', { class: 'tl', 'data-sig': sig },
       h('time', { class: 'tl-ts num', title: 'Time in the video' }, fmtClock(ev.video_ts)),
       crop,
       h('div', { class: 'tl-plate' },
@@ -1130,7 +1310,11 @@ export function mount(root) {
     h('span', { class: 'recent-icon', 'aria-hidden': 'true' }, icon('video')),
     h('span', { class: 'recent-name' }, v.name),
     h('span', { class: `badge ${st.tone}` }, st.label),
-    facts.length ? pairs(facts) : null);
+    facts.length ? pairs(facts) : null,
+    // a video being uploaded or read shows how far it has got along its bottom edge
+    v.phase === 'uploading' || job.status === 'running'
+      ? h('span', { class: 'recent-bar', 'aria-hidden': 'true', style: { '--p': String(clamp01(v.phase === 'uploading' ? v.progress : job.progress)) } })
+      : null);
     return h('li', { 'data-key': v.key }, b);
   }
 
@@ -1156,6 +1340,7 @@ export function mount(root) {
     recentMore.textContent = showAllVideos ? 'Show fewer' : `Show all ${all.length}`;
   }
 
+  let recentRevealed = false;
   async function loadRecent() {
     try {
       const jobs = await get('/api/videos', null, { signal });
@@ -1171,6 +1356,11 @@ export function mount(root) {
       recentNote.hidden = false;
     }
     renderRecent();
+    // The first list rises in; later polls update it in place.
+    if (!recentRevealed && !recent.hidden) {
+      recentRevealed = true;
+      reveal([...recentList.children], null, { stagger: 45, again: true });
+    }
     scheduleListPoll();
   }
 
@@ -1223,9 +1413,6 @@ export function mount(root) {
   listen(stage, 'pointerdown', () => { autoSelect = false; });
   listen(stage, 'keydown', () => { autoSelect = false; });
 
-  // Redraw boxes once the display font is ready (the number tags use it).
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (!disposed && overlay) drawBoxes(overlay); });
-
   setWorking();
   loadRecent();
 
@@ -1235,7 +1422,9 @@ export function mount(root) {
     stopPoll();
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    if (resizeObs) resizeObs.disconnect();
+    // Scan lines loop until stopped: stop them so nothing keeps the old page alive.
+    stopStageSweep();
+    for (const p of photos) if (p.sweep) { p.sweep.stop(); p.sweep = null; }
     for (const off of offs) off();
     for (const d of [...dialogs]) d.close();
     for (const u of objectUrls) URL.revokeObjectURL(u);
