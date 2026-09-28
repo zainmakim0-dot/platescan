@@ -1,32 +1,67 @@
 /* cameras view: styles owned by static/js/views/cameras.js. Shared components live in app.css.
-   Dialogs are appended to <body>, so their rules are scoped by .v-cameras-dialog instead. */
+   Dialogs are appended to <body>, so their rules are scoped by .v-cameras-dialog instead.
 
-.v-cameras { display: grid; gap: 16px; max-width: 1240px; }
+   Night drive: each camera is a monitor on a wall. A live picture carries faint scanlines, a
+   slow xenon shimmer and a "Live" tag; a panel's top edge is lit green while it watches and
+   amber while it connects. Over pictures the colours stay headlight bright in both themes
+   (--beam), on a dark screen backing, like the scan line and lock-on brackets in app.css. */
+
+.v-cameras {
+  --screen: #060A1C;                         /* the monitor behind a picture, in both themes */
+  --over: rgba(5, 9, 26, .74);               /* tags and buttons laid over a picture */
+  display: grid;
+  gap: 18px;
+  max-width: 1240px;
+}
 
 /* ---- summary bar ---- */
 .v-cameras .cam-bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 12px 24px;
+  gap: 14px 24px;
 }
-.v-cameras .cam-summary dl.pairs { gap: 4px 28px; }
-.v-cameras .cam-summary dd { font: 600 22px/1.1 var(--font-display); }
+.v-cameras .cam-summary dl.pairs { gap: 10px 0; }
+.v-cameras .cam-summary dl.pairs > div {
+  display: grid;
+  align-content: end;
+  gap: 4px;
+  padding: 0 24px;
+  border-left: 1px solid var(--line);
+}
+.v-cameras .cam-summary dl.pairs > div:first-child { padding-left: 0; border-left: 0; }
+.v-cameras .cam-summary dt { display: inline-flex; align-items: center; gap: 7px; color: var(--fog); font-size: 13px; }
+.v-cameras .cam-summary dd { font: 700 34px/1 var(--font-display); letter-spacing: .005em; }
+.v-cameras .cam-sum-watching .dot { width: 7px; height: 7px; background: var(--fog); }
+.v-cameras .cam-sum-watching.is-on .dot { background: var(--go); box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
+.v-cameras .cam-sum-watching.is-on dd {
+  color: var(--go-text);
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--go) 38%, transparent));
+}
+.v-cameras .cam-sum-view dd {
+  color: var(--xenon-text);
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--xenon) 32%, transparent));
+}
+@media (max-width: 599px) {
+  .v-cameras .cam-summary dl.pairs > div { padding: 0 16px; }
+  .v-cameras .cam-summary dd { font-size: 28px; }
+}
 .v-cameras .cam-notice { color: var(--stop-text); }
 .v-cameras .cam-loading { color: var(--fog); }
-.v-cameras .cam-demo { color: var(--fog); }
+.v-cameras .cam-demo { color: var(--fog); font-size: 13px; }
 .v-cameras code {
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--road-2);
+  background: var(--road-3);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
   font: 500 1em var(--font-body);
   overflow-wrap: anywhere;
 }
 
 /* ---- grid: two columns from 1100px ---- */
-.v-cameras .cam-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.v-cameras .cam-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 @media (min-width: 1100px) {
   .v-cameras .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -35,21 +70,48 @@
 .v-cameras .cam-grid > .cam:only-child { grid-column: 1 / -1; }
 
 /* ---- panel ---- */
-.v-cameras .cam { container-type: inline-size; display: grid; gap: 12px; min-width: 0; }
+.v-cameras .cam {
+  --state: transparent;
+  position: relative;
+  container-type: inline-size;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px 20px 20px;
+  /* the state's light spilling down from the top edge */
+  background:
+    radial-gradient(70% 72px at 50% 0, color-mix(in srgb, var(--state) 9%, transparent), transparent),
+    var(--glass);
+}
+.v-cameras .cam[data-state="watching"] { --state: var(--go); }
+.v-cameras .cam[data-state="connecting"] { --state: var(--amber-fill); }
+/* the lit lane line along the top edge: green while watching, amber while connecting */
+.v-cameras .cam::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 28px;
+  right: 28px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--state) 24%, var(--state) 76%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--state) 55%, transparent);
+  pointer-events: none;
+}
 .v-cameras .cam-body,
-.v-cameras .cam-main { display: grid; gap: 12px; min-width: 0; align-content: start; }
-.v-cameras .cam-body { gap: 16px; }
+.v-cameras .cam-main { display: grid; gap: 14px; min-width: 0; align-content: start; }
+.v-cameras .cam-body { gap: 18px; }
 /* Wide panel (a lone camera): what is in view sits beside the picture, the visit log under it. */
 @container (min-width: 860px) {
   .v-cameras .cam-body {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     grid-template-areas: "main inview" "recent inview";
-    gap: 20px 28px;
+    gap: 22px 30px;
   }
   .v-cameras .cam-main { grid-area: main; }
   .v-cameras .cam-inview { grid-area: inview; padding-top: 0; }
   .v-cameras .cam-recent { grid-area: recent; }
-  .v-cameras .cam-inview .cam-scroll { max-height: 590px; }
+  .v-cameras .cam-inview .cam-scroll { max-height: 600px; }
 }
 .v-cameras .cam-head {
   display: grid;
@@ -58,151 +120,498 @@
   gap: 4px 10px;
   margin-right: -6px;
 }
-.v-cameras .cam-title { min-width: 0; }
+.v-cameras .cam-title { display: grid; gap: 2px; min-width: 0; }
 .v-cameras .cam-name,
 .v-cameras .cam-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.v-cameras .cam-name { font-size: 22px; }
+.v-cameras .cam-name { font: 700 26px/1.05 var(--font-display); letter-spacing: .005em; }
 .v-cameras .cam-source { color: var(--fog); font-size: 13px; }
 .v-cameras .cam-status .dot { width: 7px; height: 7px; }
 .v-cameras .cam-detail { margin-top: -6px; color: var(--fog); font-size: 13px; overflow-wrap: anywhere; }
+.v-cameras .cam-detail.is-error { color: var(--stop-text); }
 
-/* ---- media ---- */
+/* ---- the monitor: a live picture, a still, or a placeholder ---- */
 .v-cameras .cam-frame {
   position: relative;
+  isolation: isolate;
   display: block;
   width: 100%;
   aspect-ratio: var(--ratio, 16 / 9);
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: hidden;
-  background: var(--road);
+  background: var(--screen);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-float);
   color: inherit;
   cursor: zoom-in;
 }
 .v-cameras .cam-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* A live picture gets its own compositor layer: a new frame then repaints only the picture,
+   not the scanlines and tags over it (measured: about a quarter less renderer CPU). */
+.v-cameras .cam-frame.is-live img,
+.v-cameras-dialog .cam-full-media.is-live img { will-change: transform; }
 /* a stopped camera's last picture: muted, and labelled so it is not taken for live video */
 .v-cameras .cam-frame:has(.cam-still-note) img { filter: saturate(.35); opacity: .78; }
 .v-cameras .cam-still-note {
   position: absolute;
-  left: 8px;
-  bottom: 8px;
-  padding: 3px 8px;
-  border-radius: 6px;
+  left: 10px;
+  bottom: 10px;
+  z-index: 2;
+  padding: 3px 9px;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--road) 88%, transparent);
   color: var(--ink);
   font-size: 13px;
   line-height: 1.3;
 }
+
+/* Scanlines and a vignette: the picture reads as a monitor. Still, so they cost nothing. */
+.v-cameras .cam-scanlines,
+.v-cameras-dialog .cam-scanlines {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background:
+    repeating-linear-gradient(to bottom, rgba(4, 8, 24, .17) 0 1px, transparent 1px 3px),
+    radial-gradient(125% 95% at 50% 45%, transparent 58%, rgba(2, 4, 16, .42));
+  pointer-events: none;
+}
+/* The shimmer: a soft xenon band rolls down a live picture every 6.5 s (transform only).
+   Each panel starts at its own phase (--shimmer-at, set in cameras.js). */
+.v-cameras .cam-shimmer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.v-cameras .cam-shimmer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 26%;
+  background: linear-gradient(to bottom,
+    transparent,
+    color-mix(in srgb, var(--beam) 5%, transparent) 55%,
+    color-mix(in srgb, var(--beam) 15%, transparent) 94%,
+    color-mix(in srgb, var(--beam-core) 38%, transparent) 97.5%,
+    transparent);
+  transform: translateY(-110%);
+  animation: cam-shimmer 6.5s cubic-bezier(.45, 0, .55, 1) var(--shimmer-at, 0s) infinite;
+  will-change: transform;
+}
+@keyframes cam-shimmer {
+  0% { transform: translateY(-110%); }
+  46%, 100% { transform: translateY(400%); }
+}
+/* "Live", in the corner of a streaming picture */
+.v-cameras .cam-live,
+.v-cameras-dialog .cam-live {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px 4px 9px;
+  border-radius: 999px;
+  background: var(--over, rgba(5, 9, 26, .74));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--beam) 42%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--beam) 55%, transparent);
+  color: var(--beam-core);
+  font: 600 13px/1.2 var(--font-body);
+  letter-spacing: .03em;
+  pointer-events: none;
+}
+.v-cameras .cam-live .dot,
+.v-cameras-dialog .cam-live .dot { width: 7px; height: 7px; background: var(--beam); box-shadow: 0 0 8px var(--beam); }
+/* the "open full size" mark: shown on hover and keyboard focus */
+.v-cameras .cam-expand-wrap {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--over);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+  color: #fff;
+  opacity: 0;
+  transform: scale(.85);
+  transition: opacity var(--t) var(--ease-out), transform var(--t) var(--ease-spring);
+  pointer-events: none;
+}
+.v-cameras .cam-expand-wrap .icon { width: 18px; height: 18px; }
+.v-cameras .cam-frame:hover .cam-expand-wrap,
+.v-cameras .cam-frame:focus-visible .cam-expand-wrap { opacity: 1; transform: none; }
+/* the monitor switching on (cameras.js switchOn): the line the picture opens from */
+.v-cameras .cam-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(50% - 1px);
+  z-index: 3;
+  height: 2px;
+  background: var(--beam-core);
+  box-shadow: 0 0 10px 2px var(--beam), 0 0 34px 8px color-mix(in srgb, var(--beam) 45%, transparent);
+  pointer-events: none;
+}
+
+/* no picture: an empty screen waiting; while connecting, the shimmer runs and the icon calls */
 .v-cameras .cam-placeholder {
   display: grid;
   place-content: center;
   justify-items: center;
   gap: 10px;
   padding: 16px;
-  border: 1.5px dashed var(--line);
+  border: 1.5px dashed var(--line-strong);
+  background:
+    repeating-linear-gradient(to bottom, color-mix(in srgb, var(--ink) 3%, transparent) 0 1px, transparent 1px 3px),
+    color-mix(in srgb, var(--road) 72%, transparent);
+  box-shadow: none;
   color: var(--fog);
   text-align: center;
   cursor: default;
 }
+.v-cameras .cam-placeholder p { position: relative; z-index: 2; }
 .v-cameras .cam-placeholder-icon {
+  position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--road-2);
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--road-3);
+  box-shadow: inset 0 0 0 1.5px var(--line-strong);
 }
 .v-cameras .cam-placeholder-icon .icon { width: 24px; height: 24px; }
+.v-cameras .cam-placeholder.is-busy .cam-placeholder-icon {
+  color: var(--amber-text);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--amber-fill) 60%, var(--line)),
+    0 0 20px -4px color-mix(in srgb, var(--amber-fill) 60%, transparent);
+}
+.v-cameras .cam-placeholder.is-busy .cam-placeholder-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--amber-fill);
+  opacity: 0;
+  animation: cam-call 1.8s var(--ease-out) infinite;
+}
+@keyframes cam-call {
+  0% { transform: scale(1); opacity: .7; }
+  75%, 100% { transform: scale(1.7); opacity: 0; }
+}
 /* the detection zone over the live picture */
 .v-cameras .cam-zone {
   position: absolute;
-  border: 1.5px solid var(--amber-fill);
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--amber-fill) 12%, transparent);
+  z-index: 1;
+  border: 1.5px dashed var(--amber-fill);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--amber-fill) 10%, transparent);
+  box-shadow: 0 0 14px -3px color-mix(in srgb, var(--amber-fill) 60%, transparent);
   pointer-events: none;
 }
 
-/* ---- stats ---- */
-.v-cameras .cam-stats dl.pairs { gap: 2px 20px; }
+/* ---- stats: an instrument row ---- */
+.v-cameras .cam-stats dl.pairs { gap: 6px 0; }
+.v-cameras .cam-stats dl.pairs > div { padding: 0 16px; border-left: 1px solid var(--line); }
+.v-cameras .cam-stats dl.pairs > div:first-child { padding-left: 0; border-left: 0; }
 .v-cameras .cam-stats dd { font: 600 17px/1.3 var(--font-display); }
+@container (max-width: 560px) {
+  .v-cameras .cam-stats dl.pairs { gap: 4px 20px; }
+  .v-cameras .cam-stats dl.pairs > div { padding: 0; border-left: 0; }
+}
 
 /* ---- in view now, recent visits ---- */
-.v-cameras .cam-section { display: grid; gap: 6px; align-content: start; padding-top: 4px; }
-.v-cameras .cam-section h3 { font-size: 17px; font-variant-numeric: tabular-nums; }
-.v-cameras .cam-list { display: grid; margin: 0; padding: 0; list-style: none; }
-/* a busy scene scrolls inside the panel; the half row showing at the bottom says there is more */
-.v-cameras .cam-scroll { max-height: 310px; overflow-y: auto; overscroll-behavior: contain; }
-.v-cameras .cam-item {
+.v-cameras .cam-section { display: grid; gap: 8px; align-content: start; padding-top: 4px; }
+.v-cameras .cam-section h3 { font: 700 19px/1.2 var(--font-display); letter-spacing: .005em; }
+.v-cameras .cam-inview-title { display: flex; align-items: center; gap: 9px; }
+/* a xenon mark that pulses while the camera watches: this list is live */
+.v-cameras .cam-inview-mark {
+  position: relative;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fog);
+}
+.v-cameras .cam[data-state="watching"] .cam-inview-mark {
+  background: var(--xenon);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent);
+}
+.v-cameras .cam[data-state="watching"] .cam-inview-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  animation: dot-pulse 2.4s var(--ease-out) infinite;
+}
+/* the count, as a xenon pill (badge colours: the tone at 16%, text 70% tone and ink) */
+.v-cameras .cam-count {
+  --tone: var(--xenon);
+  display: inline-block;
+  min-width: 28px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 24%, transparent);
+  color: color-mix(in srgb, var(--tone) 70%, var(--ink));
+  font: 700 15px/1.35 var(--font-display);
+  text-align: center;
+}
+.v-cameras .cam-count.is-zero { --tone: var(--fog); }
+.v-cameras .cam-list {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.v-cameras .cam-recent .cam-list { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+/* A busy scene scrolls inside the panel; the half row showing at the bottom says there is
+   more. Rows slide in and out sideways, so nothing scrolls across; the inline padding keeps
+   a focused chip's outline in view. */
+.v-cameras .cam-scroll {
+  max-height: 320px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Each row spans the list's columns (subgrid), so plates, times and badges line up. */
+.v-cameras .cam-item {
+  position: relative;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 6px 12px;
-  min-height: 52px;
+  gap: 6px 14px;
+  min-height: 56px;
   padding: 8px 0;
   border-top: 1px solid var(--line);
 }
-.v-cameras .cam-visit { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+.v-cameras .cam-list > .cam-item:first-child { border-top-color: color-mix(in srgb, var(--line) 60%, transparent); }
+.v-cameras .cam-item > :is(.badge, .cam-badges) { justify-self: end; }
 .v-cameras .cam-badges { justify-content: flex-end; }
 .v-cameras .cam-crop {
   display: block;
   width: 72px;
   height: 36px;
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--road-3);
+  box-shadow: 0 0 0 1px var(--line);
   object-fit: cover;
 }
 .v-cameras .cam-when { display: grid; min-width: 0; }
-.v-cameras .cam-big { font: 600 17px/1.25 var(--font-display); font-variant-numeric: tabular-nums; }
+.v-cameras .cam-big { font: 700 19px/1.2 var(--font-display); font-variant-numeric: tabular-nums; }
+.v-cameras .cam-dwell { display: inline-flex; align-items: center; gap: 7px; }
+/* The dwell stopwatch: its hand steps once a second, like a clock's (steps(): the compositor
+   draws one new frame a second per dial, and the main thread nothing). */
+.v-cameras .cam-dial {
+  position: relative;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--xenon) 55%, var(--line-strong));
+}
+.v-cameras .cam-dial::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - .75px);
+  top: 2.5px;
+  width: 1.5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--xenon);
+  transform-origin: 50% 5px;
+  animation: cam-dial 60s steps(60, end) var(--dial-at, 0s) infinite;
+}
+.v-cameras .cam-dial::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 1.5px);
+  top: calc(50% - 1.5px);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--xenon);
+}
+@keyframes cam-dial { to { transform: rotate(360deg); } }
+.v-cameras .cam-item.is-pending .cam-dial { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
 .v-cameras .cam-sub { color: var(--fog); font-size: 13px; line-height: 1.35; }
+.v-cameras .cam-sub:empty { display: none; }
 .v-cameras .cam-none { color: var(--fog); }
-/* a plate still being read: faded face, every tick dashed (set in JS), and "Still reading" beside it */
+
+/* A plate still being read: faded face, every tick dashed (set in JS), "Still reading" in
+   xenon beside it, and a reader line passing over the plate from left to right. */
 .v-cameras .plate.pending { opacity: .72; }
+.v-cameras .cam-item.is-pending .cam-sub { color: var(--xenon-text); }
+.v-cameras .cam-reading {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+.v-cameras .cam-reading::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 36%;
+  background: linear-gradient(90deg,
+    transparent,
+    color-mix(in srgb, var(--beam) 18%, transparent) 70%,
+    color-mix(in srgb, var(--beam) 85%, transparent) 95%,
+    transparent);
+  transform: translateX(-110%);
+  animation: cam-read 1.5s cubic-bezier(.45, 0, .55, 1) infinite;
+  will-change: transform;
+}
+@keyframes cam-read { to { transform: translateX(290%); } }
 
 @container (max-width: 440px) {
-  .v-cameras .cam-visit { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .v-cameras .cam-recent .cam-list { grid-template-columns: auto minmax(0, 1fr) auto; }
   .v-cameras .cam-visit .cam-crop { display: none; }
 }
 @container (max-width: 360px) {
-  .v-cameras .cam-item,
-  .v-cameras .cam-visit { grid-template-columns: auto minmax(0, 1fr); }
+  .v-cameras .cam-list,
+  .v-cameras .cam-recent .cam-list { grid-template-columns: auto minmax(0, 1fr); }
   .v-cameras .cam-item > :is(.badge, .cam-badges) { grid-column: 2; justify-self: start; }
   .v-cameras .cam-badges { justify-content: flex-start; }
 }
 
-/* ---- panel menu ---- */
+/* ---- panel menu: a floating glass list ---- */
 .v-cameras .cam-menu { position: relative; }
 .v-cameras .cam-menu-list {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   z-index: 20;
   display: grid;
-  min-width: 176px;
+  gap: 2px;
+  min-width: 184px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--road-3);
+  border-radius: 14px;
+  background: var(--glass-3);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--shadow-float), inset 0 1px 0 var(--hi);
+  transform-origin: 100% 0;
 }
 .v-cameras .cam-menu-item {
+  --tone: var(--ink);
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 40px;
   padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ink);
   font: 500 15px/1.2 var(--font-body);
   text-align: left;
   cursor: pointer;
 }
+.v-cameras .cam-menu-item[data-tone="xenon"] { --tone: var(--xenon-text); }
+.v-cameras .cam-menu-item[data-tone="go"] { --tone: var(--go-text); }
+.v-cameras .cam-menu-item[data-tone="amber"] { --tone: var(--amber-text); }
+.v-cameras .cam-menu-item[data-tone="stop"] { --tone: var(--stop-text); }
 .v-cameras .cam-menu-item:hover,
 .v-cameras .cam-menu-item:focus-visible { background: var(--tint); }
-.v-cameras .cam-menu-item .icon { width: 18px; height: 18px; color: var(--fog); }
+.v-cameras .cam-menu-item .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--fog);
+  transition: color var(--t-fast) var(--ease-out), transform var(--t) var(--ease-spring);
+}
+.v-cameras .cam-menu-item:is(:hover, :focus-visible) .icon { color: var(--tone); transform: scale(1.12); }
 .v-cameras .cam-menu-item.danger,
 .v-cameras .cam-menu-item.danger .icon { color: var(--stop-text); }
+
+/* ---- no cameras: an empty monitor with the road running into it ---- */
+.v-cameras .cam-empty {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  align-items: center;
+  gap: 24px 40px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(60% 90% at 0% 100%, color-mix(in srgb, var(--amber-fill) 9%, transparent), transparent),
+    radial-gradient(50% 70% at 100% 0%, color-mix(in srgb, var(--xenon) 7%, transparent), transparent),
+    var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
+}
+@media (min-width: 1000px) {
+  .v-cameras .cam-empty { grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); padding: 28px; }
+}
+.v-cameras .cam-empty-screen {
+  position: relative;
+  display: grid;
+  place-items: end center;
+  width: 100%;
+  max-width: 620px;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background:
+    radial-gradient(70% 60% at 50% 10%, color-mix(in srgb, var(--xenon) 12%, transparent), transparent 70%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--road) 60%, var(--road-3)), var(--road));
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow-float);
+}
+.v-cameras .cam-empty-screen .empty-art {
+  zoom: 2.1;
+  margin: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* the empty screen is not a photo: its scanlines and vignette follow the theme */
+.v-cameras .cam-empty-screen .cam-scanlines {
+  background:
+    repeating-linear-gradient(to bottom, color-mix(in srgb, var(--ink) 4%, transparent) 0 1px, transparent 1px 3px),
+    radial-gradient(125% 95% at 50% 45%, transparent 55%, color-mix(in srgb, var(--road) 70%, transparent));
+}
+.v-cameras .cam-corners { position: absolute; inset: 0; pointer-events: none; }
+.v-cameras .cam-corners i {
+  position: absolute;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  border: 0 solid color-mix(in srgb, var(--xenon) 60%, transparent);
+}
+.v-cameras .cam-corners i:nth-child(1) { top: 12px; left: 12px; border-width: 2px 0 0 2px; border-top-left-radius: 5px; }
+.v-cameras .cam-corners i:nth-child(2) { top: 12px; right: 12px; border-width: 2px 2px 0 0; border-top-right-radius: 5px; }
+.v-cameras .cam-corners i:nth-child(3) { bottom: 12px; right: 12px; border-width: 0 2px 2px 0; border-bottom-right-radius: 5px; }
+.v-cameras .cam-corners i:nth-child(4) { bottom: 12px; left: 12px; border-width: 0 0 2px 2px; border-bottom-left-radius: 5px; }
+.v-cameras .cam-empty-copy { display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.v-cameras .cam-empty h2 { font: 700 36px/1.05 var(--font-display); letter-spacing: .005em; }
+.v-cameras .cam-empty-copy > p { max-width: 46ch; color: var(--fog); }
+.v-cameras .cam-empty .actions { margin-top: 6px; }
+@media (max-width: 599px) {
+  .v-cameras .cam-empty { padding: 16px 16px 20px; }
+  .v-cameras .cam-empty h2 { font-size: 30px; }
+  .v-cameras .cam-empty-screen .empty-art { zoom: 1.45; }
+}
 
 /* ---- dialogs ---- */
 .dialog.v-cameras-dialog.cam-form-wide { width: min(640px, calc(100vw - 32px)); }
@@ -218,14 +627,16 @@
 }
 .dialog.v-cameras-dialog.cam-full { width: min(1200px, calc(100vw - 32px)); }
 .v-cameras-dialog .cam-full-media {
+  position: relative;
   display: grid;
   place-items: center;
   width: 100%;
   aspect-ratio: var(--ratio, 16 / 9);
   max-height: calc(100dvh - 150px);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  background: var(--road);
+  background: #060A1C;
+  box-shadow: 0 0 0 1px var(--line);
 }
 .v-cameras-dialog .cam-full-media img { display: block; width: 100%; height: 100%; object-fit: contain; }
 
@@ -247,7 +658,9 @@
   overflow-wrap: anywhere;
 }
 .v-cameras-dialog .cam-probe:empty { display: none; }
-.v-cameras-dialog .cam-probe[data-state="ok"] { color: var(--ink); }
+.v-cameras-dialog .cam-probe[data-state="busy"] { color: var(--xenon-text); }
+.v-cameras-dialog .cam-probe[data-state="ok"] { color: var(--go-text); }
+.v-cameras-dialog .cam-probe[data-state="ok"] .dot { box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
 .v-cameras-dialog .cam-probe[data-state="error"] { color: var(--stop-text); }
 
 .v-cameras-dialog .cam-advanced summary {
@@ -260,9 +673,16 @@
   cursor: pointer;
 }
 .v-cameras-dialog .cam-advanced summary::-webkit-details-marker { display: none; }
-.v-cameras-dialog .cam-advanced summary .icon { width: 18px; height: 18px; color: var(--fog-raised); transition: transform .12s ease-out; }
+.v-cameras-dialog .cam-advanced summary .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--fog-raised);
+  transition: transform var(--t) var(--ease-spring);
+}
 .v-cameras-dialog .cam-advanced[open] summary .icon { transform: rotate(90deg); }
 .v-cameras-dialog .cam-advanced-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; padding-top: 4px; }
+.v-cameras-dialog .cam-advanced[open] .cam-advanced-body { animation: cam-open var(--t) var(--ease-out); }
+@keyframes cam-open { from { opacity: 0; transform: translateY(-4px); } }
 @media (max-width: 559px) {
   .v-cameras-dialog .cam-advanced-body { grid-template-columns: minmax(0, 1fr); }
 }
@@ -274,9 +694,10 @@
   position: relative;
   width: min(100%, calc(38dvh * var(--rn, 1.7778))); /* keeps the dialog's buttons in reach on short screens */
   aspect-ratio: var(--ratio, 16 / 9);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--road);
+  box-shadow: 0 0 0 1px var(--line);
   cursor: crosshair;
   touch-action: none;
   user-select: none;
@@ -296,20 +717,34 @@
   display: grid;
   place-items: center;
   padding: 16px 24px;
-  border: 1.5px dashed var(--line);
-  border-radius: 8px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 10px;
   color: var(--fog-raised);
   font-size: 13px;
   text-align: center;
 }
 .v-cameras-dialog .zone-rect {
   position: absolute;
-  border: 2px solid var(--amber-fill);
+  border: 1.5px solid color-mix(in srgb, var(--amber-fill) 70%, transparent);
   border-radius: 2px;
-  background: color-mix(in srgb, var(--amber-fill) 24%, transparent);
+  background: color-mix(in srgb, var(--amber-fill) 20%, transparent);
   box-shadow: 0 0 0 100vmax var(--scrim); /* dims what lies outside the zone */
   pointer-events: none;
 }
+/* corner brackets, like a detection box locked on */
+.v-cameras-dialog .zone-rect i {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  max-width: 45%;
+  max-height: 45%;
+  border: 0 solid var(--amber-fill);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--amber-fill) 70%, transparent));
+}
+.v-cameras-dialog .zone-rect i:nth-child(1) { top: -3px; left: -3px; border-width: 3px 0 0 3px; border-top-left-radius: 4px; }
+.v-cameras-dialog .zone-rect i:nth-child(2) { top: -3px; right: -3px; border-width: 3px 3px 0 0; border-top-right-radius: 4px; }
+.v-cameras-dialog .zone-rect i:nth-child(3) { bottom: -3px; right: -3px; border-width: 0 3px 3px 0; border-bottom-right-radius: 4px; }
+.v-cameras-dialog .zone-rect i:nth-child(4) { bottom: -3px; left: -3px; border-width: 0 0 3px 3px; border-bottom-left-radius: 4px; }
 .v-cameras-dialog .zone-foot {
   display: flex;
   flex-wrap: wrap;
