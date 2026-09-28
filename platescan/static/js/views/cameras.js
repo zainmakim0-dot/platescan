@@ -6,9 +6,10 @@
 // Motion (Night drive): a live picture switches on like a monitor when its first frame
 // arrives and a slow xenon shimmer rolls down it while it streams; plates slide into "In
 // view now" from the left and out to the right; a plate's characters flip in when it is
-// read; each dwell time has a stopwatch whose hand ticks every second; a camera that was
-// just added rises in and glows once. Every update is made in place and only when something
-// changed, and every loop runs on the compositor, so the page idles cheaply.
+// read; each dwell time has a stopwatch whose hand ticks every second for the first minute
+// (then it stops at twelve: a parked plate carries no news); a camera that was just added
+// rises in and glows once. Every update is made in place and only when something changed,
+// and every loop runs on the compositor, so the page idles cheaply.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import { EASE, countUp, pulse, reducedMotion } from '../motion.js';
@@ -334,7 +335,7 @@ export function mount(root) {
       body: h('p', null, 'Add a USB webcam, an IP camera’s RTSP address, or a video file to watch it continuously.'),
       action: [
         { label: 'Add camera', kind: 'primary', icon: 'camera', fn: () => cameraDialog() },
-        { label: 'Try the demo', kind: 'ghost', icon: 'play', fn: () => cameraDialog(null, DEMO) },
+        { label: 'Fill in the demo camera', kind: 'ghost', icon: 'play', fn: () => cameraDialog(null, DEMO) },
       ],
     });
     el.classList.add('cam-empty');
@@ -344,7 +345,8 @@ export function mount(root) {
       h('span', { class: 'cam-corners' }, h('i'), h('i'), h('i'), h('i')));
     if (art) screen.prepend(art);
     const copy = h('div', { class: 'cam-empty-copy' }, [...el.children].filter(n => n !== art),
-      h('p', { class: 'cam-demo' }, 'The demo adds ', h('code', null, DEMO.source), ', a parking lot video, with Loop on.'));
+      h('p', { class: 'cam-demo' }, 'It fills in the form with ', h('code', null, DEMO.source),
+        ', a parking lot video from the platescan folder, with Loop on. Then choose Add camera.'));
     el.replaceChildren(screen, copy);
     return el;
   }
@@ -646,17 +648,19 @@ export function mount(root) {
     }
 
     /** The dwell time, written only when the text changes (every second for the first
-     *  minute, then once a minute). */
-    function setDwell(row, text) {
+     *  minute, then once a minute). Past a minute the stopwatch hand stops. */
+    function setDwell(row, seconds) {
+      const text = fmtDuration(seconds);
       if (row.shown === text) return;
       row.shown = text;
       row.dwell.textContent = text;
+      row.dial.classList.toggle('is-still', seconds >= 60);
     }
 
     function trackRow(item) {
       const dwell = h('span', { class: 'cam-big num' });
-      // A stopwatch whose hand ticks once a second (CSS, on the compositor), set to the
-      // seconds this plate has been in view.
+      // A stopwatch whose hand ticks once a second for the first minute (CSS, on the
+      // compositor; setDwell stops it after that), set to this plate's seconds in view.
       const dial = h('span', {
         class: 'cam-dial', 'aria-hidden': 'true',
         style: { '--dial-at': `${-(Math.floor(dwellOf(item)) % 60)}s` },
@@ -683,7 +687,7 @@ export function mount(root) {
           h('span', { class: 'cam-dwell' }, dial, h('span', { class: 'sr-only' }, 'In view for '), dwell),
           sub.length ? h('span', { class: 'cam-sub' }, sub.join('. ')) : null),
         item.confirmed ? listBadge(item.match, item.display || item.plate, item.read) : null);
-      return { li, dwell, shown: null };
+      return { li, dwell, dial, shown: null };
     }
 
     /** Rows whose plates left the picture slide out to the right, one after another; then
@@ -746,7 +750,7 @@ export function mount(root) {
           trackRows.set(item.track, row);
         }
         row.item = item;
-        setDwell(row, fmtDuration(dwellOf(item)));
+        setDwell(row, dwellOf(item));
         return row.li;
       });
       const leaving = [];
@@ -785,7 +789,7 @@ export function mount(root) {
 
     function tick() {
       if (document.hidden) return;
-      for (const row of trackRows.values()) setDwell(row, fmtDuration(dwellOf(row.item)));
+      for (const row of trackRows.values()) setDwell(row, dwellOf(row.item));
     }
 
     // Recent visits ----------------------------------------------------------------------
@@ -1097,7 +1101,7 @@ export function mount(root) {
   }
 
   /** Add a camera (no `cam`), or edit one. `preset` fills a new camera's form ({name,
-   *  source, loop}): the empty page's "Try the demo". */
+   *  source, loop}): the empty page's "Fill in the demo camera". */
   function cameraDialog(cam, preset = null) {
     const editing = !!cam;
     const cfg = (cam && cam.config) || {};

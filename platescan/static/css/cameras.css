@@ -32,7 +32,11 @@
 }
 .v-cameras .cam-summary dl.pairs > div:first-child { padding-left: 0; border-left: 0; }
 .v-cameras .cam-summary dt { display: inline-flex; align-items: center; gap: 7px; color: var(--fog); font-size: 13px; }
-.v-cameras .cam-summary dd { font: 700 34px/1 var(--font-display); letter-spacing: .005em; }
+.v-cameras .cam-summary dd {
+  font: 700 34px/1 var(--font-display);
+  font-variant-numeric: tabular-nums; /* after the shorthand, which resets it: the width holds as the number rolls */
+  letter-spacing: .005em;
+}
 .v-cameras .cam-sum-watching .dot { width: 7px; height: 7px; background: var(--fog); }
 .v-cameras .cam-sum-watching.is-on .dot { background: var(--go); box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
 .v-cameras .cam-sum-watching.is-on dd {
@@ -327,7 +331,7 @@
 .v-cameras .cam-stats dl.pairs { gap: 6px 0; }
 .v-cameras .cam-stats dl.pairs > div { padding: 0 16px; border-left: 1px solid var(--line); }
 .v-cameras .cam-stats dl.pairs > div:first-child { padding-left: 0; border-left: 0; }
-.v-cameras .cam-stats dd { font: 600 17px/1.3 var(--font-display); }
+.v-cameras .cam-stats dd { font: 600 17px/1.3 var(--font-display); font-variant-numeric: tabular-nums; }
 @container (max-width: 560px) {
   .v-cameras .cam-stats dl.pairs { gap: 4px 20px; }
   .v-cameras .cam-stats dl.pairs > div { padding: 0; border-left: 0; }
@@ -337,7 +341,8 @@
 .v-cameras .cam-section { display: grid; gap: 8px; align-content: start; padding-top: 4px; }
 .v-cameras .cam-section h3 { font: 700 19px/1.2 var(--font-display); letter-spacing: .005em; }
 .v-cameras .cam-inview-title { display: flex; align-items: center; gap: 9px; }
-/* a xenon mark that pulses while the camera watches: this list is live */
+/* a xenon mark, lit while the camera watches: this list is live (still: the status badge
+   and the Live tag already pulse) */
 .v-cameras .cam-inview-mark {
   position: relative;
   flex: none;
@@ -350,25 +355,19 @@
   background: var(--xenon);
   box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent);
 }
-.v-cameras .cam[data-state="watching"] .cam-inview-mark::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: inherit;
-  animation: dot-pulse 2.4s var(--ease-out) infinite;
-}
 /* the count, as a xenon pill (badge colours: the tone at 16%, text 70% tone and ink) */
 .v-cameras .cam-count {
   --tone: var(--xenon);
   display: inline-block;
-  min-width: 28px;
+  min-width: calc(2ch + 20px); /* 1 or 2 digits: one width, rolling or not (the odometer's sum of
+                                  digit boxes can differ from the text's by a subpixel) */
   padding: 1px 9px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--tone) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 24%, transparent);
   color: color-mix(in srgb, var(--tone) 70%, var(--ink));
   font: 700 15px/1.35 var(--font-display);
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .v-cameras .cam-count.is-zero { --tone: var(--fog); }
@@ -453,6 +452,11 @@
 }
 @keyframes cam-dial { to { transform: rotate(360deg); } }
 .v-cameras .cam-item.is-pending .cam-dial { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+/* Past a minute the time changes once a minute, and the hand stops at twelve: a parked
+   plate's stopwatch carries no news, and a still hand costs the compositor nothing. */
+.v-cameras .cam-dial.is-still { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.v-cameras .cam-dial.is-still::before { animation: none; background: var(--fog); }
+.v-cameras .cam-dial.is-still::after { background: var(--fog); }
 .v-cameras .cam-sub { color: var(--fog); font-size: 13px; line-height: 1.35; }
 .v-cameras .cam-sub:empty { display: none; }
 .v-cameras .cam-none { color: var(--fog); }
@@ -566,6 +570,7 @@
   .v-cameras .cam-empty { grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); padding: 28px; }
 }
 .v-cameras .cam-empty-screen {
+  --art-zoom: 2.1;
   position: relative;
   display: grid;
   place-items: end center;
@@ -580,11 +585,21 @@
   box-shadow: inset 0 0 0 1px var(--line), var(--shadow-float);
 }
 .v-cameras .cam-empty-screen .empty-art {
-  zoom: 2.1;
+  zoom: var(--art-zoom);
   margin: 0;
   -webkit-mask-image: none;
   mask-image: none;
 }
+/* The empty screen has no data coming in: its shimmer passes twice as it switches on, then
+   rests. It sweeps only the sky, fading out at the horizon (the road's far end, behind the
+   sign, 73 px from the bottom of the unzoomed picture), so it never crosses the road. */
+.v-cameras .cam-empty-screen .cam-shimmer {
+  bottom: calc(var(--art-zoom) * 73px);
+  border-radius: 12px 12px 0 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+.v-cameras .cam-empty-screen .cam-shimmer::before { height: 40%; animation-iteration-count: 2; }
 /* the empty screen is not a photo: its scanlines and vignette follow the theme */
 .v-cameras .cam-empty-screen .cam-scanlines {
   background:
@@ -610,7 +625,7 @@
 @media (max-width: 599px) {
   .v-cameras .cam-empty { padding: 16px 16px 20px; }
   .v-cameras .cam-empty h2 { font-size: 30px; }
-  .v-cameras .cam-empty-screen .empty-art { zoom: 1.45; }
+  .v-cameras .cam-empty-screen { --art-zoom: 1.45; }
 }
 
 /* ---- dialogs ---- */
