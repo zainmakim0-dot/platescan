@@ -51,7 +51,7 @@
   .count-cell + .count-cell { border-left: 1px solid var(--line); }
   .count-cell dt { color: var(--fog); font-size: 13px; }
   .count-cell dd { margin: 0; font: 700 44px/1 var(--font-display); font-variant-numeric: tabular-nums; }
-  .count-cell.is-hot dd { color: var(--stop-text); text-shadow: 0 0 18px color-mix(in srgb, var(--stop) 60%, transparent); }
+  .count-cell.is-hot dd { color: var(--stop-text); filter: drop-shadow(0 0 10px color-mix(in srgb, var(--stop) 70%, transparent)); }
   @media (max-width: 700px) {
     .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .count-cell:nth-child(3) { border-left: 0; }
@@ -65,7 +65,6 @@
   .route-box { min-height: 140px; }
   .route-page { display: grid; gap: 8px; }
   canvas.lock-canvas { width: 100%; max-width: 360px; height: auto; border-radius: 12px; background: var(--road-3); }
-  .sr-note { color: var(--fog); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -79,9 +78,9 @@
 </main>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script type="module">
-import { h, svg, icon, readChip, plateChip, emptyState, toast, dialog, segmented, pairs, listBadge, alertBadge } from '/static/js/ui.js';
+import { h, icon, readChip, plateChip, emptyState, toast, dialog, segmented, pairs, listBadge, alertBadge } from '/static/js/ui.js';
 import {
-  reveal, countUp, flipIn, glint, scanSweep, lockOn, pulse, routeTransition, readSequence, headlight,
+  reveal, countUp, flipIn, glint, scanSweep, pulse, routeTransition, readSequence, headlight,
   drawLockBrackets, lockOnAt, reducedMotion,
 } from '/static/js/motion.js';
 

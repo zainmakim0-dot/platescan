@@ -1169,20 +1169,12 @@ a.row:focus-visible { outline-offset: -2px; }
 .table td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 .table td.wrap { white-space: normal; min-width: 16ch; }
 .table tbody tr:last-child td { border-bottom: 0; }
-.table tbody td:first-child { position: relative; }
-.table tbody td:first-child::before {
-  content: "";
-  position: absolute;
-  left: 0; top: 0; bottom: 0;
-  width: 3px;
-  background: var(--xenon);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--xenon) 60%, transparent);
-  transform: scaleY(0);
-  transition: transform var(--t) var(--ease-out);
-  pointer-events: none;
-}
+/* hover: a faint xenon wash and the xenon edge of a passing headlight (a shadow, so the
+   cells' own ::before and ::after stay free for views, like the watchlist's phone labels) */
 .table tbody tr:hover td { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
-.table tbody tr:hover td:first-child::before, .table tbody tr:focus-within td:first-child::before { transform: scaleY(1); }
+.table tbody tr:hover td:first-child, .table tbody tr:focus-within td:first-child {
+  box-shadow: inset 3px 0 0 var(--xenon), inset 12px 0 14px -10px color-mix(in srgb, var(--xenon) 60%, transparent);
+}
 .table .num { text-align: right; }
 
 /* ---- status and feedback ---- */
@@ -1634,6 +1626,9 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 /* countUp's odometer: digit wheels one line tall; the width is final from the first frame */
 .odo { display: inline-flex; vertical-align: top; font-variant-numeric: tabular-nums; }
+/* A text-shadow would be cut off at each wheel's edge while it rolls; give a glowing number
+   filter: drop-shadow() on the element instead, which glows around whatever is showing. */
+.is-counting { text-shadow: none !important; }
 .odo-col { display: block; height: 1.2em; height: 1lh; overflow: hidden; }
 .odo-strip { display: flex; flex-direction: column; will-change: transform; }
 .odo-strip > span, .odo-digit, .odo-sep { display: block; height: 1.2em; height: 1lh; white-space: pre; }

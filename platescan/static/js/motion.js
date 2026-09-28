@@ -26,6 +26,7 @@ export const EASE = {
   out: 'cubic-bezier(.2,.8,.2,1)',
   spring: 'cubic-bezier(.34,1.56,.64,1)',
   inOut: 'cubic-bezier(.45,0,.55,1)',
+  settle: 'cubic-bezier(.3,1.18,.5,1)', // a spring with a small overshoot, for things inside a frame
 };
 export const DUR = { fast: 160, base: 260, slow: 480, hero: 900 };
 
@@ -546,7 +547,7 @@ export function segPill(group, { item = '.seg-item' } = {}) {
     pill.animate([
       { transform: `translate(${prev.x}px, ${prev.y}px) scaleX(${prev.w / w})` },
       { transform: `translate(${x}px, ${y}px) scaleX(1)` },
-    ], { duration: 360, easing: EASE.spring });
+    ], { duration: 380, easing: EASE.settle }); // a softer spring: the pill never leaves the control
   };
   const onChange = () => update();
   group.addEventListener('change', onChange);

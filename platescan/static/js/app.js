@@ -376,7 +376,9 @@ function cameraNameFor(ev) {
 // The banner is fixed at the top of the content column, so it stays in view while the
 // page scrolls; the header moves down by its height so it never hides the title or search.
 function syncBannerSpace() {
-  const space = bannerEl.hidden ? 0 : Math.ceil(bannerEl.getBoundingClientRect().bottom);
+  // Layout offsets, not getBoundingClientRect(): the banner's drop-in animation moves it with a
+  // transform, and the header must make room for where it lands.
+  const space = bannerEl.hidden ? 0 : Math.ceil(bannerEl.offsetTop + bannerEl.offsetHeight);
   document.documentElement.style.setProperty('--banner-space', `${space}px`);
 }
 if ('ResizeObserver' in window) new ResizeObserver(syncBannerSpace).observe(bannerEl);
