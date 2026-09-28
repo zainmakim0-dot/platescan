@@ -108,6 +108,9 @@
 .v-live .live-stage[data-state="running"] { --vf-tone: var(--beam); --vf-alpha: .95; }
 .v-live .live-stage[data-state="running"]::after { opacity: 1; }
 .v-live .live-stage[data-state="error"] { --vf-tone: var(--stop); --vf-alpha: .75; --rim: var(--stop); }
+/* the camera runs but the reader fails: the rim and brackets turn tail-light red with the
+   "Live" light, until it answers again */
+.v-live .live-stage[data-state="running"][data-health="stop"] { --vf-tone: var(--stop); --rim: var(--stop); }
 .v-live .live-stage[data-state="error"]::after { opacity: .55; }
 
 .v-live .live-video, .v-live .live-overlay {
@@ -218,7 +221,7 @@
   border-radius: 999px;
   background: rgba(6, 9, 25, .66);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
-  color: #E9EDFB;
+  color: var(--ink); /* the stage's night ink */
   font: 600 15px/1 var(--font-display);
   letter-spacing: .06em;
   opacity: 0;
@@ -394,7 +397,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--dusk) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dusk) 22%, transparent);
-  color: color-mix(in srgb, var(--dusk) 70%, var(--ink));
+  color: var(--dusk-text);
   font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;

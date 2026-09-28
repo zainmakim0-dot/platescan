@@ -88,8 +88,9 @@ function withAlpha(hex, alpha, fallback) {
 /** The text of every badge in `el`, to tell which ones are new after a rebuild. */
 const badgeKeys = el => new Set(el ? [...el.querySelectorAll('.badge')].map(b => b.textContent) : []);
 
-/** Badges that were not there before pop in with the spring; a new alert rings once. */
-function popBadges(el, before, delay = 0) {
+/** Badges that were not there before pop in with the spring; a new alert rings once.
+ *  `timers` collects the delayed rings, so the view's cleanup can cancel them. */
+function popBadges(el, before, delay = 0, timers = null) {
   if (!el || reducedMotion()) return;
   let k = 0;
   for (const b of el.querySelectorAll('.badge')) {
@@ -99,7 +100,11 @@ function popBadges(el, before, delay = 0) {
       { duration: 340, delay: delay + k * 50, easing: EASE.spring, fill: 'backwards' });
     if (before && b.classList.contains('alert-badge')) {
       const tone = b.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)';
-      setTimeout(() => { if (b.isConnected) pulse(b, { tone, times: 1 }); }, delay + k * 50 + 200);
+      const timer = setTimeout(() => {
+        if (timers) timers.delete(timer);
+        if (b.isConnected) pulse(b, { tone, times: 1 });
+      }, delay + k * 50 + 200);
+      if (timers) timers.add(timer);
     }
     k += 1;
   }
@@ -177,6 +182,8 @@ export function mount(root, params) {
   let tok = null;              // the overlay's colours, read from the stage
   const lockAt = new Map();    // track -> performance.now() when it was first seen confirmed
   const arrived = [];          // log rows added by the answer being handled, animated together
+  const rings = new Set();     // popBadges' delayed alert rings, cancelled on unmount
+  const popIn = (el, before, delay = 0) => popBadges(el, before, delay, rings);
 
   const events = new Map();    // event id -> event dict, for everything in the log
   const seenAt = new Map();    // event id -> when this session saw it (seconds)
@@ -563,6 +570,8 @@ export function mount(root, params) {
       handled.add(ev.id);
       if (revisit(ev)) fresh.push(ev);
     }
+    // once per answer: a burst of plates rolls from the count shown before it (3 -> 7)
+    updateLogCount();
     announce(fresh);
     renderReadout(); // first: the overlay marks the readout's plate with a heavier box
     drawOverlay();
@@ -878,7 +887,7 @@ export function mount(root, params) {
     } else {
       factsEl.replaceWith(next);
       factsEl = next;
-      popBadges(next, before);
+      popIn(next, before);
     }
   }
 
@@ -895,7 +904,7 @@ export function mount(root, params) {
     glint(chip, { delay: 520 });
     const dl = facts.querySelector('dl');
     if (dl) dl.animate([{ opacity: 0, transform: 'translateX(-8px)', offset: 0 }], { duration: 360, delay: 180, easing: EASE.out, fill: 'backwards' });
-    popBadges(facts.querySelector('.readout-badges'), null, 360);
+    popIn(facts.querySelector('.readout-badges'), null, 360);
   }
 
   // ---- log ----
@@ -938,8 +947,7 @@ export function mount(root, params) {
       seenAt.delete(id);
       last.remove();
     }
-    updateLogCount();
-    return true;
+    return true; // handle() updates the count once for the whole answer
   }
 
   /** A revisit: a plate already in the log (it left and came back) moves to the top with
@@ -968,7 +976,7 @@ export function mount(root, params) {
     if (!li || !ev) return;
     const before = pop ? badgeKeys(li) : null;
     li.replaceChildren(...rowKids(ev));
-    if (pop) popBadges(li, before);
+    if (pop) popIn(li, before);
   }
 
   const countText = n => `${n} ${n === 1 ? 'plate' : 'plates'}`;
@@ -1072,6 +1080,8 @@ export function mount(root, params) {
     disposed = true;
     halt();
     syncSweep(); // disposed: the sweep's loop stops
+    for (const t of rings) clearTimeout(t);
+    rings.clear();
     video.pause();
     video.removeEventListener('loadedmetadata', onMeta);
     video.removeEventListener('resize', onMeta);
