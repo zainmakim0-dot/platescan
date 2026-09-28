@@ -1,6 +1,8 @@
-/* live view: styles owned by static/js/views/live.js. Shared components live in app.css. */
+/* live view: styles owned by static/js/views/live.js. Shared components live in app.css.
+   The viewfinder is the page's hero: a camera screen set into the page, night in both
+   themes. Xenon means the camera is live and still reading; amber means a plate is read. */
 
-.v-live { display: grid; gap: 16px; }
+.v-live { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 
 /* ---- controls: camera picker, start/stop, status line ---- */
 .v-live .live-bar {
@@ -13,10 +15,13 @@
 .v-live .live-cam > label { color: var(--fog); font-size: 13px; }
 .v-live .live-cam select:disabled { color: var(--fog); opacity: 1; cursor: not-allowed; }
 .v-live .live-toggle { min-width: 148px; }
+/* Stop camera: the square lights up tail-light red */
+.v-live .live-toggle.is-on .icon { color: var(--stop-text); }
+.v-live .live-toggle.is-on .icon rect { fill: currentColor; }
 .v-live .live-status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-height: 40px;
   color: var(--fog);
   font-variant-numeric: tabular-nums;
@@ -24,8 +29,9 @@
 .v-live .live-status .dot { flex: none; }
 
 /* ---- layout: stage and readout, then the log beside them on wide screens ---- */
-.v-live .live-grid { display: grid; gap: 16px; align-items: start; }
-.v-live .live-main { display: grid; gap: 16px; min-width: 0; }
+.v-live .live-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+/* minmax(0, 1fr): the stage's aspect ratio must not widen the column past the screen */
+.v-live .live-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 @media (min-width: 1180px) {
   .v-live .live-grid { grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
   .v-live .live-log {
@@ -37,76 +43,281 @@
   }
 }
 
-/* ---- the camera stage ---- */
+/* ---- the viewfinder ---- */
 .v-live .live-stage {
+  /* A camera screen is dark in daylight too: the stage keeps the night tokens (the same
+     values as app.css's night theme), so its message, art and overlay read the same in
+     both themes. */
+  color-scheme: dark;
+  --road: #0B1026;
+  --road-2: #131A3A;
+  --road-3: #1B2450;
+  --line: #2A3566;
+  --ink: #E9EDFB;
+  --fog: #9AA6CF;
+  --amber: #FFB224;
+  --go: #2FD07F;
+  --stop: #FF4D6A;
+  --xenon: #45D4FF;
+  --dusk: #8B6CFF;
+  --amber-text: var(--amber);
+  --go-text: var(--go);
+  --stop-text: color-mix(in srgb, var(--stop) 90%, var(--ink));
+  --xenon-text: var(--xenon);
+  --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
+  --hi: rgba(255, 255, 255, .07);
+  --emboss: rgba(0, 0, 0, .55);
+  /* the brackets and the rim: dim while off, xenon while live, red when it failed */
+  --vf-tone: var(--fog);
+  --vf-alpha: .5;
+  --vf-inset: 14px;
+  --rim: var(--xenon);
+
   position: relative;
   display: grid;
   align-items: center;
+  justify-self: center;
+  /* full width, unless the picture's height would pass the cap: then as wide as the
+     capped height allows (--arn is the picture's width / height, set by live.js) */
+  width: 100%;
+  max-width: calc(min(72dvh, 760px) * var(--arn, 100));
   aspect-ratio: var(--ar, 16 / 9);
   max-height: min(72dvh, 760px);
-  border-radius: 12px;
-  background: var(--road-2);
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse 75% 70% at 50% 38%, #18214E 0%, var(--road) 64%, #060919 100%);
+  box-shadow: 0 0 0 1px var(--line), 0 26px 60px -30px rgba(4, 6, 20, .9);
+  color: var(--ink);
 }
+/* the screen's rim lights up while the camera is live (an opacity change only) */
+.v-live .live-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--rim) 55%, transparent),
+    0 0 34px -6px color-mix(in srgb, var(--rim) 42%, transparent);
+  opacity: 0;
+  transition: opacity var(--t-slow) var(--ease-out);
+  pointer-events: none;
+}
+.v-live .live-stage[data-state="starting"] { --vf-tone: var(--xenon); --vf-alpha: .8; }
+.v-live .live-stage[data-state="starting"]::after { opacity: .45; }
+.v-live .live-stage[data-state="running"] { --vf-tone: var(--beam); --vf-alpha: .95; }
+.v-live .live-stage[data-state="running"]::after { opacity: 1; }
+.v-live .live-stage[data-state="error"] { --vf-tone: var(--stop); --vf-alpha: .75; --rim: var(--stop); }
+.v-live .live-stage[data-state="error"]::after { opacity: .55; }
+
 .v-live .live-video, .v-live .live-overlay {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  border-radius: 12px;
+  border-radius: inherit;
 }
 .v-live .live-video { object-fit: contain; }
-.v-live .live-overlay { pointer-events: none; }
+.v-live .live-overlay { z-index: 1; pointer-events: none; }
 .v-live .live-stage[data-state="running"] .live-message { display: none; }
 
-.v-live .live-message {
-  display: grid;
-  justify-items: start;
-  align-content: center;
-  gap: 8px;
-  height: 100%;
-  padding: 32px;
-  border: 1.5px dashed var(--line);
-  border-radius: 12px;
+/* the viewfinder's furniture, over the picture */
+.v-live .vf {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
 }
-.v-live .live-message h2 { font-size: 22px; }
-.v-live .live-message p { max-width: 56ch; color: var(--fog); }
-.v-live .live-message-icon {
+/* a lens vignette and a faint raster, only over the live picture */
+.v-live .vf::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(to bottom, rgba(255, 255, 255, .03) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse 72% 72% at 50% 50%, transparent 55%, rgba(4, 6, 18, .45) 100%);
+  opacity: 0;
+  transition: opacity var(--t-slow) var(--ease-out);
+}
+.v-live .live-stage[data-state="running"] .vf::before { opacity: 1; }
+
+/* corner brackets: they settle in when the page opens and lock on when the camera starts */
+.v-live .vf-corners i {
+  --dx: -12px;
+  --dy: -12px;
+  position: absolute;
+  width: clamp(18px, 4.5%, 40px);
+  aspect-ratio: 1;
+  border: 0 solid var(--vf-tone);
+  opacity: var(--vf-alpha);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--vf-tone) 60%, transparent));
+  animation: vf-lock 620ms var(--ease-out) 120ms both;
+}
+.v-live .vf-corners i:nth-child(1) { top: var(--vf-inset); left: var(--vf-inset); border-width: 2px 0 0 2px; border-top-left-radius: 8px; }
+.v-live .vf-corners i:nth-child(2) { top: var(--vf-inset); right: var(--vf-inset); border-width: 2px 2px 0 0; border-top-right-radius: 8px; --dx: 12px; }
+.v-live .vf-corners i:nth-child(3) { bottom: var(--vf-inset); right: var(--vf-inset); border-width: 0 2px 2px 0; border-bottom-right-radius: 8px; --dx: 12px; --dy: 12px; }
+.v-live .vf-corners i:nth-child(4) { bottom: var(--vf-inset); left: var(--vf-inset); border-width: 0 0 2px 2px; border-bottom-left-radius: 8px; --dy: 12px; }
+.v-live .live-stage[data-state="starting"] .vf-corners i { animation: vf-seek 900ms var(--ease-out) infinite alternate; }
+.v-live .live-stage[data-state="running"] .vf-corners i { border-width: 0; animation: vf-lock-on 520ms var(--ease-out) both; }
+.v-live .live-stage[data-state="running"] .vf-corners i:nth-child(1) { border-width: 2.5px 0 0 2.5px; }
+.v-live .live-stage[data-state="running"] .vf-corners i:nth-child(2) { border-width: 2.5px 2.5px 0 0; }
+.v-live .live-stage[data-state="running"] .vf-corners i:nth-child(3) { border-width: 0 2.5px 2.5px 0; }
+.v-live .live-stage[data-state="running"] .vf-corners i:nth-child(4) { border-width: 0 0 2.5px 2.5px; }
+@keyframes vf-lock { from { transform: translate(var(--dx), var(--dy)); opacity: 0; } }
+@keyframes vf-lock-on { from { transform: translate(calc(var(--dx) * 2), calc(var(--dy) * 2)); opacity: 0; } }
+@keyframes vf-seek { to { transform: translate(calc(var(--dx) * .6), calc(var(--dy) * .6)); opacity: .35; } }
+
+/* the scan line: a slow xenon pass down the picture, then a rest (transform only) */
+.v-live .vf-scan {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 26%;
+  background: linear-gradient(to bottom,
+    transparent,
+    color-mix(in srgb, var(--beam) 4%, transparent) 60%,
+    color-mix(in srgb, var(--beam) 13%, transparent) 99%,
+    transparent 99%);
+  opacity: 0;
+  transform: translateY(-100%);
+}
+.v-live .vf-scan::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1%;
+  height: 1px;
+  background: var(--beam-core);
+  opacity: .45;
+  box-shadow: 0 0 10px 1px color-mix(in srgb, var(--beam) 60%, transparent);
+}
+.v-live .live-stage[data-state="running"]:not(.is-loading) .vf-scan {
+  opacity: 1;
+  animation: vf-scan 7s linear 600ms infinite;
+  will-change: transform;
+}
+@keyframes vf-scan {
+  0% { transform: translateY(-100%); }
+  68%, 100% { transform: translateY(385%); }
+}
+
+/* the "Live" light, like a camera's record light, in xenon (red while the reader fails) */
+.v-live .vf-rec {
+  --rec: var(--beam);
+  position: absolute;
+  top: 24px;
+  left: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 10px;
+  border-radius: 999px;
+  background: rgba(6, 9, 25, .66);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+  color: #E9EDFB;
+  font: 600 15px/1 var(--font-display);
+  letter-spacing: .06em;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity var(--t) var(--ease-out), transform var(--t) var(--ease-out);
+}
+.v-live .live-stage[data-state="running"] .vf-rec { opacity: 1; transform: none; transition-delay: 240ms; }
+.v-live .live-stage[data-health="stop"] .vf-rec { --rec: var(--stop); }
+.v-live .live-stage[data-health="amber"] .vf-rec { --rec: var(--amber); }
+.v-live .vf-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rec);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rec) 24%, transparent), 0 0 10px 2px color-mix(in srgb, var(--rec) 70%, transparent);
+}
+.v-live .live-stage[data-state="running"] .vf-rec-dot { animation: vf-rec 1.8s ease-in-out infinite; }
+@keyframes vf-rec { 50% { opacity: .45; } }
+
+/* ---- the stage's message: camera off, starting, or why it could not start ---- */
+.v-live .live-message {
+  position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 8px;
-  border-radius: 12px;
-  background: var(--road-3);
-  color: var(--fog);
+  height: 100%;
+  padding: 36px 32px;
 }
-.v-live .live-message-icon .icon { width: 24px; height: 24px; }
-.v-live .live-message[data-kind="error"] { border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
-.v-live .live-message[data-kind="error"] .live-message-icon { color: var(--stop); }
-.v-live .live-message[data-kind="error"] p { color: var(--ink); }
+.v-live .live-message .empty {
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  max-width: 560px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: center;
+}
+.v-live .live-message .empty-art { margin: 0 0 4px; zoom: 1.35; }
+.v-live .live-message .empty h2 { font-size: 28px; letter-spacing: .01em; }
+.v-live .live-message .empty p { max-width: 50ch; color: var(--fog); text-wrap: balance; }
+.v-live .live-message[data-kind="error"] .empty p { color: var(--ink); }
 .v-live .live-message code {
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--road-3);
   font: 500 13px/1 ui-monospace, "SF Mono", Menlo, monospace;
   white-space: nowrap;
 }
 
 /* ---- readout: the plate in view, as big as the plate chip gets ---- */
-.v-live .live-readout { display: grid; gap: 12px; }
+.v-live .live-readout { position: relative; display: grid; gap: 14px; }
+/* the hero read line: an amber streak along the panel's top edge, drawn in with each read */
+.v-live .readout-streak {
+  position: absolute;
+  top: -1px;
+  left: 18px;
+  width: min(440px, 64%);
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--amber-fill), color-mix(in srgb, var(--amber-fill) 45%, transparent) 55%, transparent);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--amber-fill) 80%, transparent));
+  transform-origin: 0 50%;
+  opacity: 0;
+  transition: opacity var(--t-slow) var(--ease-out);
+  pointer-events: none;
+}
+.v-live .live-readout.has-plate .readout-streak { opacity: 1; }
 .v-live .readout-head, .v-live .log-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.v-live .readout-head h2, .v-live .log-head h2 { font-size: 17px; }
-.v-live .readout-count, .v-live .log-count {
+.v-live .readout-head h2, .v-live .log-head h2 { font-size: 20px; }
+.v-live .readout-count {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 14px;
   color: var(--fog);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+/* the overlay's key: amber for a plate read, dashed xenon for one still being read */
+.v-live .count-sure, .v-live .count-reading { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.v-live .count-sure::before, .v-live .count-reading::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 8px;
+  border: 1.5px solid var(--amber); /* --amber, not the fill: 3:1 on a daylight panel too */
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber-fill) 22%, transparent);
+  box-shadow: 0 0 6px -1px color-mix(in srgb, var(--amber-fill) 70%, transparent);
+}
+.v-live .count-reading::before { border: 1.5px dashed var(--xenon); background: none; box-shadow: none; }
 .v-live .readout-body {
   container-type: inline-size;
   display: flex;
@@ -124,26 +335,104 @@
 @container (min-width: 560px) {
   .v-live .readout-body .plate.lg { --fs: clamp(56px, calc(58cqi / (var(--n) * .56 + .8)), 92px); }
 }
-.v-live .readout-facts { flex: 1 1 240px; display: grid; gap: 10px; min-width: 0; }
+.v-live .readout-facts { flex: 1 1 240px; display: grid; gap: 12px; min-width: 0; }
 .v-live .readout-badges { display: flex; flex-wrap: wrap; gap: 6px; }
-.v-live .readout-facts dl.pairs { flex-direction: column; gap: 4px; }
-.v-live .readout-facts dl.pairs dt { min-width: 84px; }
-.v-live .readout-empty { color: var(--fog); }
+.v-live .readout-facts dl.pairs { flex-direction: column; gap: 6px; }
+.v-live .readout-facts dl.pairs dt { min-width: 88px; }
 /* what the camera read, when it differs from the plate shown (a match to your list) */
 .v-live .readout-read { font: 600 17px/1.3 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 .v-live .badge .icon { width: 14px; height: 14px; }
 
+/* no plate yet: its outline waits where it will land (xenon while one is being read) */
+.v-live .readout-empty {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 24px;
+  color: var(--fog);
+}
+.v-live .ghost-plate {
+  --g: color-mix(in srgb, var(--fog) 42%, transparent);
+  position: relative;
+  display: block;
+  flex: none;
+  width: min(280px, 100%);
+  aspect-ratio: 280 / 104;
+  border: 1.5px dashed var(--g);
+  border-radius: 12px;
+}
+.v-live .readout-empty[data-tone="reading"] .ghost-plate { --g: color-mix(in srgb, var(--xenon) 65%, transparent); }
+.v-live .ghost-rivet {
+  position: absolute;
+  top: 11%;
+  left: 22%;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--g);
+  border-radius: 50%;
+}
+.v-live .ghost-rivet + .ghost-rivet { left: auto; right: 22%; }
+.v-live .ghost-ticks {
+  position: absolute;
+  left: 11%;
+  right: 11%;
+  bottom: 17%;
+  height: 3px;
+  background: repeating-linear-gradient(90deg, var(--g) 0 26px, transparent 26px 36px);
+  border-radius: 2px;
+}
+
 /* ---- the session log ---- */
-.v-live .live-log { display: grid; gap: 8px; align-content: start; }
-.v-live .log-empty { color: var(--fog); padding: 8px 0 4px; }
+.v-live .live-log { display: grid; gap: 10px; align-content: start; }
+/* the count: a dusk "data" pill whose digits roll on as plates arrive */
+.v-live .log-count {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dusk) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dusk) 22%, transparent);
+  color: color-mix(in srgb, var(--dusk) 70%, var(--ink));
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.v-live .log-count:empty { display: none; }
+.v-live .log-empty { display: grid; gap: 14px; padding: 4px 0 6px; }
+.v-live .log-empty p { color: var(--fog); }
+/* three open slots, fading down the list, where the rows will arrive: outlines only */
+.v-live .log-ghost { display: grid; }
+.v-live .ghost-row {
+  --g: color-mix(in srgb, var(--fog) 34%, transparent);
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+}
+.v-live .ghost-row + .ghost-row { border-top: 1px solid var(--line); }
+.v-live .ghost-row:nth-child(2) { opacity: .55; }
+.v-live .ghost-row:nth-child(3) { opacity: .25; }
+.v-live .ghost-crop, .v-live .ghost-chip {
+  display: block;
+  border: 1.5px dashed var(--g);
+  border-radius: 8px;
+}
+.v-live .ghost-crop { height: 44px; }
+.v-live .ghost-chip { width: 104px; height: 30px; border-radius: 5px; }
+.v-live .ghost-time { display: block; width: 44px; height: 2px; border-radius: 1px; background: var(--g); }
+
 .v-live .log-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .v-live .log-item {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr) auto;
   grid-template-areas: "crop chip time" "crop badges badges";
   align-items: center;
-  gap: 6px 12px;
-  padding: 10px 0;
+  gap: 6px 14px;
+  padding: 12px 0;
 }
 .v-live .log-item + .log-item { border-top: 1px solid var(--line); }
 .v-live .log-crop {
@@ -152,9 +441,11 @@
   place-items: center;
   width: 88px;
   height: 44px;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--road-3);
   object-fit: cover;
+  outline: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  outline-offset: -1px;
 }
 .v-live .log-crop.none { color: var(--fog); font-size: 13px; }
 .v-live .log-chip { grid-area: chip; min-width: 0; }
@@ -165,8 +456,12 @@
   .v-live .live-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .v-live .live-cam { grid-column: 1 / -1; }
   .v-live .live-status { font-size: 13px; line-height: 1.35; }
-  .v-live .live-message { padding: 20px; }
-  .v-live .live-message-icon { width: 36px; height: 36px; margin-bottom: 2px; }
-  .v-live .live-message h2 { font-size: 17px; }
+  .v-live .live-stage { border-radius: 14px; }
+  .v-live .live-message { padding: 26px 20px 28px; }
+  .v-live .live-message .empty-art { zoom: 1; }
+  .v-live .live-message .empty h2 { font-size: 21px; }
+  .v-live .live-stage { --vf-inset: 10px; }
+  .v-live .vf-rec { top: 18px; left: 20px; padding: 4px 10px 4px 8px; font-size: 13px; }
   .v-live .readout-body { min-height: 96px; }
+  .v-live .ghost-plate { width: min(220px, 100%); }
 }
