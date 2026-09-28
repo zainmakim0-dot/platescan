@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Motion demo · platescan</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script>
+  try {
+    var t = localStorage.getItem('platescan.theme');
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  } catch (e) { /* storage blocked: follow the system */ }
+</script>
+<style>
+  /* Review page for the Night drive foundation (Task 1). It may be deleted in Task 8. */
+  body { display: block; }
+  .demo { display: grid; gap: 20px; max-width: 1240px; margin: 0 auto; padding: 24px 24px 120px; }
+  .demo-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+  .demo-top h1 { position: relative; flex: 1; min-width: 12ch; padding-bottom: 8px; font-size: 34px; font-weight: 700; }
+  .demo-top h1::after {
+    content: ""; position: absolute; left: 1px; bottom: 1px; width: 56px; height: 3px; border-radius: 2px;
+    background: linear-gradient(90deg, var(--amber-fill), transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--amber-fill) 55%, transparent);
+    transform-origin: 0 50%;
+  }
+  .demo-top h1.is-new::after { animation: streak-in 700ms var(--ease-out) both; }
+  .demo-grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 1000px) { .demo-grid.two { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); } }
+  .demo h2 { margin-bottom: 4px; }
+  .demo .lede { color: var(--fog); font-size: 13px; margin-bottom: 14px; }
+  .shot { position: relative; overflow: hidden; border-radius: 12px; background: var(--road-3); }
+  .shot img { display: block; width: 100%; height: auto; }
+  .box {
+    position: absolute; border-radius: 3px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--beam) 45%, transparent);
+    --lock-color: var(--beam);
+  }
+  .box.is-listed { --lock-color: #2FD07F; box-shadow: 0 0 0 1px rgba(47, 208, 127, .5); }
+  .box-num {
+    position: absolute; left: -2px; top: -22px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 5px;
+    background: var(--lock-color); color: #051018; font: 700 12px/18px var(--font-display); text-align: center;
+  }
+  .read-rows .row { grid-template-columns: 22px 88px minmax(0, 1fr); }
+  .read-rows .n { color: var(--fog); font: 600 17px/1 var(--font-display); text-align: center; }
+  .read-rows .crop { width: 88px; height: 40px; border-radius: 6px; object-fit: cover; background: var(--road-3); }
+  .read-rows .what { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+  .counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; overflow: hidden; }
+  .count-cell { display: grid; gap: 4px; padding: 18px 22px 20px; }
+  .count-cell + .count-cell { border-left: 1px solid var(--line); }
+  .count-cell dt { color: var(--fog); font-size: 13px; }
+  .count-cell dd { margin: 0; font: 700 44px/1 var(--font-display); font-variant-numeric: tabular-nums; }
+  .count-cell.is-hot dd { color: var(--stop-text); text-shadow: 0 0 18px color-mix(in srgb, var(--stop) 60%, transparent); }
+  @media (max-width: 700px) {
+    .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .count-cell:nth-child(3) { border-left: 0; }
+    .count-cell:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .count-cell dd { font-size: 36px; }
+  }
+  .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+  .stack { display: grid; gap: 14px; }
+  .demo .field { max-width: 360px; }
+  .demo-banner { position: relative; inset: auto; width: auto; z-index: 0; }
+  .route-box { min-height: 140px; }
+  .route-page { display: grid; gap: 8px; }
+  canvas.lock-canvas { width: 100%; max-width: 360px; height: auto; border-radius: 12px; background: var(--road-3); }
+  .sr-note { color: var(--fog); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="atmos" aria-hidden="true"><i class="glow glow-amber"></i><i class="glow glow-xenon"></i><i class="glow glow-dusk"></i></div>
+<main class="demo" id="demo">
+  <div class="demo-top">
+    <h1 id="demo-title">Motion demo</h1>
+    <span id="theme-slot"></span>
+    <button class="btn primary" type="button" id="replay">Replay everything</button>
+  </div>
+</main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module">
+import { h, svg, icon, readChip, plateChip, emptyState, toast, dialog, segmented, pairs, listBadge, alertBadge } from '/static/js/ui.js';
+import {
+  reveal, countUp, flipIn, glint, scanSweep, lockOn, pulse, routeTransition, readSequence, headlight,
+  drawLockBrackets, lockOnAt, reducedMotion,
+} from '/static/js/motion.js';
+
+const demo = document.getElementById('demo');
+const title = document.getElementById('demo-title');
+const section = (heading, lede, ...kids) => h('section', { class: 'panel', 'data-reveal': '' },
+  h('h2', null, heading), lede ? h('p', { class: 'lede' }, lede) : null, ...kids);
+
+// ---- theme: a segmented control with the sliding pill -----------------------------------
+let stored = 'system';
+try { stored = localStorage.getItem('platescan.theme') || 'system'; } catch { /* blocked */ }
+document.getElementById('theme-slot').append(segmented({
+  label: 'Theme', value: stored,
+  options: [{ value: 'dark', label: 'Night' }, { value: 'light', label: 'Daylight' }, { value: 'system', label: 'System' }],
+  onChange: v => {
+    const go = () => { if (v === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v; };
+    try { localStorage.setItem('platescan.theme', v); } catch { /* blocked */ }
+    if (document.startViewTransition && !reducedMotion()) document.startViewTransition(go); else go();
+  },
+}));
+
+// ---- the read: sweep, lock on, rows with flipping plates, badges last -------------------
+const shot = h('div', { class: 'shot' });
+const rowsBox = h('div', { class: 'rows read-rows' });
+const readBtn = h('button', { class: 'btn', type: 'button' }, icon('scan'), 'Read again');
+const readPanel = section('The read', 'Scan sweep while the server reads (1.2 s here), boxes lock on left to right, rows rise with their plates flipping, badges pop last.',
+  h('div', { class: 'stack' }, shot, rowsBox, h('div', { class: 'actions' }, readBtn)));
+
+async function loadPhoto() {
+  try {
+    const r = await fetch('/api/events?limit=60').then(x => x.json());
+    // A photo scan saves one frame per plate, all of the same photo: use the largest group
+    // of photo reads of one image size and draw every box on the first frame.
+    const photo = (r.items || []).filter(ev => ev.source === 'photo' && ev.box && ev.image_w);
+    const byImage = new Map();
+    for (const ev of photo) {
+      const k = `${ev.image_w}x${ev.image_h}`;
+      if (!byImage.has(k)) byImage.set(k, []);
+      byImage.get(k).push(ev);
+    }
+    const best = [...byImage.values()].sort((a, b) => b.length - a.length)[0] || [];
+    return best;
+  } catch { return []; }
+}
+
+let reads = [];
+function buildRead() {
+  shot.replaceChildren();
+  rowsBox.replaceChildren();
+  if (!reads.length) { shot.append(emptyState({ title: 'Nothing read yet', body: 'Seed the dev server to see the read.', level: 3 })); return { boxes: [], rows: [] }; }
+  const ev0 = reads[0];
+  shot.style.aspectRatio = `${ev0.image_w} / ${ev0.image_h}`;
+  shot.append(h('img', { src: ev0.frame_url, alt: 'The scanned photo' }));
+  const sorted = [...reads].sort((a, b) => a.box[0] - b.box[0]);
+  const boxes = sorted.map((ev, i) => {
+    const [x1, y1, x2, y2] = ev.box;
+    const b = h('div', {
+      class: ['box', ev.match_kind === 'exact' && 'is-listed'],
+      style: {
+        left: `${(x1 / ev.image_w) * 100}%`, top: `${(y1 / ev.image_h) * 100}%`,
+        width: `${((x2 - x1) / ev.image_w) * 100}%`, height: `${((y2 - y1) / ev.image_h) * 100}%`,
+      },
+    }, h('span', { class: 'box-num' }, String(i + 1)));
+    shot.append(b);
+    return b;
+  });
+  const rows = sorted.slice(0, 4).map((ev, i) => h('div', { class: 'row' },
+    h('span', { class: 'n' }, String(i + 1)),
+    h('img', { class: 'crop', src: ev.crop_url, alt: '' }),
+    h('div', { class: 'what' },
+      readChip({ display: ev.display, read: ev.read, chars: ev.chars, match: ev.match_kind, size: 'md' }),
+      pairs([['Confidence', `${Math.round(ev.confidence * 100)}%`]]),
+      h('span', { class: 'badges' }, listBadge(ev.match_kind, ev.display, ev.read),
+        i === 1 ? alertBadge({ reason: 'watchlist', label: 'Stolen' }) : null))));
+  rowsBox.append(...rows);
+  return { boxes, rows };
+}
+
+async function playRead() {
+  readBtn.disabled = true;
+  const { boxes, rows } = buildRead();
+  for (const b of boxes) b.style.opacity = '0';
+  rowsBox.style.visibility = 'hidden';
+  const sweep = scanSweep(shot, { duration: 1400 });
+  await new Promise(r => { setTimeout(r, 1200); }); // the server reading
+  await sweep.stop();
+  for (const b of boxes) b.style.opacity = '';
+  rowsBox.style.visibility = '';
+  await readSequence({ boxes, rows });
+  readBtn.disabled = false;
+}
+readBtn.addEventListener('click', playRead);
+
+// ---- counts ----------------------------------------------------------------------------
+const COUNTS = [['Plates read', 1284], ['Different plates', 312], ['On your list', 207], ['Open alerts', 3]];
+const countEls = COUNTS.map(([, n]) => h('dd', { class: 'num' }, n.toLocaleString()));
+const countsPanel = h('section', { class: 'panel', 'data-reveal': '' },
+  h('h2', { class: 'sr-only' }, 'Counts'),
+  h('dl', { class: 'counts', style: { margin: 0 } }, COUNTS.map(([label, n], i) =>
+    h('div', { class: ['count-cell', label === 'Open alerts' && n > 0 && 'is-hot'] }, h('dt', null, label), countEls[i]))));
+const playCounts = () => COUNTS.forEach(([, n], i) => countUp(countEls[i], n, { delay: i * 80 }));
+
+// ---- plates ----------------------------------------------------------------------------
+const chips = [
+  readChip({ display: 'AXJL-595', read: 'AXJL555', chars: [1, 1, .99, .98, .99, .7, .99], size: 'sm' }),
+  readChip({ display: 'BEPC-330', chars: [1, 1, .9, 1, .99, .98, 1], size: 'md' }),
+  plateChip({ display: 'LVJY-164', chars: [1, .99, 1, 1, .6, .98, 1], size: 'lg' }),
+];
+const flipAll = () => chips.forEach((c, i) => flipIn(c, { delay: i * 180, glint: i === 2 }));
+const platesPanel = section('Plates', 'flipIn: split-flap characters, then the ticks draw like lane lines. glint: the retroreflective sweep (hover or focus a link chip too).',
+  h('div', { class: 'strip' }, chips, plateChip({ display: 'RHNP-855', size: 'md', href: '#' })),
+  h('div', { class: 'actions', style: { marginTop: '16px' } },
+    h('button', { class: 'btn', type: 'button', onClick: flipAll }, 'Flip in'),
+    h('button', { class: 'btn ghost', type: 'button', onClick: () => chips.forEach((c, i) => glint(c, { delay: i * 120 })) }, 'Glint')));
+
+// ---- components ------------------------------------------------------------------------
+const alertRow = h('span', { class: 'badge stop' }, 'Alert');
+const banner = h('div', { class: 'alert-banner demo-banner', role: 'group', 'aria-label': 'Alert banner sample' },
+  h('span', { class: 'alert-beacon', 'aria-hidden': 'true' }),
+  h('span', { class: 'alert-icon' }, icon('bell')),
+  h('div', { class: 'alert-body' },
+    h('div', { class: 'alert-head' }, plateChip({ display: 'LVJY-164', size: 'sm' }), h('strong', { class: 'alert-label' }, 'Stolen')),
+    pairs([['Camera', 'Driveway'], ['Seen', 'now']])),
+  h('div', { class: 'alert-actions' }, h('button', { class: 'btn sm primary', type: 'button' }, 'Open plate'),
+    h('button', { class: 'btn sm', type: 'button' }, 'Dismiss')));
+const ring = () => {
+  banner.classList.remove('pulse', 'drop'); void banner.offsetWidth; banner.classList.add('pulse', 'drop');
+};
+const possible = () => { banner.classList.toggle('is-possible'); ring(); };
+const componentsPanel = section('Components', 'Buttons, fields, switch, segmented control, badges, status dots, toasts, a dialog and the alert banner.',
+  h('div', { class: 'stack' },
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn primary', type: 'button' }, icon('scan'), 'Scan photo'),
+      h('button', { class: 'btn', type: 'button' }, 'Add camera'),
+      h('button', { class: 'btn ghost', type: 'button' }, 'Cancel'),
+      h('button', { class: 'btn danger', type: 'button' }, icon('trash'), 'Delete'),
+      h('button', { class: 'btn', type: 'button', disabled: true }, 'Disabled')),
+    h('div', { class: 'strip' },
+      h('div', { class: 'field', style: { flex: '1 1 240px' } }, h('label', { for: 'demo-label' }, 'Label'),
+        h('input', { id: 'demo-label', type: 'text', placeholder: 'Who it is, like Neighbour’s van' })),
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', role: 'switch', checked: true }), h('span', null, 'Also alert on lookalike reads')),
+      segmented({ label: 'Range', value: 'today', options: [{ value: 'today', label: 'Today' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] })),
+    h('div', { class: 'badges' },
+      h('span', { class: 'badge go' }, 'On your list'), h('span', { class: 'badge amber' }, 'Possible match'),
+      alertRow, h('span', { class: 'badge xenon live' }, 'Live'), h('span', { class: 'badge dusk' }, 'Video'),
+      h('span', { class: 'badge fog' }, 'Not on your list'), alertBadge({ reason: 'watchlist', label: 'Stolen' })),
+    h('div', { class: 'strip' },
+      h('span', { class: 'conn', 'data-state': 'live' }, h('span', { class: 'dot' }), 'Live'),
+      h('span', { class: 'conn' }, h('span', { class: 'dot go pulse' }), 'Watching'),
+      h('span', { class: 'conn', 'data-state': 'reconnecting' }, h('span', { class: 'dot' }), 'Reconnecting…')),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sm', type: 'button', onClick: () => toast('Saved AXJL-595', { kind: 'ok' }) }, 'Toast: saved'),
+      h('button', { class: 'btn sm', type: 'button', onClick: () => toast('The note did not save: Note is too long.', { kind: 'error' }) }, 'Toast: error'),
+      h('button', { class: 'btn sm', type: 'button', onClick: () => toast('Camera lot is watching again.') }, 'Toast: info'),
+      h('button', { class: 'btn sm', type: 'button', onClick: () => dialog({ title: 'Watch AXJL-595', body: 'You get an alert every time a scan or a camera reads this plate.', actions: [{ label: 'Cancel', kind: 'ghost' }, { label: 'Watch this plate', kind: 'primary', icon: 'watch' }] }) }, 'Dialog'),
+      h('button', { class: 'btn sm', type: 'button', onClick: () => pulse(alertRow) }, 'Pulse a badge')),
+    banner,
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sm', type: 'button', onClick: ring }, 'Alert arrives'),
+      h('button', { class: 'btn sm ghost', type: 'button', onClick: possible }, 'Toggle possible match'))));
+
+// ---- lists: reveal, headlight, pulse ---------------------------------------------------
+const PLATES = ['DSMM-012', 'RCKW-386', 'LXZV-892', 'MXHR-133', 'RJRH-958', 'AXJL-555'];
+let k = 0;
+const listRow = display => h('a', { class: 'row', href: '#', 'data-reveal': '' },
+  plateChip({ display, size: 'sm' }), h('span', { class: 'badge go' }, 'On your list'),
+  h('span', { class: 'muted' }, 'Camera lot'), h('span', { class: 'meta' }, 'now'));
+const list = h('div', { class: 'rows' }, PLATES.slice(0, 3).map(listRow));
+const table = h('div', { class: 'table-wrap', style: { maxHeight: '260px' } }, h('table', { class: 'table' },
+  h('thead', null, h('tr', null, h('th', null, 'Plate'), h('th', null, 'When'), h('th', { class: 'num' }, 'Confidence'))),
+  h('tbody', null, PLATES.map((p, i) => h('tr', null, h('td', null, plateChip({ display: p, size: 'sm' })), h('td', null, `${4 + i}:1${i} PM`), h('td', { class: 'num' }, `${99 - i}%`))))));
+const listsPanel = section('Lists', 'reveal on newly inserted rows, a headlight sweep over the newest, pulse on a row that needs a look.',
+  h('div', { class: 'stack' }, list,
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sm', type: 'button', onClick: () => {
+        const row = listRow(PLATES[(3 + k++) % PLATES.length]);
+        list.prepend(row);
+        reveal(row, null).then(() => headlight(row));
+        flipIn(row.querySelector('.plate'));
+      } }, 'A new read arrives'),
+      h('button', { class: 'btn sm', type: 'button', onClick: () => pulse(table.querySelector('tbody tr')) }, 'Pulse a table row')),
+    table));
+
+// ---- empty states ----------------------------------------------------------------------
+const emptyPanel = section('Empty states', 'The road runs on toward what the page is waiting for; an error is a stopped road.',
+  h('div', { class: 'demo-grid two' },
+    emptyState({ icon: 'plates', title: 'Nothing read yet', body: 'Scan a photo or add a camera, and plates show up here.', action: { label: 'Scan a photo', href: '#', kind: 'primary', icon: 'scan' } }),
+    h('div', { class: 'stack' },
+      emptyState({ icon: 'camera', title: 'No cameras yet', level: 3, body: 'Add a camera to watch a driveway or a lot.' }),
+      emptyState({ icon: 'x', title: 'Sightings did not load', level: 3, body: 'The server did not answer. Reload to try again.' }))));
+
+// ---- route transition + canvas lock-on --------------------------------------------------
+const PAGES = [['Overview', 'Today on the road: 1,284 plates read.'], ['Plates', '22 sightings, newest first.'], ['Watchlist', '3 plates watched.']];
+let page = 0;
+const routeBox = h('div', { class: 'route-box' });
+const pageOf = ([t, body]) => h('div', { class: 'route-page' }, h('h3', null, t), h('p', { class: 'muted' }, body));
+routeBox.append(pageOf(PAGES[0]));
+const canvas = h('canvas', { class: 'lock-canvas', width: 720, height: 300, 'aria-label': 'Canvas lock-on sample', role: 'img' });
+function playCanvas() {
+  const ctx = canvas.getContext('2d');
+  const boxes = [[80, 120, 150, 50], [290, 130, 140, 46], [500, 110, 150, 52]];
+  const t0 = performance.now();
+  const frame = now => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    let done = true;
+    boxes.forEach(([x, y, w, hh], i) => {
+      const elapsed = now - t0 - i * 90;
+      if (elapsed < 0) { done = false; return; }
+      drawLockBrackets(ctx, x, y, w, hh, { elapsed, color: '#45D4FF', lineWidth: 3 });
+      const { pop, done: settled } = lockOnAt(elapsed);
+      if (!settled) done = false;
+      ctx.save();
+      ctx.translate(x + 12, y - 16);
+      ctx.scale(pop, pop);
+      ctx.fillStyle = '#45D4FF';
+      ctx.fillRect(-12, -12, 24, 24);
+      ctx.fillStyle = '#051018';
+      ctx.font = '700 16px "Barlow Condensed"';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), 0, 1);
+      ctx.restore();
+    });
+    if (!done) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+const routePanel = section('Route change and canvas lock-on', 'routeTransition: out 120 ms, in 240 ms. Canvas overlays draw the same lock-on with drawLockBrackets().',
+  h('div', { class: 'demo-grid two' },
+    h('div', { class: 'stack' }, h('div', { class: 'panel route-box-wrap' }, routeBox),
+      h('div', { class: 'actions' }, h('button', { class: 'btn sm', type: 'button', onClick: () => {
+        page = (page + 1) % PAGES.length;
+        routeTransition(routeBox, () => routeBox.replaceChildren(pageOf(PAGES[page])));
+      } }, 'Change page'))),
+    h('div', { class: 'stack' }, canvas, h('div', { class: 'actions' }, h('button', { class: 'btn sm', type: 'button', onClick: playCanvas }, 'Lock on')))));
+
+demo.append(countsPanel, h('div', { class: 'demo-grid two' }, readPanel, h('div', { class: 'stack' }, platesPanel, listsPanel)),
+  componentsPanel, emptyPanel, routePanel);
+
+function replay() {
+  title.classList.remove('is-new'); void title.offsetWidth; title.classList.add('is-new');
+  reveal(demo, '[data-reveal]', { again: true });
+  playCounts();
+  flipAll();
+  playRead();
+  playCanvas();
+}
+document.getElementById('replay').addEventListener('click', replay);
+reads = await loadPhoto();
+window.demoReplay = replay;
+replay();
+</script>
+</body>
+</html>

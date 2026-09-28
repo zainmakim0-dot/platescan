@@ -6,6 +6,7 @@
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
 import { get, send } from './api.js';
+import { reducedMotion, segPill } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Set as DOM properties (after children, so a <select> already has its options).
@@ -147,7 +148,8 @@ export function plateChip({ display, chars = [], size = 'md', href, title } = {}
   let k = 0;
   glyphs.forEach((ch, i) => {
     const sep = SEPARATORS.has(ch);
-    letters.push(h('span', sep ? { class: 'sep' } : null, ch));
+    // Explicit columns: motion.js flipIn() lays a blank card over a character's cell.
+    letters.push(h('span', { class: sep ? 'sep' : null, style: { gridColumn: String(i + 1) } }, ch));
     if (sep) return;
     const c = conf[k++];
     const known = typeof c === 'number' && Number.isFinite(c);
@@ -158,7 +160,9 @@ export function plateChip({ display, chars = [], size = 'md', href, title } = {}
   });
   const attrs = { class: `plate ${size}`, 'aria-label': `Plate ${text}`, title, style: { '--n': glyphs.length || 1 } };
   const kids = [h('span', { class: 'plate-text', 'aria-hidden': 'true' }, letters),
-    h('span', { class: 'ticks', 'aria-hidden': 'true' }, ticks)];
+    h('span', { class: 'ticks', 'aria-hidden': 'true' }, ticks),
+    // the retroreflective sheen: swept on hover and focus (app.css) and by motion.js glint()
+    h('span', { class: 'plate-sheen', 'aria-hidden': 'true' })];
   // A link chip gets an invisible 44 px hit area on touch screens (app.css): the rivets
   // already use the chip's ::before and ::after.
   if (href) return h('a', { ...attrs, href }, kids, h('span', { class: 'plate-hit', 'aria-hidden': 'true' }));
@@ -497,16 +501,51 @@ export function btn({ label, kind = '', icon: name, href, fn, attrs = {} } = {})
   return h('button', { type: 'button', class: cls, onClick: fn, ...attrs }, kids);
 }
 
+// The empty-state picture: a road at night running toward what the page is waiting for.
+// The lane dashes drift toward you (a compositor-only loop, still under reduced motion).
+// A plate outline waits at the end of the road for plates and reads; any other icon stands
+// on a sign there. An error ('x') is a stopped road in tail-light red.
+function roadArt(name, compact) {
+  const target = !name || name === 'plates'
+    ? svg('svg', { class: 'art-plate', viewBox: '0 0 48 28', width: 48, height: 28, 'aria-hidden': 'true', focusable: 'false' },
+      svg('rect', { x: 1.5, y: 1.5, width: 45, height: 25, rx: 4 }),
+      svg('circle', { cx: 10, cy: 7, r: 1.3 }), svg('circle', { cx: 38, cy: 7, r: 1.3 }),
+      svg('path', { d: 'M9.5 18.5h8M20.5 18.5h8M31.5 18.5h7' }))
+    : h('span', { class: 'art-sign' }, icon(name));
+  return h('span', {
+    class: ['empty-art', compact && 'is-compact'], 'data-tone': name === 'x' ? 'stop' : null, 'aria-hidden': 'true',
+  }, h('span', { class: 'art-road' }, h('span', { class: 'art-lane' })), target);
+}
+
 /** An empty state: a title, a sentence of direction, and up to a few actions
  *  ({label, href | fn, kind, icon}). `level` is the title's heading level: 2 on its own,
- *  3 inside a section that already has an h2. */
-export function emptyState({ title, body, action, icon: name, level = 2 } = {}) {
+ *  3 inside a section that already has an h2. `icon` picks the picture: the road leads to a
+ *  plate outline ('plates' or none), to the icon on a sign, or stops in red ('x').
+ *  `art: false` shows the plain icon tile instead. */
+export function emptyState({ title, body, action, icon: name, level = 2, art = true } = {}) {
   const actions = [action].flat().filter(Boolean);
   return h('section', { class: 'empty' },
-    name ? h('span', { class: 'empty-icon', 'aria-hidden': 'true' }, icon(name)) : null,
+    art ? roadArt(name, level === 3)
+      : name ? h('span', { class: 'empty-icon', 'aria-hidden': 'true' }, icon(name)) : null,
     title ? h(`h${level === 3 ? 3 : 2}`, null, title) : null,
     body ? (body instanceof Node || Array.isArray(body) ? body : h('p', null, body)) : null,
     actions.length ? h('div', { class: 'actions' }, actions.map(a => btn(a))) : null);
+}
+
+/** A segmented control: one choice of a few, as native radios with a pill that slides to
+ *  the checked one (motion.js segPill). Arrow keys move between options as usual.
+ *    segmented({label: 'Time range', options: [{value: 'today', label: 'Today'}, ...],
+ *               value: 'today', onChange: v => ...}) -> <fieldset class="seg"> */
+export function segmented({ name, label, options = [], value, onChange, className = '' } = {}) {
+  const group = uid(name || 'seg');
+  const el = h('fieldset', { class: ['seg', className] },
+    h('legend', { class: 'sr-only' }, label || ''),
+    options.map(o => h('label', { class: 'seg-item' },
+      h('input', { type: 'radio', name: group, value: String(o.value), checked: String(o.value) === String(value) }),
+      h('span', null, o.label))));
+  if (onChange) el.addEventListener('change', e => { if (e.target.checked) onChange(e.target.value, e); });
+  segPill(el); // placed once the control has a size (a ResizeObserver)
+  return el;
 }
 
 let uidCounter = 0;
@@ -623,7 +662,15 @@ const TOAST_LIMIT = 4;
 export function toast(message, { kind = 'info', action, timeout = 5000 } = {}) {
   const box = document.getElementById('toasts');
   let timer = null;
-  const close = () => { clearTimeout(timer); el.remove(); };
+  // It slides in from the bottom right (app.css) and slips out to the right.
+  const close = () => {
+    clearTimeout(timer);
+    if (!el.isConnected || el.classList.contains('is-leaving') || reducedMotion() || !el.animate) { el.remove(); return; }
+    el.classList.add('is-leaving');
+    const out = el.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(28px) scale(.97)' }],
+      { duration: 180, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+    out.finished.then(() => el.remove(), () => el.remove());
+  };
   const el = h('div', { class: `toast ${kind}` },
     TOAST_ICONS[kind] ? h('span', { class: 'toast-icon' }, icon(TOAST_ICONS[kind])) : null,
     h('p', { class: 'toast-msg' }, message),

@@ -8,6 +8,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/static/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/barlow-condensed-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/css/overview.css">
 <link rel="stylesheet" href="/static/css/scan.css">
@@ -25,6 +26,8 @@
 </script>
 </head>
 <body>
+<!-- the night road behind everything: streetlight, headlights, dusk, and film grain -->
+<div class="atmos" aria-hidden="true"><i class="glow glow-amber"></i><i class="glow glow-xenon"></i><i class="glow glow-dusk"></i></div>
 <a class="skip" href="#view">Skip to content</a>
 
 <nav class="rail" aria-label="Main">
@@ -38,6 +41,7 @@
     <li><a href="/watchlist" data-route="watchlist"><span data-icon="watch"></span>Watchlist<span class="count" data-alert-count hidden></span></a></li>
     <li><a href="/settings" data-route="settings"><span data-icon="settings"></span>Settings</a></li>
   </ul>
+  <span class="nav-lane" aria-hidden="true" hidden></span>
   <p class="conn" id="conn" data-conn data-state="connecting"><span class="dot"></span><span class="conn-label">Connecting…</span></p>
 </nav>
 
@@ -53,6 +57,7 @@
 <main id="view" tabindex="-1" aria-labelledby="title"></main>
 
 <nav class="tabs" aria-label="Main">
+  <span class="tabs-lane" aria-hidden="true" hidden></span>
   <a href="/" data-route="overview"><span class="tab-icon" data-icon="overview"></span>Overview</a>
   <a href="/scan" data-route="scan"><span class="tab-icon" data-icon="scan"></span>Scan</a>
   <a href="/cameras" data-route="cameras"><span class="tab-icon" data-icon="camera"></span>Cameras</a>

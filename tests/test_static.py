@@ -23,7 +23,7 @@ def test_shell_references_local_assets_only():
 
 
 def test_every_asset_exists():
-    files = ["app.css", "favicon.svg", "js/app.js", "js/api.js", "js/ui.js"]
+    files = ["app.css", "favicon.svg", "js/app.js", "js/api.js", "js/ui.js", "js/motion.js"]
     files += [f"js/views/{v}.js" for v in VIEWS]
     for rel in files:
         p = STATIC / rel
@@ -34,6 +34,18 @@ def test_views_export_mount():
     for v in VIEWS:
         src = (STATIC / "js" / "views" / f"{v}.js").read_text()
         assert re.search(r"export\s+function\s+mount\s*\(", src), v
+
+
+MOTION_HELPERS = ("reveal", "countUp", "flipIn", "glint", "scanSweep", "lockOn", "pulse", "routeTransition")
+
+
+def test_motion_exports_the_helpers():
+    src = (STATIC / "js" / "motion.js").read_text()
+    for name in MOTION_HELPERS:
+        assert re.search(rf"export\s+(async\s+)?function\s+{name}\s*\(", src), name
+    # every helper respects reduced motion, and the shell uses the route transition
+    assert "prefers-reduced-motion" in src
+    assert "routeTransition" in (STATIC / "js" / "app.js").read_text()
 
 
 def test_fonts_are_vendored_with_licence():
@@ -58,3 +70,26 @@ def test_no_innerhtml_in_app_code():
         text = js.read_text()
         for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             assert banned not in text, (js.name, banned)
+
+
+def _declarations(css: str, selector: str) -> list[str]:
+    start = css.index(selector)
+    body = css[css.index("{", start) + 1:css.index("}", start)]
+    return [d.strip() for d in body.split(";") if d.strip()]
+
+
+def test_daylight_tokens_match_in_both_blocks():
+    # Daylight is defined twice (the system preference, and the toggle's data-theme); they
+    # must never drift apart.
+    css = (STATIC / "app.css").read_text()
+    assert _declarations(css, ':root:not([data-theme="dark"])') == _declarations(css, ':root[data-theme="light"]')
+
+
+def test_colour_contrast_meets_targets(capsys):
+    import importlib.util
+
+    path = Path(__file__).parent.parent / "scripts" / "check_contrast.py"
+    spec = importlib.util.spec_from_file_location("check_contrast", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main() == 0, capsys.readouterr().out

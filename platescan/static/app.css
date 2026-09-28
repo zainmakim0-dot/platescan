@@ -1,6 +1,9 @@
-/* platescan: design tokens and components.
-   Night road (dark, default) and daylight (light) themes. The plate chip is the one bold
-   element; everything around it stays quiet. */
+/* platescan: "Night drive" design tokens and shared components.
+   The world is a road at night. Colour comes from road light (sodium streetlight amber,
+   xenon headlights, tail-light red, highway-sign green, dusk violet) and motion comes from
+   what the camera does. Night (dark) is the default theme; daylight is the light one.
+   Motion helpers live in js/motion.js; their CSS parts are at the end of this file.
+   Views own their styles in css/<view>.css and build on the classes here. */
 
 /* ---- fonts (vendored, OFL; see fonts/OFL.txt) ---- */
 @font-face { font-family: "Barlow"; src: url("/static/fonts/barlow-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
@@ -8,99 +11,149 @@
 @font-face { font-family: "Barlow Condensed"; src: url("/static/fonts/barlow-condensed-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
 @font-face { font-family: "Barlow Condensed"; src: url("/static/fonts/barlow-condensed-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
 
-/* ---- tokens ---- */
+/* ---- tokens ----
+   Base colours are the spec's table, exactly. The *-text colours are for text in that tone:
+   each reaches 4.5:1 on --road, --road-2 and --road-3 and on glass panels over the
+   brightest part of the atmosphere (the ratios are in the Task 1 report). --line is for
+   decorative borders; --line-strong (3:1) outlines controls that must be seen to be used. */
 :root {
   color-scheme: dark;
-  --road: #1a2029;
-  --road-2: #212a35;
-  --road-3: #2a3542;
-  --line: #334152;
-  --ink: #dde2e9;
-  --fog: #8e99a8;
-  --plate: #f2eee0;
-  --plate-ink: #1f3b8f;
-  --amber: #f2b33d;
-  --amber-fill: #f2b33d;
-  --amber-ink: #1a1405;
-  /* amber as text (the * and ? in a watch pattern): 4.5:1 on panels in both themes */
+  --road: #0B1026;
+  --road-2: #131A3A;
+  --road-3: #1B2450;
+  --line: #2A3566;
+  --ink: #E9EDFB;
+  --fog: #9AA6CF;
+  --amber: #FFB224;
+  --amber-fill: #FFB224;
+  --amber-ink: #1F1400;
+  --go: #2FD07F;
+  --stop: #FF4D6A;
+  --xenon: #45D4FF;
+  --dusk: #8B6CFF;
+  --plate: #F4F0E2;
+  --plate-ink: #1F3B8F;
+
   --amber-text: var(--amber);
-  --go: #45c07a;
-  --stop: #ef5b5f;
-  --scrim: rgba(9, 12, 17, .62);
-  --emboss: rgba(0, 0, 0, .45);
+  --go-text: var(--go);
+  --stop-text: color-mix(in srgb, var(--stop) 90%, var(--ink));
+  --xenon-text: var(--xenon);
+  --dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));
+  --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
+
+  --glow-amber: 14%;
+  --glow-xenon: 13%;
+  --glow-dusk: 9%;
+  --grain: .04;
+  --hi: rgba(255, 255, 255, .07);           /* the top inner highlight of glass */
+  --scrim: rgba(4, 6, 18, .6);
+  --emboss: rgba(0, 0, 0, .55);
+  --plate-drop: 0 3px 10px -3px rgba(0, 0, 0, .7);
+  --shadow-dialog: 0 28px 70px -12px rgba(0, 0, 0, .7), 0 0 0 1px rgba(255, 255, 255, .03);
+  --shadow-float: 0 18px 40px -16px rgba(0, 0, 0, .8);
+
+  /* the scan beam and lock-on brackets sit over photos, so they stay headlight bright */
+  --beam: #45D4FF;
+  --beam-core: #D4F6FF;
 
   --font-body: "Barlow", "Helvetica Neue", Arial, system-ui, sans-serif;
   --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
-  --tint: color-mix(in srgb, var(--ink) 5%, transparent);
-  /* secondary text on raised surfaces (dialogs, sheet, banner) keeps 4.5:1 */
-  --fog-raised: color-mix(in srgb, var(--fog) 80%, var(--ink));
-  /* red text (danger buttons, field errors): the badge mix, 4.5:1 on every surface */
-  --stop-text: color-mix(in srgb, var(--stop) 60%, var(--ink));
-  --shadow-dialog: 0 20px 50px rgba(0, 0, 0, .35);
+  --tint: color-mix(in srgb, var(--ink) 6%, transparent);
+  --fog-raised: var(--fog);                 /* --fog already reaches 4.5:1 on raised surfaces */
+
+  --glass: color-mix(in srgb, var(--road-2) 88%, transparent);
+  --glass-3: color-mix(in srgb, var(--road-3) 92%, transparent);
+  --glass-bar: color-mix(in srgb, var(--road-2) 72%, transparent);
+  --blur: blur(12px) saturate(1.3);
+
+  /* motion (mirrored in js/motion.js) */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --t-fast: 160ms;
+  --t: 260ms;
+  --t-slow: 480ms;
+  --t-hero: 900ms;
+
   --rail-w: 208px;
   --tabs-h: 64px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --gutter: 24px;
 }
 
+/* daylight: the same road under a clear sky */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --road: #e4e7ea;
-    --road-2: #f3f4f6;
-    --road-3: #ffffff;
-    --line: #cdd3da;
-    --ink: #18202a;
-    --fog: #5a6573;
-    --amber: #a86f09;
-    --amber-text: color-mix(in srgb, var(--amber) 80%, var(--ink));
-    --go: #1f8a4c;
-    --stop: #c9383d;
-    --scrim: rgba(24, 32, 42, .38);
-    --emboss: rgba(24, 32, 42, .28);
+    --road: #F3F5FC;
+    --road-2: #FFFFFF;
+    --road-3: #F6F7FE;
+    --line: #DCE1F2;
+    --ink: #0F1533;
+    --fog: #505A80;
+    --amber: #9A5B00;
+    --go: #0B7D46;
+    --stop: #C8233F;
+    --xenon: #006FA8;
+    --dusk: #5B3FD6;
+    --amber-text: color-mix(in srgb, var(--amber) 92%, var(--ink));
+    --go-text: color-mix(in srgb, var(--go) 92%, var(--ink));
+    --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
+    --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
+    --dusk-text: var(--dusk);
+    --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
+    --glow-amber: 7%;
+    --glow-xenon: 6%;
+    --glow-dusk: 5%;
+    --grain: .05;
+    --hi: rgba(255, 255, 255, .95);
+    --scrim: rgba(15, 21, 51, .34);
+    --emboss: rgba(15, 21, 51, .28);
+    --plate-drop: 0 2px 6px -2px rgba(15, 21, 51, .3);
+    --shadow-dialog: 0 28px 70px -16px rgba(15, 21, 51, .35);
+    --shadow-float: 0 16px 36px -14px rgba(15, 21, 51, .28);
   }
 }
-
 :root[data-theme="light"] {
   color-scheme: light;
-  --road: #e4e7ea;
-  --road-2: #f3f4f6;
-  --road-3: #ffffff;
-  --line: #cdd3da;
-  --ink: #18202a;
-  --fog: #5a6573;
-  --amber: #a86f09;
-  --amber-text: color-mix(in srgb, var(--amber) 80%, var(--ink));
-  --go: #1f8a4c;
-  --stop: #c9383d;
-  --scrim: rgba(24, 32, 42, .38);
-  --emboss: rgba(24, 32, 42, .28);
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --road: #1a2029;
-  --road-2: #212a35;
-  --road-3: #2a3542;
-  --line: #334152;
-  --ink: #dde2e9;
-  --fog: #8e99a8;
-  --amber: #f2b33d;
-  --go: #45c07a;
-  --stop: #ef5b5f;
-  --scrim: rgba(9, 12, 17, .62);
-  --emboss: rgba(0, 0, 0, .45);
+  --road: #F3F5FC;
+  --road-2: #FFFFFF;
+  --road-3: #F6F7FE;
+  --line: #DCE1F2;
+  --ink: #0F1533;
+  --fog: #505A80;
+  --amber: #9A5B00;
+  --go: #0B7D46;
+  --stop: #C8233F;
+  --xenon: #006FA8;
+  --dusk: #5B3FD6;
+  --amber-text: color-mix(in srgb, var(--amber) 92%, var(--ink));
+  --go-text: color-mix(in srgb, var(--go) 92%, var(--ink));
+  --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
+  --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
+  --dusk-text: var(--dusk);
+  --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
+  --glow-amber: 7%;
+  --glow-xenon: 6%;
+  --glow-dusk: 5%;
+  --grain: .05;
+  --hi: rgba(255, 255, 255, .95);
+  --scrim: rgba(15, 21, 51, .34);
+  --emboss: rgba(15, 21, 51, .28);
+  --plate-drop: 0 2px 6px -2px rgba(15, 21, 51, .3);
+  --shadow-dialog: 0 28px 70px -16px rgba(15, 21, 51, .35);
+  --shadow-float: 0 16px 36px -14px rgba(15, 21, 51, .28);
 }
 
 /* ---- base ---- */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--road); }
+/* The page colour sits on <html>, so the fixed .atmos layer (z-index -1) paints over it
+   and the body stays transparent above both. */
 body {
   margin: 0;
   min-height: 100vh;
   min-height: 100dvh;
-  background: var(--road);
   color: var(--ink);
   font: 15px/1.5 var(--font-body);
   -webkit-font-smoothing: antialiased;
@@ -121,10 +174,10 @@ p { margin: 0; max-width: 72ch; }
 a { color: inherit; }
 a:not([class]) {
   color: var(--ink);
-  text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--xenon) 55%, transparent);
   text-underline-offset: 3px;
 }
-a:not([class]):hover { text-decoration-color: var(--amber); }
+a:not([class]):hover { color: var(--xenon-text); text-decoration-color: currentColor; }
 img, video, canvas { max-width: 100%; }
 /* In a table cell or a list row the column is sized by its content, so a percentage
    max-width has nothing to resolve against and collapses a thumbnail to 0 px. Images there
@@ -136,8 +189,9 @@ kbd {
   min-width: 20px;
   padding: 0 5px;
   border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 500 13px/18px var(--font-body);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font: 500 13px/17px var(--font-body);
   color: var(--fog);
   text-align: center;
 }
@@ -171,6 +225,78 @@ kbd {
 .skip:focus { transform: none; }
 .skip:focus-visible { outline-color: var(--ink); }
 
+/* ---- atmosphere: the night road behind everything ----
+   Three soft glows (streetlight bottom left, headlights top right, dusk in the middle)
+   drift over 60 to 90 s, transform only. The drift steps about three times a second: a
+   step is under half a pixel, too small to see on a glow this soft, and the glass panels
+   over it only re-blur on a step rather than every frame. */
+.atmos {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.glow {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  will-change: transform;
+}
+.glow-amber {
+  width: 96vmax; height: 96vmax;
+  left: -40vmax; bottom: -50vmax;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--amber-fill) var(--glow-amber), transparent) 0%,
+    color-mix(in srgb, var(--amber-fill) calc(var(--glow-amber) * .62), transparent) 28%,
+    color-mix(in srgb, var(--amber-fill) calc(var(--glow-amber) * .26), transparent) 56%,
+    transparent 100%);
+  animation: drift-amber 84s steps(260) infinite alternate;
+}
+.glow-xenon {
+  width: 90vmax; height: 90vmax;
+  right: -38vmax; top: -48vmax;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--xenon) var(--glow-xenon), transparent) 0%,
+    color-mix(in srgb, var(--xenon) calc(var(--glow-xenon) * .62), transparent) 28%,
+    color-mix(in srgb, var(--xenon) calc(var(--glow-xenon) * .26), transparent) 56%,
+    transparent 100%);
+  animation: drift-xenon 72s steps(220) infinite alternate;
+}
+.glow-dusk {
+  width: 76vmax; height: 56vmax;
+  left: 22vw; top: 18vh;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--dusk) var(--glow-dusk), transparent) 0%,
+    color-mix(in srgb, var(--dusk) calc(var(--glow-dusk) * .5), transparent) 45%,
+    transparent 100%);
+  animation: drift-dusk 90s steps(280) infinite alternate;
+}
+/* film grain: fractal noise, still, a few percent */
+.atmos::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: var(--grain);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+@keyframes drift-amber { to { transform: translate3d(7vmax, -5vmax, 0) scale(1.08); } }
+@keyframes drift-xenon { to { transform: translate3d(-6vmax, 6vmax, 0) scale(1.1); } }
+@keyframes drift-dusk { to { transform: translate3d(-8vw, 6vh, 0) scale(.92); } }
+
+/* ---- glass ----
+   Every surface is slightly translucent (--glass is --road-2 at 88%), so the atmosphere
+   reads through at the edges. The 12 px backdrop blur is only on surfaces that float over
+   content or stay put: the rail, the tab bar, toasts, the alert banner, and the dialog and
+   sheet backdrops. On panels and lists that scroll with the page it was measured to cost
+   frames (p50 21 ms against 16.7 ms while scrolling Cameras and Settings, headless) and,
+   over glows this soft, it changes nothing you can see. */
+.rail, .tabs, .toast, .alert-banner {
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+}
+
 /* ---- layout: phone first (tab bar), rail at 900px ---- */
 body {
   display: grid;
@@ -186,16 +312,41 @@ body {
   align-items: center;
   gap: 4px;
   width: 100%;
-  min-height: 56px;
+  min-height: 60px;
   padding: 8px 8px 0 16px;
 }
 .top h1 {
+  position: relative;
   flex: 1;
   min-width: 0;
-  font-size: 22px;
+  margin-top: 7px; /* matches the streak's room below, so the title stays centred */
+  padding-bottom: 7px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: .012em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* the amber streak under the title: a road marking caught in the streetlight. It draws in
+   on every route change (app.js adds .is-new). */
+.top h1::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  bottom: 1px;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--amber-fill), color-mix(in srgb, var(--amber-fill) 0%, transparent));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--amber-fill) 55%, transparent);
+  transform-origin: 0 50%;
+}
+.top h1.is-new::after { animation: streak-in 700ms var(--ease-out) both; }
+@keyframes streak-in {
+  from { transform: scaleX(0); opacity: 0; }
+  35% { opacity: 1; }
+  to { transform: scaleX(1); opacity: 1; }
 }
 #view {
   grid-area: main;
@@ -221,14 +372,17 @@ body {
     overflow-y: auto;
     padding: 18px 12px 12px;
     border-right: 1px solid var(--line);
+    background: var(--glass-bar);
+    box-shadow: inset -1px 0 0 var(--hi);
   }
   .top {
     max-width: calc(1240px + 2 * var(--gutter));
-    min-height: 76px;
+    min-height: 84px;
     gap: 8px;
-    padding: 20px var(--gutter) 4px;
+    padding: 22px var(--gutter) 4px;
   }
-  .top h1 { font-size: 30px; }
+  .top h1 { font-size: 34px; margin-top: 8px; padding-bottom: 8px; }
+  .top h1::after { width: 56px; }
   #view {
     max-width: calc(1240px + 2 * var(--gutter));
     padding: 20px var(--gutter) 48px;
@@ -242,15 +396,28 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 12px 22px;
+  padding: 4px 12px 24px;
   color: var(--ink);
-  font: 700 23px/1 var(--font-display);
+  font: 700 24px/1 var(--font-display);
   letter-spacing: .015em;
   text-decoration: none;
 }
-.wordmark img { width: 28px; height: 28px; flex: none; }
-.nav { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.wordmark img {
+  width: 28px; height: 28px; flex: none;
+  filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--amber-fill) 35%, transparent));
+}
+.nav { position: relative; list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+/* each page has a colour its icon lights up in */
+[data-route="overview"] { --hue: var(--dusk-text); }
+[data-route="scan"] { --hue: var(--amber-text); }
+[data-route="live"] { --hue: var(--xenon-text); }
+[data-route="cameras"] { --hue: var(--go-text); }
+[data-route="plates"] { --hue: var(--xenon-text); }
+[data-route="watchlist"] { --hue: var(--stop-text); }
+[data-route="settings"] { --hue: var(--ink); }
 .nav a, .sheet-nav a {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -261,10 +428,48 @@ body {
   font-weight: 500;
   text-decoration: none;
 }
+.nav a .icon, .sheet-nav a .icon { transition: transform var(--t) var(--ease-spring); }
 .nav a:hover, .sheet-nav a:hover { color: var(--ink); background: var(--tint); }
-.nav a[aria-current="page"], .sheet-nav a[aria-current="page"] { color: var(--ink); background: var(--road-3); }
-.nav a[aria-current="page"] .icon, .sheet-nav a[aria-current="page"] .icon { color: var(--amber); }
-.nav [data-icon], .sheet-nav [data-icon] { display: inline-flex; }
+.nav a:hover .icon, .sheet-nav a:hover .icon, .nav a:focus-visible .icon {
+  color: var(--hue, var(--amber));
+  transform: scale(1.1);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--amber)) 55%, transparent));
+}
+.nav a[aria-current="page"], .sheet-nav a[aria-current="page"] { color: var(--ink); }
+.nav a[aria-current="page"] .icon, .sheet-nav a[aria-current="page"] .icon {
+  color: var(--hue, var(--amber));
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--amber)) 50%, transparent));
+}
+/* Without the script's lane line, the current item keeps a lit background. */
+.rail:not(.has-lane) .nav a[aria-current="page"] { background: var(--road-3); }
+.sheet-nav a[aria-current="page"] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 16%, transparent), transparent 80%);
+  box-shadow: inset 3px 0 0 var(--amber-fill);
+}
+/* The amber lane line: one marker that slides (motion.js slideIndicator) from item to item
+   on a route change, casting its light across the current item. */
+.nav-lane {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 40px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 17%, transparent), color-mix(in srgb, var(--amber-fill) 4%, transparent) 60%, transparent);
+  pointer-events: none;
+  will-change: transform;
+}
+.nav-lane::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--amber-fill);
+  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--amber-fill) 80%, transparent), 0 0 20px 2px color-mix(in srgb, var(--amber-fill) 40%, transparent);
+}
 .count {
   display: inline-flex;
   align-items: center;
@@ -274,8 +479,9 @@ body {
   margin-left: auto;
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--stop) 80%, #000);
+  background: color-mix(in srgb, var(--stop) 82%, #000);
   color: #fff;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--stop) 55%, transparent);
   font: 600 13px/1 var(--font-display);
   font-variant-numeric: tabular-nums;
   letter-spacing: .02em;
@@ -291,7 +497,8 @@ body {
   font-size: 13px;
 }
 .conn .dot { background: var(--fog); }
-.conn[data-state="live"] .dot { background: var(--go); }
+.conn[data-state="live"] .dot { background: var(--xenon); }
+.conn[data-state="reconnecting"] .dot { background: var(--amber); }
 .conn-mini { flex: none; margin-right: 4px; }
 
 /* ---- header ---- */
@@ -303,13 +510,15 @@ body {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--fog);
   cursor: pointer;
+  transition: transform var(--t-fast) var(--ease-out);
 }
 .icon-btn:hover { color: var(--ink); background: var(--tint); }
-.icon-btn.sm { width: 32px; height: 32px; }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn.sm { width: 32px; height: 32px; border-radius: 8px; }
 .icon-btn.sm .icon { width: 18px; height: 18px; }
 .search-btn {
   display: inline-grid;
@@ -319,7 +528,7 @@ body {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--fog);
   cursor: pointer;
@@ -335,9 +544,11 @@ body {
     width: 280px;
     padding: 0 8px 0 12px;
     border: 1px solid var(--line);
-    background: var(--road-2);
+    background: var(--glass);
+    box-shadow: inset 0 1px 0 var(--hi);
   }
-  .search-btn:hover { background: var(--road-2); border-color: color-mix(in srgb, var(--fog) 55%, var(--line)); }
+  .search-btn:hover { background: var(--glass); border-color: var(--line-strong); color: var(--ink); }
+  .search-btn:hover .icon { color: var(--xenon-text); }
   .search-btn .search-label { display: inline; }
   .search-btn kbd { display: inline-block; margin-left: auto; }
 }
@@ -345,6 +556,8 @@ body {
 /* ---- icons ---- */
 .icon { width: 20px; height: 20px; flex: none; display: block; }
 [data-icon] { display: inline-flex; }
+#theme-btn.spin .icon { animation: theme-spin var(--t-slow) var(--ease-spring) both; }
+@keyframes theme-spin { from { transform: rotate(-120deg) scale(.5); opacity: 0; } }
 
 /* ---- phone tab bar and More sheet ---- */
 .tabs {
@@ -355,8 +568,11 @@ body {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   height: calc(var(--tabs-h) + var(--safe-b));
   padding: 0 4px var(--safe-b);
-  background: var(--road-2);
+  background: color-mix(in srgb, var(--road-2) 80%, transparent);
   border-top: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--hi);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
 }
 .tabs > a, .tabs > button {
   position: relative;
@@ -383,15 +599,49 @@ body {
   height: 28px;
   border-radius: 999px;
 }
-.tabs .icon { width: 22px; height: 22px; }
+.tabs .icon { width: 22px; height: 22px; transition: transform var(--t) var(--ease-spring); }
 .tabs [aria-current="page"], .tabs .is-current { color: var(--ink); }
-.tabs [aria-current="page"] .tab-icon, .tabs .is-current .tab-icon { background: var(--road-3); }
-.tabs [aria-current="page"] .icon, .tabs .is-current .icon { color: var(--amber); }
+.tabs [aria-current="page"] .tab-icon, .tabs .is-current .tab-icon {
+  background: color-mix(in srgb, var(--amber-fill) 14%, transparent);
+}
+.tabs [aria-current="page"] .icon, .tabs .is-current .icon { color: var(--amber); transform: translateY(-1px); }
 .tabs .count {
   position: absolute;
   top: 6px;
   left: calc(50% + 6px);
   margin: 0;
+}
+/* the tab bar's lane line: an amber streak on the top edge over the current tab */
+.tabs-lane {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 20%;
+  height: 100%;
+  pointer-events: none;
+  will-change: transform;
+}
+.tabs-lane::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 32px;
+  height: 3px;
+  margin-left: -16px;
+  border-radius: 0 0 3px 3px;
+  background: var(--amber-fill);
+  box-shadow: 0 0 10px 1px color-mix(in srgb, var(--amber-fill) 75%, transparent);
+}
+.tabs-lane::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 64px;
+  height: 40px;
+  margin-left: -32px;
+  background: radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--amber-fill) 16%, transparent), transparent);
 }
 
 .sheet {
@@ -404,18 +654,30 @@ body {
   padding: 0;
   border: 1px solid var(--line);
   border-bottom: 0;
-  border-radius: 14px 14px 0 0;
+  border-radius: 18px 18px 0 0;
   background: var(--road-3);
   color: var(--ink);
-  box-shadow: var(--shadow-dialog);
+  box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--hi);
 }
-.sheet::backdrop { background: var(--scrim); }
+.sheet[open] { animation: sheet-in var(--t-slow) var(--ease-out); }
+.sheet::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.sheet[open]::backdrop { animation: fade-in var(--t) var(--ease-out); }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes fade-in { from { opacity: 0; } }
 .sheet-inner { display: grid; gap: 8px; padding: 12px 12px calc(16px + var(--safe-b)); }
+.sheet-inner::before {
+  content: "";
+  justify-self: center;
+  width: 36px;
+  height: 4px;
+  margin-bottom: 2px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 12px; }
 .sheet-head h2 { font-size: 17px; }
 .sheet-nav { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sheet-nav a { min-height: 48px; font-size: 17px; }
-.sheet-nav a[aria-current="page"] { background: var(--road-2); }
 .sheet .conn { padding: 8px 12px 0; color: var(--fog-raised); }
 .alert-banner dl.pairs dt, .alert-more { color: var(--fog-raised); }
 
@@ -433,9 +695,15 @@ body {
   column-gap: var(--gap);
   padding: .3em .44em .2em;
   border-radius: 6px;
-  background: var(--plate);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 38%, rgba(0, 0, 0, 0) 70%, rgba(31, 59, 143, .06)),
+    var(--plate);
   color: var(--plate-ink);
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)), 0 1px 0 var(--emboss);
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)),
+    inset 0 -1px 0 2px rgba(31, 59, 143, .06),
+    0 1px 0 var(--emboss),
+    var(--plate-drop);
   font: 700 var(--fs)/1 var(--font-display);
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
@@ -448,7 +716,8 @@ body {
   grid-row: 1;
   min-width: .44em; /* near fixed pitch, like a real plate: I and 1 get a full cell */
   text-align: center;
-  text-shadow: 0 -1px 0 rgba(255, 255, 255, .8), 0 1px 0 rgba(15, 30, 80, .28);
+  text-shadow: 0 -1px 0 rgba(255, 255, 255, .85), 0 1px 0 rgba(15, 30, 80, .3);
+  transform-origin: 50% 40%;
 }
 .plate .sep { min-width: .26em; }
 /* rivets */
@@ -464,7 +733,8 @@ body {
 .plate::before { left: 22%; }
 .plate::after { right: 22%; }
 /* Confidence ticks read like lane markings. Sure characters join into one solid line;
-   a character to look at again breaks it into dashes (red when unsure). */
+   a character to look at again breaks it into dashes (red when unsure). They draw in from
+   the left when a read lands (motion.js flipIn). */
 .tick {
   grid-row: 2;
   justify-self: stretch;
@@ -472,6 +742,7 @@ body {
   height: 3px;
   margin: max(3px, .12em) calc(var(--gap) / -2 - .5px) 0; /* overlap: no seams between joined ticks */
   background: var(--tick);
+  transform-origin: 0 50%;
 }
 .tick.maybe, .tick.unsure { background: none; }
 .tick.maybe::before, .tick.maybe::after, .tick.unsure::before, .tick.unsure::after {
@@ -485,13 +756,59 @@ body {
 .tick.maybe::before, .tick.unsure::before { left: 14%; }
 .tick.maybe::after, .tick.unsure::after { right: 14%; }
 .tick.unsure::before, .tick.unsure::after { background: color-mix(in srgb, var(--stop) 85%, #000); } /* 3:1+ on cream in both themes */
-.plate.sm { --fs: 18px; padding: .32em .5em .22em; }
+.plate.sm { --fs: 18px; padding: .32em .5em .22em; border-radius: 5px; }
 .plate.sm .plate-text > span { text-shadow: 0 1px 0 rgba(15, 30, 80, .18); }
 .plate.md { --fs: 28px; }
-.plate.lg { --fs: clamp(56px, 4vw + 40px, 92px); padding: .26em .4em .18em; }
+.plate.lg { --fs: clamp(56px, 4vw + 40px, 92px); padding: .26em .4em .18em; border-radius: 10px; }
 .plate.lg .tick { height: 4px; }
-a.plate { cursor: pointer; }
-a.plate:hover { box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emboss); }
+a.plate { cursor: pointer; transition: transform var(--t) var(--ease-out); }
+a.plate:hover {
+  box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emboss), 0 6px 18px -6px color-mix(in srgb, var(--amber-fill) 55%, transparent);
+  transform: translateY(-1px);
+}
+/* The retroreflective sheen: a light band sweeps the face once on hover and on keyboard
+   focus (and when motion.js glint() runs), like headlights catching the sheeting. */
+.plate-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+.plate-sheen::before {
+  content: "";
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(100deg,
+    rgba(255, 255, 255, 0) 8%, rgba(214, 246, 255, .35) 30%, rgba(255, 255, 255, .85) 48%,
+    rgba(255, 228, 170, .45) 60%, rgba(255, 255, 255, 0) 88%);
+  transform: translateX(-160%) skewX(-16deg);
+  mix-blend-mode: screen;
+}
+.plate:hover > .plate-sheen::before,
+.plate:focus-visible > .plate-sheen::before,
+.plate-sheen.run::before { animation: glint 780ms var(--ease-out); }
+@keyframes glint {
+  from { transform: translateX(-160%) skewX(-16deg); }
+  to { transform: translateX(320%) skewX(-16deg); }
+}
+/* the blank split-flap card a character lands on (motion.js flipIn) */
+.flip-card {
+  justify-self: stretch;
+  align-self: stretch;
+  margin: -.03em -.035em;
+  border-radius: 2px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--plate-ink) 7%, var(--plate)) 0 48.5%,
+    color-mix(in srgb, var(--plate-ink) 34%, var(--plate)) 48.5% 51.5%,
+    color-mix(in srgb, var(--plate-ink) 11%, var(--plate)) 51.5%);
+  box-shadow: 0 1px 2px rgba(15, 30, 80, .25);
+  transform-origin: 50% 0;
+  pointer-events: none;
+}
 /* A small chip link is under 40 px tall: on touch screens an invisible box around it takes
    the tap (the rivets already use ::before and ::after). */
 .plate-hit { display: none; }
@@ -509,6 +826,8 @@ a.plate:hover { box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emb
 
 /* ---- buttons ---- */
 .btn {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -516,31 +835,77 @@ a.plate:hover { box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emb
   min-height: 40px;
   padding: 0 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--road-3);
   color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--hi);
   font: 500 15px/1.2 var(--font-body);
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  transition: transform var(--t-fast) var(--ease-out);
 }
-.btn:hover { border-color: color-mix(in srgb, var(--fog) 60%, var(--line)); }
+.btn:hover { border-color: var(--line-strong); }
+.btn:active { transform: scale(.98); }
 .btn .icon { width: 18px; height: 18px; margin-left: -2px; }
+/* primary: the amber of a sodium streetlight, lit from above */
 .btn.primary {
-  border-color: transparent;
-  background: var(--amber-fill);
+  border-color: color-mix(in srgb, var(--amber-fill) 70%, #000);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .06) 48%, rgba(0, 0, 0, 0) 52%, rgba(120, 60, 0, .1)),
+    var(--amber-fill);
   color: var(--amber-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 1px 2px rgba(0, 0, 0, .25);
+  font-weight: 500;
 }
-.btn.primary:hover { background: color-mix(in srgb, var(--amber-fill) 86%, #fff); }
-.btn.ghost { border-color: transparent; background: transparent; }
-.btn.ghost:hover { background: var(--tint); }
+.btn.primary::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--amber-fill) 80%, transparent), 0 0 0 1px color-mix(in srgb, var(--amber-fill) 30%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
+}
+.btn.primary:hover { border-color: color-mix(in srgb, var(--amber-fill) 70%, #000); transform: translateY(-1px); }
+.btn.primary:hover::after { opacity: 1; }
+.btn.primary:active { transform: translateY(0) scale(.98); }
+/* ghost: transparent with a line border; hover fills --road-3 */
+.btn.ghost { border-color: var(--line); background: transparent; box-shadow: none; }
+.btn.ghost::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--road-3);
+  box-shadow: inset 0 1px 0 var(--hi);
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.btn.ghost:hover::before { opacity: 1; }
+/* danger: tail-light red */
 .btn.danger {
   border-color: color-mix(in srgb, var(--stop) 55%, var(--line));
+  background: transparent;
   color: var(--stop-text);
 }
-.btn.danger:hover { background: color-mix(in srgb, var(--stop) 12%, var(--road-3)); border-color: var(--stop); }
-.btn.sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.btn.danger:hover {
+  border-color: var(--stop);
+  background: color-mix(in srgb, var(--stop) 12%, transparent);
+  box-shadow: 0 0 16px -4px color-mix(in srgb, var(--stop) 50%, transparent);
+}
+.btn.primary.danger {
+  border-color: transparent;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, 0) 50%), color-mix(in srgb, var(--stop) 88%, #000);
+  color: #fff;
+}
+.btn.primary.danger::after { box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--stop) 70%, transparent); }
+.btn.sm { min-height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; transform: none; }
+.btn:disabled::after, .btn[aria-disabled="true"]::after { opacity: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (pointer: coarse) {
   .btn.sm, .icon-btn.sm { min-height: 40px; min-width: 40px; }
@@ -553,22 +918,31 @@ select, textarea {
   width: 100%;
   min-height: 40px;
   padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
   background: var(--road-3);
   color: var(--ink);
 }
 textarea { min-height: 96px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
 select { padding-right: 32px; }
-/* fields sit on raised surfaces, where plain --fog is under 4.5:1 in the dark theme */
 input::placeholder, textarea::placeholder { color: var(--fog-raised); opacity: 1; }
-input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 1px; }
+input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])):hover,
+select:hover, textarea:hover { border-color: color-mix(in srgb, var(--fog) 80%, var(--line)); }
+/* Focus: the amber outline is the keyboard focus indicator; the xenon halo around it is
+   headlight decoration only. */
+input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])):focus-visible,
+select:focus-visible, textarea:focus-visible {
+  outline-offset: 1px;
+  border-color: var(--xenon);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--xenon) 16%, transparent), 0 0 22px 2px color-mix(in srgb, var(--xenon) 22%, transparent);
+}
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--amber-fill); }
 .field { display: grid; gap: 6px; }
 .field > label, .field > .label { font-weight: 500; }
 .field .hint { color: var(--fog); font-size: 13px; }
 .field .error { color: var(--stop-text); font-size: 13px; }
 
+/* switch: the knob springs across; the track lights amber */
 .switch {
   display: inline-flex;
   align-items: center;
@@ -584,10 +958,20 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   width: 38px;
   height: 22px;
   margin: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: var(--road);
   cursor: pointer;
+}
+.switch input::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .3), rgba(255, 255, 255, 0) 60%), var(--amber-fill);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--amber-fill) 45%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
 }
 .switch input::after {
   content: "";
@@ -596,17 +980,80 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   width: 14px; height: 14px;
   border-radius: 50%;
   background: var(--fog);
-  transition: transform .12s ease-out;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+  transition: transform var(--t) var(--ease-spring);
 }
-.switch input:checked { border-color: transparent; background: var(--amber-fill); }
+.switch input:checked { border-color: transparent; }
+.switch input:checked::before { opacity: 1; }
 .switch input:checked::after { background: var(--amber-ink); transform: translateX(16px); }
+.switch input:active::after { transform: scaleX(1.2); }
+.switch input:checked:active::after { transform: translateX(14px) scaleX(1.2); }
 .switch input:disabled { opacity: .5; cursor: not-allowed; }
+
+/* segmented control (ui.js segmented(); motion.js segPill() slides the pill) */
+.seg {
+  position: relative;
+  display: inline-flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--road) 55%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .18);
+}
+.seg-item {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 16px;
+  border-radius: 9px;
+  color: var(--fog);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.seg-item input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.seg-item input:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.seg-item span { position: relative; } /* above the input's box */
+.seg-item:hover { color: var(--ink); }
+.seg-item:has(input:checked) { color: var(--ink); }
+.seg:not(.has-pill) .seg-item:has(input:checked) { background: var(--road-3); box-shadow: inset 0 0 0 1px var(--line); }
+.seg-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 9px;
+  background: var(--road-3);
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 var(--hi), 0 2px 10px -4px rgba(0, 0, 0, .4), 0 3px 0 -1px color-mix(in srgb, var(--amber-fill) 70%, transparent);
+  transform-origin: 0 50%;
+  pointer-events: none;
+  will-change: transform;
+}
+@media (pointer: coarse) { .seg-item { min-height: 40px; } }
 
 /* ---- panels, rows, tables ---- */
 .panel {
   padding: 16px;
-  border-radius: 12px;
-  background: var(--road-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  background-clip: padding-box;
+  box-shadow: inset 0 1px 0 var(--hi);
 }
 .panel > h2, .panel-head h2 { font-size: 22px; }
 .panel-head {
@@ -616,17 +1063,56 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   gap: 12px;
   margin-bottom: 12px;
 }
+/* Interactive panels (a link, or .is-link) lift on hover; the others stay put. */
+a.panel, .panel.is-link { transition: transform var(--t) var(--ease-out); }
+a.panel::after, .panel.is-link::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 14px 34px -14px rgba(0, 0, 0, .55), 0 0 0 1px var(--line-strong);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
+}
+a.panel, .panel.is-link { position: relative; color: inherit; text-decoration: none; }
+a.panel:hover, .panel.is-link:hover { transform: translateY(-2px); }
+a.panel:hover::after, .panel.is-link:hover::after { opacity: 1; }
 
-.rows { display: grid; border-radius: 12px; background: var(--road-2); overflow: hidden; }
+.rows {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  background-clip: padding-box;
+  box-shadow: inset 0 1px 0 var(--hi);
+  overflow: hidden;
+}
 .row {
+  position: relative;
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
   padding: 12px 16px;
-  background: var(--road-2);
+  background: transparent;
 }
 .rows > .row + .row { border-top: 1px solid var(--line); }
+/* a row that is a link: the xenon edge of a passing headlight */
+a.row { color: inherit; text-decoration: none; }
+a.row::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--xenon);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--xenon) 60%, transparent);
+  transform: scaleY(0);
+  transition: transform var(--t) var(--ease-out);
+}
+a.row:hover { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
+a.row:hover::before, a.row:focus-visible::before { transform: scaleY(1); }
+a.row:focus-visible { outline-offset: -2px; }
 .row .thumb {
   display: block;
   width: 96px;
@@ -654,8 +1140,17 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   max-width: 100%;
   max-height: calc(100dvh - 180px);
   overflow: auto;
-  border-radius: 12px;
-  background: var(--road-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  background-clip: padding-box;
+  box-shadow: inset 0 1px 0 var(--hi);
+}
+/* lists inside a panel sit on the panel's glass */
+.panel .rows, .panel .table-wrap {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 15px; }
 .table th {
@@ -664,7 +1159,7 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   z-index: 1;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
-  background: var(--road-2);
+  background: color-mix(in srgb, var(--road-2) 96%, transparent);
   color: var(--fog);
   font-size: 13px;
   font-weight: 500;
@@ -674,39 +1169,92 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .table td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 .table td.wrap { white-space: normal; min-width: 16ch; }
 .table tbody tr:last-child td { border-bottom: 0; }
-.table tbody tr:hover td { background: var(--tint); }
+.table tbody td:first-child { position: relative; }
+.table tbody td:first-child::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--xenon);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--xenon) 60%, transparent);
+  transform: scaleY(0);
+  transition: transform var(--t) var(--ease-out);
+  pointer-events: none;
+}
+.table tbody tr:hover td { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
+.table tbody tr:hover td:first-child::before, .table tbody tr:focus-within td:first-child::before { transform: scaleY(1); }
 .table .num { text-align: right; }
 
 /* ---- status and feedback ---- */
+/* Pill badges with a coloured dot: the token mixed about 16% into the surface, the text a
+   70/30 mix of the token and --ink (4.5:1 on every surface, both themes). */
 .badge {
   --tone: var(--fog);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 24px;
-  padding: 0 9px;
+  padding: 0 10px 0 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tone) 15%, transparent);
-  color: color-mix(in srgb, var(--tone) 60%, var(--ink)); /* 4.5:1 on panels and dialogs */
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  color: color-mix(in srgb, var(--tone) 70%, var(--ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 22%, transparent);
   font-size: 13px;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
 }
+.badge::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--tone) 70%, transparent);
+}
+.badge:has(> .icon)::before, .badge:has(> .dot)::before, .badge.no-dot::before { display: none; }
+.badge:has(> .icon) { padding-left: 8px; }
 .badge.go { --tone: var(--go); }
 .badge.stop { --tone: var(--stop); }
 .badge.amber { --tone: var(--amber); }
+.badge.xenon { --tone: var(--xenon); }
+.badge.dusk { --tone: var(--dusk); }
 .badge.fog { --tone: var(--fog); }
+/* a live badge: its dot pulses */
+.badge.live::before { animation: dot-pulse-dot 2.4s var(--ease-out) infinite; }
 /* a sighting's alert badge (ui.js alertBadge), and a row of badges that wraps */
 .alert-badge .icon { width: 14px; height: 14px; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
 /* the off-screen field copyText() selects when the async clipboard is not allowed */
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.dot { position: relative; display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .dot.go { background: var(--go); }
 .dot.stop { background: var(--stop); }
 .dot.amber { background: var(--amber); }
+.dot.xenon { background: var(--xenon); }
+.dot.dusk { background: var(--dusk); }
 .dot.fog { background: var(--fog); }
+/* status dots that say "live" pulse softly: the connection, a camera watching (.dot.pulse) */
+.dot.pulse::after, .conn[data-state="live"] .dot::after, .conn[data-state="reconnecting"] .dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  animation: dot-pulse 2.4s var(--ease-out) infinite;
+}
+.conn[data-state="live"] .dot { box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent); }
+.dot.go.pulse { box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
+.dot.xenon.pulse { box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent); }
+@keyframes dot-pulse {
+  0% { transform: scale(1); opacity: .75; }
+  70%, 100% { transform: scale(3.2); opacity: 0; }
+}
+@keyframes dot-pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(.7); opacity: .55; }
+}
 .swatch {
   display: inline-block;
   flex: none;
@@ -730,14 +1278,17 @@ dl.pairs > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 dl.pairs dt { color: var(--fog); font-size: 13px; }
 dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 
+/* ---- empty states: the road runs on toward what the page is waiting for ---- */
 .empty {
   display: grid;
   justify-items: start;
+  align-content: start;
   gap: 8px;
   max-width: 1240px;
-  padding: 32px;
+  padding: 28px 32px 32px;
   border: 1.5px dashed var(--line);
-  border-radius: 12px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--road-2) 40%, transparent);
 }
 .empty-icon {
   display: grid;
@@ -755,9 +1306,100 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .empty p { max-width: 60ch; color: var(--fog); }
 .empty .actions { margin-top: 12px; }
 @media (max-width: 599px) {
-  .empty { padding: 24px 20px; }
+  .empty { padding: 20px 20px 24px; }
 }
+.empty-art {
+  --art-lane: var(--amber-fill);
+  --art-glow: var(--xenon);
+  position: relative;
+  display: block;
+  width: 184px;
+  height: 96px;
+  margin: 0 0 6px -12px;
+  overflow: hidden;
+  perspective: 120px;
+  perspective-origin: 50% 0;
+  /* the road comes out of the dark at the bottom */
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.empty-art[data-tone="stop"] { --art-lane: var(--stop); --art-glow: var(--stop); }
+.empty-art.is-compact { zoom: .8; }
+/* headlights reaching the far end of the road */
+.empty-art::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 132px;
+  height: 58px;
+  margin-left: -66px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--art-glow) 30%, transparent), transparent);
+}
+.art-road {
+  position: absolute;
+  left: 50%;
+  bottom: -24px;
+  width: 150px;
+  height: 300px;
+  margin-left: -75px;
+  border-left: 2px solid var(--line-strong);
+  border-right: 2px solid var(--line-strong);
+  background:
+    linear-gradient(90deg, transparent 21%, color-mix(in srgb, var(--fog) 22%, transparent) 21% 22%, transparent 22% 78%,
+      color-mix(in srgb, var(--fog) 22%, transparent) 78% 79%, transparent 79%),
+    linear-gradient(to top, color-mix(in srgb, var(--road-3) 70%, transparent), transparent 80%);
+  transform: rotateX(73deg);
+  transform-origin: 50% 100%;
+  -webkit-mask-image: linear-gradient(to top, #000 40%, transparent 86%);
+  mask-image: linear-gradient(to top, #000 40%, transparent 86%);
+  overflow: hidden;
+}
+.art-lane {
+  position: absolute;
+  left: 50%;
+  top: -52px;
+  bottom: 0;
+  width: 5px;
+  margin-left: -2.5px;
+  background: repeating-linear-gradient(to bottom, var(--art-lane) 0 24px, transparent 24px 52px);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--art-lane) 70%, transparent));
+  animation: lane-run 2.4s linear infinite;
+  will-change: transform;
+}
+.empty-art[data-tone="stop"] .art-lane { animation: none; opacity: .85; }
+@keyframes lane-run { from { transform: translateY(0); } to { transform: translateY(52px); } }
+.art-plate {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  margin-left: -24px;
+  fill: color-mix(in srgb, var(--plate) 10%, var(--road-2));
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  overflow: visible;
+}
+.art-plate circle { fill: var(--fog); stroke: none; }
+.art-plate path { stroke: var(--fog); stroke-width: 2; stroke-dasharray: 3 2.5; }
+.art-sign {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-left: -19px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--road-3);
+  color: var(--amber-text);
+  box-shadow: 0 0 18px -2px color-mix(in srgb, var(--art-glow) 40%, transparent);
+}
+.empty-art[data-tone="stop"] .art-sign { color: var(--stop-text); border-color: color-mix(in srgb, var(--stop) 60%, var(--line)); }
 
+/* ---- toasts: slide in from the bottom right with a coloured glow bar ---- */
 .toasts {
   position: fixed;
   right: 16px;
@@ -773,23 +1415,45 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   .toasts { left: auto; right: 24px; bottom: 24px; width: 400px; }
 }
 .toast {
+  --toast-tone: var(--xenon);
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 48px;
-  padding: 6px 6px 6px 14px;
+  padding: 6px 6px 6px 16px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--road-3);
+  border-radius: 14px;
+  background: var(--glass-3);
+  background-clip: padding-box;
   color: var(--ink);
+  box-shadow: var(--shadow-float), inset 0 1px 0 var(--hi);
   pointer-events: auto;
+  animation: toast-in var(--t-slow) var(--ease-spring) both;
 }
-.toast.error, .toast.alert { border-color: color-mix(in srgb, var(--stop) 60%, var(--line)); }
+.toast::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--toast-tone);
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--toast-tone) 70%, transparent);
+}
+.toast.ok { --toast-tone: var(--go); }
+.toast.error, .toast.alert { --toast-tone: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
 .toast-icon { display: inline-flex; color: var(--fog); }
 .toast.ok .toast-icon { color: var(--go); }
 .toast.error .toast-icon, .toast.alert .toast-icon { color: var(--stop); }
 .toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@keyframes toast-in {
+  from { transform: translate(32px, 16px) scale(.94); opacity: 0; }
+  40% { opacity: 1; }
+}
 
+/* ---- the alert banner ---- */
 .alert-banner {
   position: fixed;
   top: 8px;
@@ -801,20 +1465,72 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   align-items: center;
   gap: 10px 14px;
   padding: 12px 12px 12px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--alert-tone) 40%, var(--line));
   border-left: 4px solid var(--alert-tone);
-  border-radius: 12px;
-  background: var(--road-3);
+  border-radius: 14px;
+  background: var(--glass-3);
+  background-clip: padding-box;
   color: var(--ink);
+  box-shadow: var(--shadow-dialog), 0 0 40px -10px color-mix(in srgb, var(--alert-tone) 55%, transparent), inset 0 1px 0 var(--hi);
 }
 /* red for a watched plate or an unlisted one; amber for a lookalike read (a possible match) */
 .alert-banner { --alert-tone: var(--stop); }
-.alert-banner.is-possible { --alert-tone: var(--amber); }
-.alert-banner.pulse { animation: alert-pulse 520ms ease-in-out 2; }
-.alert-icon { display: grid; place-items: center; align-self: start; color: var(--alert-tone); padding-top: 2px; }
+.alert-banner.is-possible { --alert-tone: var(--amber-fill); }
+/* arrival: it drops in from the top on the spring, and the bell swings */
+.alert-banner.drop { animation: banner-drop var(--t-slow) var(--ease-spring) both; }
+.alert-banner.pulse .alert-icon .icon { animation: bell-swing 1100ms var(--ease-out); }
+@keyframes banner-drop { from { transform: translateY(calc(-100% - 24px)); opacity: 0; } 30% { opacity: 1; } }
+@keyframes bell-swing {
+  0% { transform: rotate(0); }
+  12% { transform: rotate(22deg); }
+  28% { transform: rotate(-18deg); }
+  44% { transform: rotate(12deg); }
+  60% { transform: rotate(-7deg); }
+  76% { transform: rotate(3deg); }
+  100% { transform: rotate(0); }
+}
+/* the beacon: a tail-light (or amber) sweep crossing the top edge while the banner is open */
+.alert-beacon {
+  position: absolute;
+  inset: -1px 0 auto -4px;
+  height: 40px;
+  border-radius: 14px 14px 0 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.alert-beacon::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 34%;
+  height: 100%;
+  background:
+    linear-gradient(90deg, transparent, var(--alert-tone) 50%, transparent) top / 100% 2px no-repeat,
+    radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--alert-tone) 30%, transparent), transparent);
+  animation: beacon 3.2s var(--ease-out) infinite;
+  will-change: transform;
+}
+@keyframes beacon {
+  from { transform: translateX(-100%); }
+  70%, to { transform: translateX(300%); }
+}
+.alert-icon {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--alert-tone) 18%, transparent);
+  color: var(--alert-tone);
+  box-shadow: 0 0 16px -2px color-mix(in srgb, var(--alert-tone) 60%, transparent);
+}
+.alert-icon .icon { transform-origin: 50% 4px; }
+.alert-banner:not(.is-possible) .alert-icon { color: color-mix(in srgb, var(--stop) 80%, var(--ink)); }
 .alert-body { display: grid; gap: 6px; min-width: 0; }
 .alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.alert-label { font: 600 22px/1.1 var(--font-display); letter-spacing: .01em; }
+.alert-label { font: 700 22px/1.1 var(--font-display); letter-spacing: .01em; }
 .alert-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .alert-more { margin-left: auto; font-size: 13px; }
 .alert-note { color: var(--fog-raised); font-size: 13px; }
@@ -828,26 +1544,25 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   }
   .alert-actions { grid-column: auto; }
 }
-@keyframes alert-pulse {
-  0%, 100% { border-left-color: var(--alert-tone); }
-  50% { border-left-color: color-mix(in srgb, var(--alert-tone) 20%, var(--road-3)); }
-}
 
-/* ---- dialogs ---- */
+/* ---- dialogs: scale in over a blurred road ---- */
 .dialog {
   width: min(520px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 18px;
   background: var(--road-3);
   color: var(--ink);
-  box-shadow: var(--shadow-dialog);
+  box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--hi);
 }
-.dialog::backdrop { background: var(--scrim); }
+.dialog[open] { animation: dialog-in var(--t) var(--ease-spring); }
+.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(6px) saturate(1.2); backdrop-filter: blur(6px) saturate(1.2); }
+.dialog[open]::backdrop { animation: fade-in var(--t) var(--ease-out); }
+@keyframes dialog-in { from { transform: translateY(8px) scale(.96); opacity: 0; } }
 .dialog-inner { display: grid; gap: 16px; padding: 16px 20px 20px 24px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-right: -8px; }
-.dialog-head h2 { font-size: 22px; }
+.dialog-head h2 { font-size: 24px; font-weight: 700; }
 .dialog-body { display: grid; gap: 12px; }
 .dialog-body > p, .dialog .hint { color: var(--fog-raised); }
 .dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
@@ -875,7 +1590,7 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .search-field > .icon {
   position: absolute;
   left: 28px;
-  color: var(--fog);
+  color: var(--xenon-text);
   pointer-events: none;
 }
 .search-field .search-input {
@@ -890,26 +1605,126 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .search-results { list-style: none; margin: 0; padding: 6px; max-height: min(420px, 55dvh); overflow-y: auto; }
 .search-results:empty { display: none; }
 .search-results li {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
   min-height: 52px;
   padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
+  animation: rise-in 300ms var(--ease-out) backwards;
 }
-.search-results li[aria-selected="true"] { background: var(--road-2); }
+.search-results li:nth-child(2) { animation-delay: 30ms; }
+.search-results li:nth-child(3) { animation-delay: 60ms; }
+.search-results li:nth-child(4) { animation-delay: 90ms; }
+.search-results li:nth-child(n + 5) { animation-delay: 120ms; }
+.search-results li[aria-selected="true"] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--xenon) 12%, var(--road-2)), var(--road-2) 70%);
+  box-shadow: inset 3px 0 0 var(--xenon);
+}
 .search-results .search-meta { color: var(--fog-raised); font-size: 13px; }
 .search-results .search-all { color: var(--ink); }
 .search-results .search-all .icon { color: var(--fog); }
 
-/* ---- motion: the one moment ---- */
-@keyframes arrive {
-  from { transform: translateY(8px); opacity: 0; }
-  to { transform: none; opacity: 1; }
-}
-.arrive { animation: arrive 180ms ease-out both; }
+/* ---- motion parts (js/motion.js) ---- */
+@keyframes rise-in { from { transform: translateY(10px); opacity: 0; } }
+/* .arrive: a row that just arrived rises in (views add it to new rows) */
+.arrive { animation: rise-in 420ms var(--ease-out) both; }
 
+/* countUp's odometer: digit wheels one line tall; the width is final from the first frame */
+.odo { display: inline-flex; vertical-align: top; font-variant-numeric: tabular-nums; }
+.odo-col { display: block; height: 1.2em; height: 1lh; overflow: hidden; }
+.odo-strip { display: flex; flex-direction: column; will-change: transform; }
+.odo-strip > span, .odo-digit, .odo-sep { display: block; height: 1.2em; height: 1lh; white-space: pre; }
+
+/* scanSweep: the xenon reader line with its trailing glow */
+.scan-sweep {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--beam) 5%, transparent);
+  pointer-events: none;
+}
+.scan-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 30%;
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--beam) 0%, transparent),
+    color-mix(in srgb, var(--beam) 10%, transparent) 60%,
+    color-mix(in srgb, var(--beam) 34%, transparent) 97%,
+    transparent 97%);
+  will-change: transform;
+}
+.scan-line::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3%;
+  height: 2px;
+  background: var(--beam-core);
+  box-shadow: 0 0 8px 1px var(--beam), 0 0 26px 5px color-mix(in srgb, var(--beam) 55%, transparent);
+}
+.scan-sweep.is-still { box-shadow: inset 0 0 0 2px var(--beam); background: color-mix(in srgb, var(--beam) 10%, transparent); }
+.scan-sweep.is-still .scan-line { display: none; }
+
+/* lockOn: corner brackets that close in on a detected plate */
+.lock {
+  position: absolute;
+  inset: -3px;
+  color: var(--lock-color, var(--beam));
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 70%, transparent));
+}
+.lock i {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  max-width: 40%;
+  max-height: 40%;
+  border: 0 solid currentColor;
+}
+.lock i:nth-child(1) { top: 0; left: 0; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
+.lock i:nth-child(2) { top: 0; right: 0; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
+.lock i:nth-child(3) { bottom: 0; right: 0; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
+.lock i:nth-child(4) { bottom: 0; left: 0; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
+
+/* pulse and headlight */
+.pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 2px var(--pulse-tone), 0 0 18px 2px color-mix(in srgb, var(--pulse-tone) 60%, transparent);
+  pointer-events: none;
+}
+.pulse-tint {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--pulse-tone, var(--stop)) 16%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.headlight { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+.headlight-beam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--xenon) 12%, transparent) 55%, color-mix(in srgb, var(--xenon) 24%, transparent) 85%, transparent);
+}
+
+/* ---- loops rest while the tab is hidden (motion.js sets .is-hidden) ---- */
+.is-hidden *, .is-hidden *::before, .is-hidden *::after { animation-play-state: paused !important; }
+
+/* ---- reduced motion: the final state at once, nothing loops ---- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

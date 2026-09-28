@@ -6,6 +6,7 @@ import {
   alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fmtTime, h, icon, isMac, isPossible, modKey, onKey, pairs,
   plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
+import { pulse, reducedMotion, routeTransition, slideIndicator } from './motion.js';
 
 const $ = sel => document.querySelector(sel);
 const viewEl = $('#view');
@@ -13,6 +14,9 @@ const titleEl = $('#title');
 const bannerEl = $('#alert-banner');
 const sheetEl = $('#more-sheet');
 const moreBtn = $('#more-btn');
+const railEl = $('.rail');
+const navLane = $('.nav-lane');
+const tabsLane = $('.tabs-lane');
 
 // ---- event bus -----------------------------------------------------------------------
 
@@ -40,6 +44,13 @@ export function setTitle(text) {
   const t = String(text || '').trim() || 'platescan';
   titleEl.textContent = t;
   document.title = t === 'platescan' ? t : `${t} · platescan`;
+}
+
+// The amber streak under the title draws in again on every route change (app.css).
+function drawStreak() {
+  titleEl.classList.remove('is-new');
+  void titleEl.offsetWidth; // restart the animation
+  titleEl.classList.add('is-new');
 }
 
 // ---- router --------------------------------------------------------------------------
@@ -130,7 +141,23 @@ function markNav(name) {
     else a.removeAttribute('aria-current');
   }
   moreBtn.classList.toggle('is-current', SHEET_ROUTES.has(name));
+  placeLanes();
 }
+
+// The amber lane lines: one marker in the rail and one on the tab bar's top edge, sliding
+// to the current page. Laid out again without motion when the layout changes.
+function placeLanes({ animate = true } = {}) {
+  slideIndicator(navLane, $('.nav a[aria-current="page"]'), { axis: 'y', animate });
+  railEl.classList.toggle('has-lane', !navLane.hidden);
+  const tab = $('.tabs > a[aria-current="page"]') || (moreBtn.classList.contains('is-current') ? moreBtn : null);
+  slideIndicator(tabsLane, tab, { axis: 'x', animate });
+}
+if ('ResizeObserver' in window) {
+  const ro = new ResizeObserver(() => placeLanes({ animate: false }));
+  ro.observe($('.nav'));
+  ro.observe($('.tabs'));
+}
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => placeLanes({ animate: false }));
 
 function showLoadError(err) {
   console.error(err);
@@ -154,37 +181,44 @@ async function render({ focus = true } = {}) {
   const { route, params } = found;
   rendered = currentPage();
 
-  if (unmount) {
-    const fn = unmount;
-    unmount = null;
-    try { fn(); } catch (err) { console.error('view cleanup failed', err); }
-  }
   // Nothing modal outlives the page it was opened on.
   closeSheet();
   if (search) search.close({ restoreFocus: false });
   closeDialogs();
-  viewEl.replaceChildren();
   viewEl.setAttribute('aria-busy', 'true');
   markNav(route.nav);
   setTitle(route.view === 'plate' ? params.plate : route.title);
+  drawStreak();
 
-  let mod;
-  try {
-    mod = await import(`./views/${route.view}.js`);
-  } catch (err) {
-    if (token === renderToken) { showLoadError(err); viewEl.removeAttribute('aria-busy'); }
-    return;
-  }
-  if (token !== renderToken) return; // a newer navigation won
+  // The view module loads while the old view fades out (motion.js routeTransition); the old
+  // view is unmounted, and the new one mounted, only once the fade is done.
+  const loading = import(`./views/${route.view}.js`);
+  loading.catch(() => { /* reported below */ });
+  await routeTransition(viewEl, async () => {
+    let mod = null;
+    let loadError = null;
+    try { mod = await loading; } catch (err) { loadError = err; }
+    if (token !== renderToken) return; // a newer navigation won; it swaps the view
 
-  try {
-    const cleanup = mod.mount(viewEl, { ...params, query: new URLSearchParams(location.search) });
-    unmount = typeof cleanup === 'function' ? cleanup : null;
-  } catch (err) {
-    showLoadError(err);
-  }
-  viewEl.removeAttribute('aria-busy');
-  if (focus) viewEl.focus({ preventScroll: true });
+    if (unmount) {
+      const fn = unmount;
+      unmount = null;
+      try { fn(); } catch (err) { console.error('view cleanup failed', err); }
+    }
+    viewEl.replaceChildren();
+    if (loadError) {
+      showLoadError(loadError);
+    } else {
+      try {
+        const cleanup = mod.mount(viewEl, { ...params, query: new URLSearchParams(location.search) });
+        unmount = typeof cleanup === 'function' ? cleanup : null;
+      } catch (err) {
+        showLoadError(err);
+      }
+    }
+    viewEl.removeAttribute('aria-busy');
+    if (focus) viewEl.focus({ preventScroll: true });
+  });
 }
 
 /** Go to an app path ("/plates?q=AXJL"). Pushes a history entry unless {replace: true}. */
@@ -303,11 +337,13 @@ const cameraNames = new Map();
 let audio = null;
 
 function setAlertCount(n) {
+  const before = openAlerts;
   openAlerts = Math.max(0, Math.floor(Number(n) || 0));
   for (const el of document.querySelectorAll('[data-alert-count]')) {
     el.hidden = openAlerts === 0;
     el.replaceChildren(h('span', { class: 'sr-only' }, ', '), openAlerts > 99 ? '99+' : String(openAlerts),
       h('span', { class: 'sr-only' }, openAlerts === 1 ? ' open alert' : ' open alerts'));
+    if (openAlerts > before && el.getClientRects().length) pulse(el, { times: 1 }); // one more alert
   }
 }
 
@@ -345,10 +381,12 @@ function syncBannerSpace() {
 }
 if ('ResizeObserver' in window) new ResizeObserver(syncBannerSpace).observe(bannerEl);
 
-function renderBanner({ pulse = false } = {}) {
+function renderBanner({ pulse: arriving = false } = {}) {
   const a = alertQueue[0];
   // Re-rendering replaces the buttons; keep keyboard focus on the same action.
   const focused = bannerEl.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+  const wasHidden = bannerEl.hidden;
+  if (!arriving) bannerEl.classList.remove('pulse', 'drop'); // the bell swings only for a new alert
   if (!a) {
     bannerEl.hidden = true;
     bannerEl.replaceChildren();
@@ -368,6 +406,8 @@ function renderBanner({ pulse = false } = {}) {
 
   bannerEl.classList.toggle('is-possible', possible); // amber: a lookalike read of a watched plate
   bannerEl.replaceChildren(
+    // the beacon sweeping the top edge while the banner is open (app.css)
+    h('span', { class: 'alert-beacon', 'aria-hidden': 'true' }),
     h('span', { class: 'alert-icon' }, icon('bell')),
     h('div', { class: 'alert-body' },
       h('div', { class: 'alert-head' },
@@ -388,10 +428,14 @@ function renderBanner({ pulse = false } = {}) {
   bannerEl.hidden = false;
   syncBannerSpace();
   if (focused) (bannerEl.querySelector(`[data-action="${focused}"]`) || bannerEl.querySelector('button')).focus({ preventScroll: true });
-  if (pulse) {
-    bannerEl.classList.remove('pulse');
-    void bannerEl.offsetWidth; // restart the animation
+  if (arriving) {
+    // A new alert: the banner drops in from the top (or, already open, rings once) and the
+    // bell swings.
+    bannerEl.classList.remove('pulse', 'drop');
+    void bannerEl.offsetWidth; // restart the animations
     bannerEl.classList.add('pulse');
+    if (wasHidden) bannerEl.classList.add('drop');
+    else pulse(bannerEl, { tone: 'var(--alert-tone)', times: 1 });
   }
 }
 
@@ -650,7 +694,12 @@ themeBtn.addEventListener('click', () => {
   const current = THEMES.includes(themeBtn.dataset.theme) ? themeBtn.dataset.theme : 'system';
   const theme = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
   try { localStorage.setItem('platescan.theme', theme); } catch { /* storage blocked: applies for this visit */ }
-  applyTheme(theme);
+  // The new icon spins in, and the whole page cross-fades from night to day (or back).
+  themeBtn.classList.remove('spin');
+  void themeBtn.offsetWidth;
+  themeBtn.classList.add('spin');
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(() => applyTheme(theme));
+  else applyTheme(theme);
 });
 
 // ---- phone "More" sheet --------------------------------------------------------------

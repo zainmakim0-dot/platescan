@@ -1,0 +1,595 @@
+// Night drive motion: the helpers every view animates with. Colour comes from road light
+// and motion from what the camera does, so each helper stands for one act: something
+// arriving (reveal), a number settling (countUp), a plate being read (flipIn, glint), the
+// reader at work (scanSweep, lockOn), attention (pulse, headlight) and moving between pages
+// (routeTransition, slideIndicator, segPill). readSequence strings them into "the read".
+//
+// Rules every helper keeps:
+// - Data is never delayed. The text is in the DOM before a helper runs; a helper only
+//   changes how it is presented while it arrives.
+// - Only transform, opacity, filter and clip are animated, so nothing shifts the layout.
+// - Under prefers-reduced-motion: reduce, every helper shows the final state at once and
+//   resolves straight away; nothing loops.
+// - Loops (scanSweep, and the CSS loops through html.is-hidden) pause while the tab is hidden.
+//
+// Every helper that animates returns a Promise that resolves (never rejects) when it is done.
+// This module imports nothing, so ui.js and app.js can both import it.
+
+const RM = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
+/** True when the person asked for reduced motion. Checked on every call, so a change in
+ *  the system setting applies to the next animation. */
+export const reducedMotion = () => RM.matches;
+
+/** The motion tokens, mirrored from app.css (--ease-out, --ease-spring, --t-*). */
+export const EASE = {
+  out: 'cubic-bezier(.2,.8,.2,1)',
+  spring: 'cubic-bezier(.34,1.56,.64,1)',
+  inOut: 'cubic-bezier(.45,0,.55,1)',
+};
+export const DUR = { fast: 160, base: 260, slow: 480, hero: 900 };
+
+const canAnimate = el => Boolean(el) && typeof el.animate === 'function';
+const settle = anim => (anim ? anim.finished.then(() => undefined, () => undefined) : Promise.resolve());
+const settleAll = anims => Promise.all(anims.filter(Boolean).map(settle)).then(() => undefined);
+const span = (cls, text) => {
+  const el = document.createElement('span');
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+};
+const hidden = el => { el.setAttribute('aria-hidden', 'true'); return el; };
+
+// ---- hidden tab: loops pause --------------------------------------------------------------
+
+const loops = new Set();
+
+function syncHidden() {
+  const off = document.hidden;
+  // CSS loops (atmosphere drift, status pulses, the alert beacon, empty-state lanes) pause
+  // through this class; WAAPI loops are paused one by one.
+  document.documentElement.classList.toggle('is-hidden', off);
+  for (const a of loops) {
+    try { if (off) a.pause(); else a.play(); } catch { /* finished or cancelled */ }
+  }
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', syncHidden);
+  syncHidden();
+}
+
+function loop(anim) {
+  loops.add(anim);
+  if (document.hidden) anim.pause();
+  const drop = () => loops.delete(anim);
+  anim.finished.then(drop, drop);
+  return anim;
+}
+
+// ---- reveal ---------------------------------------------------------------------------------
+
+const revealed = new WeakSet();
+const REVEAL = {
+  rise: [{ opacity: 0, transform: 'translateY(10px)', offset: 0 }],
+  pop: [{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
+  fade: [{ opacity: 0, offset: 0 }],
+};
+
+function targetsOf(root, selector) {
+  const roots = root instanceof Element ? [root] : root ? [...root] : [];
+  const out = [];
+  for (const r of roots) {
+    if (!(r instanceof Element)) continue;
+    if (!selector || r.matches(selector)) out.push(r);
+    if (selector) out.push(...r.querySelectorAll(selector));
+  }
+  return out;
+}
+
+/** Elements rise 10 px and fade in, one after another. `root` is an element (it and its
+ *  descendants matching `selector` animate) or a list of elements. `data-reveal="pop"` pops
+ *  with the spring instead (badges), `data-reveal="fade"` only fades. An element animates
+ *  once: run reveal again after inserting rows and only the new ones arrive
+ *  ({again: true} replays them all). The stagger stops growing after `max` elements, so a
+ *  long list never takes long.
+ *    reveal(view)                                  // every [data-reveal] in the view
+ *    reveal(newRows, null)                         // these rows themselves
+ *    reveal(tbody, 'tr', {stagger: 30})            */
+export function reveal(root, selector = '[data-reveal]', { stagger = 45, delay = 0, duration = 420, max = 12, again = false } = {}) {
+  const els = targetsOf(root, selector).filter(el => again || !revealed.has(el));
+  for (const el of els) revealed.add(el);
+  if (!els.length || reducedMotion()) return Promise.resolve();
+  return settleAll(els.map((el, i) => {
+    if (!canAnimate(el)) return null;
+    const kind = REVEAL[el.dataset.reveal] ? el.dataset.reveal : 'rise';
+    return el.animate(REVEAL[kind], {
+      duration: kind === 'pop' ? 340 : duration,
+      delay: delay + Math.min(i, max) * stagger,
+      easing: kind === 'pop' ? EASE.spring : EASE.out,
+      fill: 'backwards',
+    });
+  }));
+}
+
+// ---- countUp: an odometer -------------------------------------------------------------------
+
+const counting = new WeakMap(); // el -> finish(apply)
+const isDigit = ch => ch >= '0' && ch <= '9';
+
+/** A number rolls into place like an odometer: each digit is a strip of numerals that
+ *  slides (transform only) to its value, the right-hand digits spinning further. The
+ *  element's box has its final width from the first frame, and its final text replaces the
+ *  odometer when it stops. Screen readers get the final value at once (a visually hidden
+ *  copy, and aria-label while it rolls).
+ *    countUp(el, 1284)                                  // "1,284"
+ *    countUp(el, 0.9, {format: v => pct(v)})            // "90%": only the digits roll
+ *    countUp(el, n, {from: previous})                   // a live count moving on */
+export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } = {}) {
+  if (!el) return Promise.resolve();
+  const fmt = typeof format === 'function' ? format : n => Number(n).toLocaleString();
+  const finalText = String(fmt(to));
+  const running = counting.get(el);
+  if (running) running(false);
+  if (reducedMotion() || !canAnimate(el)) { el.textContent = finalText; return Promise.resolve(); }
+
+  const startDigits = [...String(fmt(from))].filter(isDigit);
+  const chars = [...finalText];
+  const up = !(Number(to) < Number(from));
+  const delta = Math.abs(Number(to) - Number(from));
+  const known = Number.isFinite(delta);
+  let right = chars.filter(isDigit).length; // digits from here to the right, this one included
+  const odo = hidden(span('odo'));
+  const anims = [];
+
+  for (const ch of chars) {
+    if (!isDigit(ch)) { odo.append(span('odo-sep', ch)); continue; }
+    right -= 1; // 0 for the right-hand digit
+    const end = Number(ch);
+    const si = startDigits.length - 1 - right;
+    const start = si >= 0 ? Number(startDigits[si]) : 0;
+    const d = up ? (end - start + 10) % 10 : (start - end + 10) % 10;
+    // How far this wheel turns: the real distance in its unit, at most two extra turns.
+    const units = known ? Math.floor(delta / 10 ** right) : d + 10;
+    const travel = d + 10 * Math.min(2, Math.max(0, Math.floor((units - d) / 10)));
+    if (!travel) { odo.append(span('odo-digit', ch)); continue; }
+    const strip = span('odo-strip');
+    const first = up ? start : end;
+    for (let k = 0; k <= travel; k++) strip.append(span(null, String((first + k) % 10)));
+    const col = span('odo-col');
+    col.append(strip);
+    odo.append(col);
+    const endY = `${(-travel / (travel + 1)) * 100}%`;
+    anims.push(strip.animate(
+      up ? [{ transform: 'translateY(0)' }, { transform: `translateY(${endY})` }]
+        : [{ transform: `translateY(${endY})` }, { transform: 'translateY(0)' }],
+      { duration, delay, easing: EASE.out, fill: 'both' }));
+  }
+
+  const hadLabel = el.getAttribute('aria-label');
+  const sr = span('sr-only', finalText);
+  el.replaceChildren(odo, sr);
+  el.setAttribute('aria-label', finalText);
+  el.classList.add('is-counting');
+
+  let done = false;
+  const finish = apply => {
+    if (done) return;
+    done = true;
+    counting.delete(el);
+    for (const a of anims) a.cancel();
+    el.classList.remove('is-counting');
+    if (hadLabel === null) el.removeAttribute('aria-label'); else el.setAttribute('aria-label', hadLabel);
+    // A view that rewrote the element meanwhile keeps its own text.
+    if (apply && odo.parentNode === el) el.textContent = finalText;
+  };
+  counting.set(el, finish);
+  return settleAll(anims).then(() => finish(true));
+}
+
+// ---- flipIn: a split-flap read --------------------------------------------------------------
+
+/** The plate's characters flip in left to right like a split-flap board: a blank card
+ *  drops, then the character lands on it. Then the confidence ticks draw in, lane-line
+ *  style (scaleX from the left). The chip's text is already there; only its presentation
+ *  moves. `{glint: true}` ends with a glint (the plate detail hero).
+ *    flipIn(plateChip({display: 'AXJL-595', chars}))            // after inserting it
+ *    flipIn(chip, {delay: 200, stagger: 40})                    */
+export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shine = false } = {}) {
+  if (!chip || reducedMotion() || !canAnimate(chip)) return Promise.resolve();
+  const glyphs = [...chip.querySelectorAll('.plate-text > span:not(.flip-card)')];
+  const fs = parseFloat(getComputedStyle(chip).fontSize) || 28;
+  const p = `perspective(${Math.round(fs * 7)}px)`;
+  const D = 300;
+  const anims = [];
+  const cards = [];
+  let i = 0;
+  for (const g of glyphs) {
+    const at = delay + i * stagger;
+    if (g.classList.contains('sep')) {
+      anims.push(g.animate([{ opacity: 0, offset: 0 }], { duration: 140, delay: at, fill: 'backwards' }));
+      continue;
+    }
+    i += 1;
+    const card = hidden(span('flip-card'));
+    card.style.gridArea = `1 / ${g.style.gridColumnStart || i}`;
+    g.before(card);
+    cards.push(card);
+    anims.push(card.animate([
+      { transform: `${p} rotateX(-90deg)`, opacity: 1, offset: 0 },
+      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.38 },
+      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.55 },
+      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 0.8 },
+      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 1 },
+    ], { duration: D, delay: at, easing: 'linear', fill: 'both' }));
+    anims.push(g.animate([
+      { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0 },
+      { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0.42 },
+      { transform: `${p} rotateX(10deg)`, opacity: 1, offset: 0.82 },
+    ], { duration: D, delay: at, easing: EASE.out, fill: 'backwards' }));
+  }
+  const landed = delay + Math.max(0, i - 1) * stagger + D * 0.8;
+  if (ticks) {
+    [...chip.querySelectorAll('.tick')].forEach((t, k) => {
+      anims.push(t.animate([{ transform: 'scaleX(0)', offset: 0 }],
+        { duration: 200, delay: landed - 120 + k * 28, easing: EASE.out, fill: 'backwards' }));
+    });
+  }
+  const all = settleAll(anims).then(() => { for (const c of cards) c.remove(); });
+  if (!shine) return all;
+  return Promise.all([all, glint(chip, { delay: landed + 80 })]).then(() => undefined);
+}
+
+// ---- glint: retroreflective sheen ------------------------------------------------------------
+
+/** One light sweep across a plate chip, like headlights catching retroreflective sheeting.
+ *  Hover and keyboard focus play it through CSS alone; call glint() for a read that lands.
+ *  Works on any element with rounded corners (it adds a .plate-sheen layer when missing). */
+export function glint(el, { delay = 0 } = {}) {
+  if (!el || reducedMotion()) return Promise.resolve();
+  let sheen = el.querySelector(':scope > .plate-sheen');
+  if (!sheen) {
+    sheen = hidden(span('plate-sheen'));
+    if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+    el.append(sheen);
+  }
+  return new Promise(resolve => {
+    setTimeout(() => {
+      sheen.classList.remove('run');
+      void sheen.offsetWidth; // restart the CSS animation
+      sheen.classList.add('run');
+      setTimeout(() => { sheen.classList.remove('run'); resolve(); }, 820);
+    }, delay);
+  });
+}
+
+// ---- scanSweep: the reader at work -----------------------------------------------------------
+
+/** A xenon scan line with a soft trailing glow sweeps down over an image or video box, and
+ *  keeps sweeping until stop(). Use it while the server reads. The container becomes
+ *  position: relative if it was static. Under reduced motion the box gets a still xenon
+ *  tint and edge instead.
+ *    const sweep = scanSweep(photoBox);
+ *    try { result = await upload(...) } finally { await sweep.stop(); }  */
+export function scanSweep(container, { duration = 1500 } = {}) {
+  const noop = { el: null, stop: () => Promise.resolve() };
+  if (!container) return noop;
+  const layer = hidden(span('scan-sweep'));
+  const line = span('scan-line');
+  layer.append(line);
+  const restorePosition = getComputedStyle(container).position === 'static';
+  if (restorePosition) container.style.position = 'relative';
+  container.append(layer);
+
+  let anim = null;
+  if (reducedMotion() || !canAnimate(line)) {
+    layer.classList.add('is-still');
+  } else {
+    layer.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DUR.fast, easing: EASE.out });
+    // The line box is 30% of the container: -100% is just above it, 334% just below.
+    anim = loop(line.animate(
+      [{ transform: 'translateY(-100%)' }, { transform: 'translateY(334%)' }],
+      { duration, iterations: Infinity, easing: EASE.inOut }));
+  }
+
+  let stopping = null;
+  const stop = () => {
+    if (stopping) return stopping;
+    const out = !reducedMotion() && canAnimate(layer)
+      ? layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE.out, fill: 'forwards' }) : null;
+    stopping = settle(out).then(() => {
+      if (anim) anim.cancel();
+      layer.remove();
+      if (restorePosition) container.style.position = '';
+    });
+    return stopping;
+  };
+  return { el: layer, stop };
+}
+
+// ---- lockOn: boxes lock onto plates ----------------------------------------------------------
+
+/** A detection box locks on: its corner brackets close in from 1.4x to the box, then the
+ *  box's number (`.box-num` or `[data-box-num]` inside it) pops with the spring. The
+ *  brackets stay as the box's corners (colour: --lock-color, default xenon). The box
+ *  should be positioned (absolute over the photo); a static one becomes relative.
+ *    boxes.sort(byLeft).forEach((b, i) => lockOn(b, {delay: i * 70}));
+ *  For a <canvas> overlay, see lockOnAt() and drawLockBrackets(). */
+export function lockOn(boxEl, { delay = 0, number = '.box-num, [data-box-num]' } = {}) {
+  if (!boxEl) return Promise.resolve();
+  let lock = boxEl.querySelector(':scope > .lock');
+  if (!lock) {
+    lock = hidden(span('lock'));
+    for (let k = 0; k < 4; k++) lock.append(document.createElement('i'));
+    if (getComputedStyle(boxEl).position === 'static') boxEl.style.position = 'relative';
+    boxEl.append(lock);
+  }
+  if (reducedMotion() || !canAnimate(lock)) return Promise.resolve();
+  const anims = [
+    boxEl.animate([{ opacity: 0, offset: 0 }], { duration: 120, delay, fill: 'backwards' }),
+    lock.animate([
+      { transform: 'scale(1.4)', opacity: 0, offset: 0 },
+      { opacity: 1, offset: 0.35 },
+      { transform: 'scale(1)', opacity: 1, offset: 1 },
+    ], { duration: 320, delay, easing: EASE.out, fill: 'backwards' }),
+  ];
+  const num = number ? boxEl.querySelector(number) : null;
+  if (num) {
+    anims.push(num.animate([{ transform: 'scale(.3)', opacity: 0, offset: 0 }],
+      { duration: 320, delay: delay + 220, easing: EASE.spring, fill: 'backwards' }));
+  }
+  return settleAll(anims);
+}
+
+function cubicBezier(x1, y1, x2, y2) {
+  const bx = t => 3 * x1 * t * (1 - t) ** 2 + 3 * x2 * t * t * (1 - t) + t ** 3;
+  const by = t => 3 * y1 * t * (1 - t) ** 2 + 3 * y2 * t * t * (1 - t) + t ** 3;
+  return x => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let lo = 0;
+    let hi = 1;
+    for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (bx(mid) < x) lo = mid; else hi = mid; }
+    return by((lo + hi) / 2);
+  };
+}
+const easeOut = cubicBezier(0.2, 0.8, 0.2, 1);
+const easeSpring = cubicBezier(0.34, 1.56, 0.64, 1);
+
+/** lockOn for canvas overlays: where the lock stands `elapsed` ms after a box appeared.
+ *  {scale} goes 1.4 -> 1 (the brackets), {alpha} 0 -> 1, {pop} 0 -> 1 with the spring's
+ *  overshoot (the box number), {done} once all have settled. Reduced motion: settled. */
+export function lockOnAt(elapsed) {
+  if (reducedMotion() || !(elapsed >= 0)) return { scale: 1, alpha: 1, pop: 1, done: true };
+  const t = Math.min(1, elapsed / 320);
+  return {
+    scale: 1.4 - 0.4 * easeOut(t),
+    alpha: Math.min(1, elapsed / 112),
+    pop: easeSpring(Math.min(1, Math.max(0, (elapsed - 220) / 320))),
+    done: elapsed >= 540,
+  };
+}
+
+/** Draw the four corner brackets of a box on a 2D canvas, closing in as lockOnAt(elapsed)
+ *  says. Call it from the overlay's draw loop with the ms since the box first appeared.
+ *    drawLockBrackets(ctx, x, y, w, h, {elapsed: now - box.seenAt, color: '#45D4FF'}) */
+export function drawLockBrackets(ctx, x, y, w, h, { elapsed = Infinity, color = '#45D4FF', lineWidth = 2, len } = {}) {
+  const { scale, alpha } = lockOnAt(elapsed);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const sw = w * scale;
+  const sh = h * scale;
+  const l = len || Math.max(6, Math.min(16, Math.min(sw, sh) * 0.3));
+  const x0 = cx - sw / 2;
+  const y0 = cy - sh / 2;
+  const x1 = cx + sw / 2;
+  const y1 = cy + sh / 2;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 + l); ctx.lineTo(x0, y0); ctx.lineTo(x0 + l, y0);
+  ctx.moveTo(x1 - l, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + l);
+  ctx.moveTo(x1, y1 - l); ctx.lineTo(x1, y1); ctx.lineTo(x1 - l, y1);
+  ctx.moveTo(x0 + l, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - l);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---- pulse: attention -----------------------------------------------------------------------
+
+/** An attention pulse for something new that needs a look (a new alert, a count going up):
+ *  a ring swells out of the element and fades, `times` times. Small elements (a count
+ *  pill, a badge) also bump. A table row tints its cells instead. `tone` is any CSS
+ *  colour (default tail-light red).
+ *    pulse(alertRow)                       pulse(countEl, {tone: 'var(--amber)'}) */
+export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
+  if (!el || reducedMotion() || !canAnimate(el)) return Promise.resolve();
+  const rect = el.getBoundingClientRect();
+  if (el instanceof HTMLTableRowElement) {
+    el.style.setProperty('--pulse-tone', tone);
+    const cells = [...el.cells].map(td => {
+      const tint = hidden(span('pulse-tint'));
+      if (getComputedStyle(td).position === 'static') td.style.position = 'relative';
+      td.append(tint);
+      return tint;
+    });
+    const anims = cells.map(t => t.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }],
+      { duration: 900, iterations: times, easing: EASE.inOut }));
+    return settleAll(anims).then(() => { for (const t of cells) t.remove(); });
+  }
+  const ring = hidden(span('pulse-ring'));
+  ring.style.setProperty('--pulse-tone', tone);
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  el.append(ring);
+  const sx = 1 + 20 / Math.max(rect.width, 1);
+  const sy = 1 + 20 / Math.max(rect.height, 1);
+  const anims = [ring.animate([
+    { transform: 'scale(1)', opacity: 0.9 },
+    { transform: `scale(${sx}, ${sy})`, opacity: 0 },
+  ], { duration: 900, iterations: times, easing: EASE.out })];
+  if (rect.width < 120 && rect.height < 60) {
+    anims.push(el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.12)', offset: 0.3 }, { transform: 'scale(1)' }],
+      { duration: 900, iterations: times, easing: EASE.out, composite: 'add' }));
+  }
+  return settleAll(anims).then(() => ring.remove());
+}
+
+/** A brief headlight sweep across a row: a soft xenon band passes left to right once.
+ *  Use it to point at a row that just arrived (Overview's latest reads). */
+export function headlight(el, { delay = 0 } = {}) {
+  if (!el || reducedMotion() || !canAnimate(el)) return Promise.resolve();
+  const band = hidden(span('headlight'));
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  el.append(band);
+  const beam = span('headlight-beam');
+  band.append(beam);
+  const a = beam.animate([{ transform: 'translateX(-100%)' }, { transform: 'translateX(400%)' }],
+    { duration: 900, delay, easing: EASE.inOut, fill: 'backwards' });
+  return settle(a).then(() => band.remove());
+}
+
+// ---- moving between pages -------------------------------------------------------------------
+
+const routes = new WeakMap(); // viewEl -> {gen, anim}
+
+/** The page change. With `swap`: the outgoing view fades out (120 ms), `await swap()`
+ *  replaces the content, then the incoming view rises in (240 ms); resolves with swap's
+ *  result. Without `swap`: only the rise in, for content a view replaces by itself. Only
+ *  opacity and transform move, so focus, scroll and the view's own listeners are untouched.
+ *  A newer call on the same element takes over: the older one stops animating it.
+ *    await routeTransition(viewEl, async () => { unmount(); mount(viewEl) });  */
+export async function routeTransition(viewEl, swap) {
+  if (!viewEl) return swap ? swap() : undefined;
+  const state = routes.get(viewEl) || { gen: 0, anim: null };
+  routes.set(viewEl, state);
+  const gen = ++state.gen;
+  const mine = () => state.gen === gen;
+  const still = reducedMotion() || !canAnimate(viewEl);
+  if (state.anim) { state.anim.cancel(); state.anim = null; }
+  if (swap && !still && viewEl.childElementCount) {
+    const out = viewEl.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }],
+      { duration: 120, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+    state.anim = out;
+    await settle(out);
+    if (!mine()) return undefined; // a newer page change owns the view now
+  }
+  const result = swap ? await swap() : undefined;
+  if (!mine()) return result;
+  if (state.anim) { state.anim.cancel(); state.anim = null; }
+  if (!still) {
+    const inn = viewEl.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 240, easing: EASE.out });
+    state.anim = inn;
+    settle(inn).then(() => { if (state.anim === inn) state.anim = null; });
+  }
+  return result;
+}
+
+const indicatorAt = new WeakMap(); // indicator -> {pos, size}
+
+/** Slide a marker (the rail's amber lane line, the tab bar's) onto `target` along `axis`
+ *  ('y' or 'x'): the final place is set at once and the move is played from the old place
+ *  (FLIP), stretching like a light streak on the way. `null` hides it. The marker is
+ *  absolutely positioned in the same offset parent as the targets' container. */
+export function slideIndicator(indicator, target, { axis = 'y', animate = true } = {}) {
+  if (!indicator) return;
+  if (!target || !target.getClientRects().length) { indicator.hidden = true; return; }
+  const box = indicator.offsetParent || indicator.parentElement;
+  if (!box) return;
+  const r = target.getBoundingClientRect();
+  const b = box.getBoundingClientRect();
+  const pos = axis === 'y' ? r.top - b.top + box.scrollTop : r.left - b.left + box.scrollLeft;
+  const size = axis === 'y' ? r.height : r.width;
+  const was = indicatorAt.get(indicator);
+  const wasHidden = indicator.hidden;
+  indicator.hidden = false;
+  indicator.style.setProperty(axis === 'y' ? 'height' : 'width', `${size}px`);
+  const move = v => (axis === 'y' ? `translate3d(0, ${v}px, 0)` : `translate3d(${v}px, 0, 0)`);
+  indicator.style.transform = move(pos);
+  indicatorAt.set(indicator, { pos, size });
+  if (!animate || wasHidden || !was || was.pos === pos || reducedMotion() || !canAnimate(indicator)) return;
+  const stretch = axis === 'y' ? 'scaleY(1.5)' : 'scaleX(1.35)';
+  indicator.animate([
+    { transform: `${move(was.pos)}` },
+    { transform: `${move((was.pos + pos) / 2)} ${stretch}`, offset: 0.45 },
+    { transform: move(pos) },
+  ], { duration: 380, easing: EASE.out });
+}
+
+/** Give a segmented control a sliding pill: `group` holds items (`item` selector, default
+ *  '.seg-item') that each wrap a radio. The pill sits under the checked item and slides to
+ *  a new one with the spring (FLIP: the new size and place are set at once, the move is a
+ *  transform). The group gets .has-pill, which turns off the per-item checked background.
+ *  Returns {update, destroy}; ui.js segmented() calls this for you. */
+export function segPill(group, { item = '.seg-item' } = {}) {
+  if (!group) return { update() {}, destroy() {} };
+  let pill = group.querySelector(':scope > .seg-pill');
+  if (!pill) { pill = hidden(span('seg-pill')); group.prepend(pill); }
+  group.classList.add('has-pill');
+  let last = null;
+  const update = ({ animate = true } = {}) => {
+    const on = [...group.querySelectorAll(item)].find(el => el.querySelector('input:checked'));
+    if (!on) { pill.hidden = true; last = null; return; }
+    const x = on.offsetLeft;
+    const y = on.offsetTop;
+    const w = on.offsetWidth;
+    const hgt = on.offsetHeight;
+    pill.hidden = false;
+    pill.style.width = `${w}px`;
+    pill.style.height = `${hgt}px`;
+    pill.style.transform = `translate(${x}px, ${y}px)`;
+    const prev = last;
+    last = { x, y, w };
+    if (!animate || !prev || (prev.x === x && prev.y === y && prev.w === w) || reducedMotion() || !canAnimate(pill)) return;
+    pill.animate([
+      { transform: `translate(${prev.x}px, ${prev.y}px) scaleX(${prev.w / w})` },
+      { transform: `translate(${x}px, ${y}px) scaleX(1)` },
+    ], { duration: 360, easing: EASE.spring });
+  };
+  const onChange = () => update();
+  group.addEventListener('change', onChange);
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => update({ animate: false })) : null;
+  if (ro) ro.observe(group);
+  update({ animate: false });
+  return {
+    update,
+    destroy() { group.removeEventListener('change', onChange); if (ro) ro.disconnect(); pill.remove(); group.classList.remove('has-pill'); },
+  };
+}
+
+// ---- the read -------------------------------------------------------------------------------
+
+/** "The read", the signature sequence, once the server has answered (stop the scanSweep
+ *  first): boxes lock on left to right, each result row rises with its plate flipping in
+ *  and its ticks drawing, and the rows' badges pop in last. About 1.2 s at most; all the
+ *  data is already in the DOM. `light: true` skips the boxes and tightens the timing
+ *  (Live, Overview's latest reads, the plate detail).
+ *    await sweep.stop();
+ *    readSequence({boxes: [...frame.querySelectorAll('.box')], rows: [...list.children]});  */
+export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = '.badge', light = false } = {}) {
+  if (reducedMotion()) {
+    for (const b of boxes) lockOn(b);
+    return Promise.resolve();
+  }
+  const ordered = [...boxes].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+  const boxStep = ordered.length > 1 ? Math.min(70, 280 / (ordered.length - 1)) : 0;
+  const jobs = ordered.map((b, i) => lockOn(b, { delay: i * boxStep }));
+  const rowsAt = ordered.length ? 160 + Math.min(280, (ordered.length - 1) * boxStep) : 0;
+  const list = [...rows];
+  const rowStep = list.length > 1 ? Math.min(light ? 60 : 90, 300 / (list.length - 1)) : 0;
+  list.forEach((row, i) => {
+    const at = rowsAt + i * rowStep;
+    jobs.push(reveal(row, null, { delay: at, again: true, duration: 360 }));
+    const plate = chip ? (row.matches(chip) ? row : row.querySelector(chip)) : null;
+    if (plate) jobs.push(flipIn(plate, { delay: at + 60, stagger: light ? 40 : 55 }));
+    const pops = badges ? [...row.querySelectorAll(badges)] : [];
+    pops.forEach((badge, k) => {
+      if (!canAnimate(badge)) return;
+      jobs.push(settle(badge.animate([{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
+        { duration: 320, delay: at + (light ? 420 : 560) + k * 50, easing: EASE.spring, fill: 'backwards' })));
+    });
+  });
+  return Promise.all(jobs).then(() => undefined);
+}
