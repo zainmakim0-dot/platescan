@@ -9,10 +9,10 @@
 // while an amber light trail draws along the hero's foot; the chart's columns grow up from
 // the baseline; the most-seen bars grow out; the latest reads rise with their plates
 // flipping in. Afterwards motion only answers data: a new read flips in with a headlight
-// sweep, a count rolls on, the current column rises, a new alert pulses.
+// sweep, a count rolls on, the current column rises, a new alert's row flashes.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill } from '../motion.js';
+import { EASE, countUp, flipIn, headlight, reducedMotion, reveal, segPill } from '../motion.js';
 import {
   alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   sentence, svg, timeAgo, toast, whereOf,
@@ -20,8 +20,8 @@ import {
 
 const RANGES = [
   { id: '24h', label: 'Today', hero: 'Today on the road', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
-  { id: '7d', label: '7 days', hero: 'This week on the road', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
-  { id: '30d', label: '30 days', hero: 'This month on the road', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
+  { id: '7d', label: '7 days', hero: 'The last 7 days on the road', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
+  { id: '30d', label: '30 days', hero: 'The last 30 days on the road', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
 ];
 // The hero's four counts. `tone` is the road light each one carries (a lane mark by its
 // label): xenon for reads, dusk for data, green for your list, tail-light red for alerts.
@@ -346,6 +346,7 @@ export function mount(root, params = {}) {
     buildChartPanel();
     refreshDash();
     el.entering = false;
+    el.alertsSettled = true; // from now on a new alert rings (none were open, or they all were)
     reveal(page, '[data-reveal]', { stagger: 55 });
     trail(AT.trail);
   }
@@ -424,7 +425,7 @@ export function mount(root, params = {}) {
 
   function hero() {
     el.heroTitle = h('h2', { id: 'ov-hero-h' }, rangeById(state.range).hero);
-    el.heroSub = h('p', { class: 'ov-hero-sub' }, rangeById(state.range).title);
+    el.heroSub = h('p', { class: 'ov-hero-sub' }, heroSub());
     el.nums = {};
     el.shown = {};
     el.counts = h('dl', { class: 'ov-counts' }, COUNTS.map(c => {
@@ -452,6 +453,15 @@ export function mount(root, params = {}) {
         el.rangeBox),
       el.counts,
       el.trail);
+  }
+
+  /** Under the hero's title, the exact window: "The last 24 hours" under "Today", and
+   *  "Since Sep 21" under the longer ranges, whose title already says how long. */
+  function heroSub() {
+    const range = rangeById(state.range);
+    const since = state.stats && Number(state.stats.since);
+    if (range.id === '24h' || !(since > 0)) return range.title;
+    return `Since ${MONTH_DAY.format(new Date(since * 1000))}`;
   }
 
   /** The amber light trail along the hero's foot draws in, left to right, like a long
@@ -483,9 +493,9 @@ export function mount(root, params = {}) {
     const range = rangeById(state.range);
     if (el.heroTitle.textContent !== range.hero) {
       el.heroTitle.textContent = range.hero;
-      el.heroSub.textContent = range.title;
       if (!el.entering) trail();
     }
+    el.heroSub.textContent = heroSub();
     const total = s.total || 0;
     const open = state.openAlerts;
     const values = { total, unique: s.unique || 0, listed: s.listed || 0, alerts: open };
@@ -785,24 +795,32 @@ export function mount(root, params = {}) {
       : h('p', { class: 'ov-quiet ov-clear' }, icon('check'), 'No open alerts.');
     el.alerts.classList.toggle('is-open', list.length > 0);
     el.alerts.replaceChildren(head, body);
-    // An alert that was not here before rises in; once the page has settled it also rings
-    // once in its tone (red, or amber for a possible match). Rows rebuilt for a refresh or
-    // a dismissal stay still.
+    // An alert that was not here before rises in; once the page has settled (a new alert,
+    // not one open on arrival) it also rings: its row flashes its tone twice, red or amber
+    // for a possible match. Rows rebuilt for a refresh or a dismissal stay still.
     const seen = el.alertSeen || new Set();
     const fresh = rows.filter(r => !seen.has(r.dataset.alert));
     el.alertSeen = new Set(rows.map(r => r.dataset.alert));
     if (fresh.length) {
       reveal(fresh, null, { stagger: 40 });
-      if (el.alertsSettled) {
-        for (const r of fresh) pulse(r, { tone: r.classList.contains('is-possible') ? 'var(--amber)' : 'var(--stop)', times: 1 });
-      }
+      if (el.alertsSettled) fresh.forEach(ring);
     }
-    el.alertsSettled = true;
     if (focusAfter === 'heading') heading.focus();
     else if (focusAfter != null) {
       const b = el.alerts.querySelector(`[data-alert="${focusAfter}"] .ov-dismiss`);
       if (b) b.focus(); else heading.focus();
     }
+  }
+
+  /** A tail-light flash inside an alert row: a tinted overlay with a lit edge that blinks
+   *  twice (opacity only). It sits inside the row, so the list's rounded clip cannot cut it. */
+  function ring(row) {
+    if (reducedMotion()) return;
+    const flash = h('span', { class: 'ov-ring', 'aria-hidden': 'true' });
+    row.append(flash);
+    const gone = () => flash.remove();
+    flash.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }],
+      { duration: 720, iterations: 2, easing: EASE.inOut }).finished.then(gone, gone);
   }
 
   function alertRow(a) {
@@ -1049,13 +1067,15 @@ export function mount(root, params = {}) {
   }
 
   /** Put a decoded still in the frame. The new picture fades in over the old one (opacity
-   *  only), then the old one goes: the tile never flashes empty. */
+   *  only), then the old one goes: the tile never flashes empty. It fades up to the opacity
+   *  the tile gives it, so a stopped camera's dimmed still never flashes to full brightness. */
   function showStill(frame, img) {
     const old = [...frame.children];
     frame.append(img);
     const done = () => { for (const o of old) o.remove(); };
     if (!old.length || reducedMotion() || typeof img.animate !== 'function') { done(); return; }
-    img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: EASE.out })
+    const to = getComputedStyle(img).opacity;
+    img.animate([{ opacity: 0 }, { opacity: to }], { duration: 420, easing: EASE.out })
       .finished.then(done, done);
   }
 

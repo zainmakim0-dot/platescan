@@ -119,9 +119,22 @@
 .ov-num-link::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
 .ov-num-link:focus-visible { outline: none; }
 .ov-count-alerts:has(.ov-num-link:focus-visible) { outline: 2px solid var(--amber); outline-offset: -2px; }
-.ov-count-alerts { transition: background-color var(--t) var(--ease-out); }
-.ov-count-alerts:hover { background-color: var(--tint); }
-/* above 0 the count glows tail-light red, and a red glow breathes up from the lane */
+/* the hover wash is its own layer under the number, faded in (opacity only) */
+.ov-num-link::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 12px;
+  background: var(--tint);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
+}
+.ov-count-alerts:hover .ov-num-link::before { opacity: 1; }
+/* Above 0 the count glows tail-light red, and a red glow breathes round the number. The
+   glow's box starts inside the cell and fades to nothing at its edges (closest-side), so it
+   never crosses the lane line into the next count. */
 .ov-count-alerts.is-hot .ov-num {
   color: var(--stop-text);
   filter: drop-shadow(0 0 12px color-mix(in srgb, var(--stop) 65%, transparent));
@@ -129,11 +142,11 @@
 .ov-count-alerts.is-hot::after {
   content: "";
   position: absolute;
-  left: -50px;
-  bottom: -22px;
+  left: 0;
+  bottom: -6px;
   z-index: -1;
-  width: 200px;
-  height: 120px;
+  width: 92px;
+  height: 84px;
   /* about 30% at night, half that by day (the atmosphere's own glow strength, doubled) */
   background: radial-gradient(closest-side, color-mix(in srgb, var(--stop) calc(var(--glow-amber) * 2.2), transparent), transparent);
   pointer-events: none;
@@ -313,6 +326,17 @@ a.ov-read { color: inherit; text-decoration: none; }
 .ov-alert-label .icon { width: 16px; height: 16px; color: var(--stop); }
 .ov-alert.is-possible .ov-alert-label .icon { color: var(--amber); } /* a lookalike read: a possible match */
 .v-overview .ov-alert .details { flex-direction: column; align-items: flex-start; gap: 2px; }
+/* a new alert's flash (overview.js ring): a tint with a lit left edge, inside the row */
+.ov-ring {
+  --ring: var(--stop);
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--ring) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--ring), inset 0 0 0 1px color-mix(in srgb, var(--ring) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.ov-alert.is-possible .ov-ring { --ring: var(--amber); }
 .ov-alerts .ov-clear { display: flex; align-items: center; gap: 8px; }
 .ov-alerts .ov-clear .icon { color: var(--go); }
 
@@ -339,11 +363,21 @@ a.ov-read { color: inherit; text-decoration: none; }
   border-radius: 12px;
   background: var(--road-3);
   box-shadow: 0 0 0 1px var(--line);
-  transition: box-shadow var(--t) var(--ease-out);
 }
-.ov-cam:hover .ov-still {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xenon) 55%, transparent), 0 10px 30px -14px color-mix(in srgb, var(--xenon) 60%, transparent);
+/* on hover the frame lights up from inside: a xenon rim and glow, faded in (opacity only) */
+.ov-still::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--xenon) 65%, transparent),
+    inset 0 0 28px -6px color-mix(in srgb, var(--xenon) 55%, transparent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+  pointer-events: none;
 }
+.ov-cam:hover .ov-still::after { opacity: 1; }
 .ov-frame { position: absolute; inset: 0; display: block; }
 .ov-frame > img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .ov-cam.is-stopped .ov-frame > img { opacity: .4; filter: grayscale(1); }
@@ -463,6 +497,7 @@ a.ov-read { color: inherit; text-decoration: none; }
   .ov-count { padding: 6px 12px 8px; }
   .ov-count:nth-child(odd) { padding-left: 0; }
   .ov-count:nth-child(odd)::before { display: none; }
+  .ov-count-alerts.is-hot::after { width: 76px; }
   .ov-chart-empty { height: 188px; }
 
   .v-overview .panel > .rows > .row {
