@@ -9,9 +9,12 @@
 .pl-filters {
   display: grid;
   gap: 20px;
-  padding: 20px;
-  border-radius: 12px;
-  background: var(--road-2);
+  padding: 20px 24px 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  background-clip: padding-box;
+  box-shadow: inset 0 1px 0 var(--hi);
 }
 
 .pl-search {
@@ -24,30 +27,38 @@
 .pl-q-box { position: relative; }
 .pl-q-box > .icon {
   position: absolute;
+  z-index: 1;
   top: 50%;
-  left: 14px;
-  width: 22px;
-  height: 22px;
+  left: 16px;
+  width: 24px;
+  height: 24px;
   transform: translateY(-50%);
   color: var(--fog);
   pointer-events: none;
+  transition: color var(--t) var(--ease-out), filter var(--t) var(--ease-out);
+}
+/* the search lights up like a headlight while you type in it */
+.pl-q-box:focus-within > .icon {
+  color: var(--xenon-text);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--xenon) 60%, transparent));
 }
 .v-plates .pl-q-input {
-  min-height: 52px;
-  padding-left: 46px;
-  font: 600 22px/1 var(--font-display);
-  letter-spacing: .05em;
+  min-height: 56px;
+  padding-left: 52px;
+  border-radius: 12px;
+  font: 600 24px/1 var(--font-display);
+  letter-spacing: .06em;
   font-variant-numeric: tabular-nums;
 }
 .v-plates .pl-q-input:not(:placeholder-shown) { text-transform: uppercase; }
 .v-plates .pl-q-input::placeholder { font: 400 17px/1 var(--font-body); letter-spacing: 0; }
 /* The switch sits level with the input, under the field's label. */
-.pl-lookalike { margin-top: 33px; }
+.pl-lookalike { margin-top: 35px; }
 
 .pl-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 16px 32px;
 }
 .pl-when { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -60,44 +71,8 @@
 .pl-mini { display: grid; gap: 6px; min-width: 0; }
 .pl-mini > span { margin-bottom: 0; }
 
-/* time presets: one segmented control of radios */
-.pl-seg {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--road);
-}
-.pl-seg-item { position: relative; display: flex; }
-.pl-seg-item input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.pl-seg-item span {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  padding: 0 12px;
-  border-radius: 6px;
-  color: var(--fog);
-  font-weight: 500;
-  white-space: nowrap;
-}
-.pl-seg-item:hover span { color: var(--ink); }
-.pl-seg-item input:checked + span {
-  background: var(--road-3);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.pl-seg-item input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 1px; }
+/* time presets: the shared segmented control (.seg); its pill slides (motion.js segPill) */
+.pl-seg { max-width: 100%; }
 
 .pl-more { display: none; }
 
@@ -116,14 +91,44 @@
 /* ================================================================== */
 /* /plates: results                                                    */
 /* ================================================================== */
-.pl-results { display: grid; gap: 12px; min-width: 0; }
-.pl-body { min-width: 0; }
-.pl-results[aria-busy="true"] .pl-table-wrap { opacity: .6; }
+.pl-results { display: grid; gap: 14px; min-width: 0; }
+.pl-body { position: relative; min-width: 0; }
+/* While results load, the table dims and a xenon reader beam runs along its top edge; both
+   wait 150 ms, so a quick answer never flashes them. */
+.pl-table-wrap { transition: opacity var(--t-fast) var(--ease-out); }
+.pl-results[aria-busy="true"] .pl-table-wrap { opacity: .6; transition-delay: 150ms; }
+.pl-beam {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.pl-results[aria-busy="true"] .pl-beam { opacity: 1; transition-delay: 150ms; }
+.pl-beam::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 32%;
+  background: linear-gradient(90deg, transparent, var(--beam) 55%, var(--beam-core) 85%, transparent);
+  box-shadow: 0 0 10px var(--beam);
+  transform: translateX(-100%);
+}
+.pl-results[aria-busy="true"] .pl-beam::before { animation: pl-beam 1.1s var(--ease-out) infinite; }
+@keyframes pl-beam { to { transform: translateX(320%); } }
 
 .pl-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px 24px;
 }
@@ -131,10 +136,25 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 8px 20px;
 }
-.pl-count { font-size: 30px; font-variant-numeric: tabular-nums; }
-.pl-exports { display: flex; flex-wrap: wrap; gap: 4px; }
+/* the count: a big number that rolls in, and its word */
+.pl-count {
+  display: flex;
+  align-items: baseline;
+  margin: 0;
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: .01em;
+}
+.pl-count-n {
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.pl-count-word { color: var(--fog); white-space: pre; }
+.pl-exports { display: flex; flex-wrap: wrap; gap: 6px; }
 .pl-pager { display: flex; align-items: center; gap: 8px; }
 .pl-range { margin-right: 4px; color: var(--fog); }
 .pl-pager .btn .icon { margin: 0 -4px; }
@@ -146,42 +166,144 @@
   width: 64px;
   height: auto;
   max-height: 40px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--road-3);
+  box-shadow: 0 0 0 1px var(--line);
   object-fit: contain;
 }
-.pl-crop-none { height: 24px; border: 1.5px dashed var(--line); background: none; }
+.pl-crop-none { height: 24px; border: 1.5px dashed var(--line); background: none; box-shadow: none; }
 .pl-hit { cursor: pointer; }
 .pl-hit:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
 .pl-hit:focus-visible td { background: var(--tint); }
 .pl-hit .c-when time { display: block; }
 .pl-ago { display: block; color: var(--fog); font-size: 13px; }
+/* a row's plate catches the light when the row is pointed at */
+.pl-hit:hover .plate > .plate-sheen::before,
+.pl-hit:focus-visible .plate > .plate-sheen::before { animation: glint 780ms var(--ease-out); }
+/* a sighting that raised an alert keeps a tail-light edge (amber for a possible match);
+   pointing at the row swaps it for the shared xenon edge */
+.pl-table tr.has-alert td:first-child {
+  box-shadow: inset 3px 0 0 var(--stop), inset 14px 0 16px -12px color-mix(in srgb, var(--stop) 55%, transparent);
+}
+.pl-table tr.has-alert.is-possible td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber-fill), inset 14px 0 16px -12px color-mix(in srgb, var(--amber-fill) 55%, transparent);
+}
+
+/* where: each source in the colour of its page in the rail */
+.pl-src { display: inline-flex; align-items: center; gap: 8px; }
+.pl-src .icon { width: 18px; height: 18px; color: var(--fog); }
+.pl-src[data-source="photo"] .icon { color: var(--amber-text); }
+.pl-src[data-source="live"] .icon { color: var(--xenon-text); }
+.pl-src[data-source="camera"] .icon { color: var(--go-text); }
+.pl-src[data-source="video"] .icon { color: var(--dusk-text); }
+.c-where .pl-ago { padding-left: 26px; }
+
+/* confidence: the number, and a short meter toned like the plate's ticks */
+.pl-conf { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.pl-conf-bar {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fog) 22%, transparent);
+}
+.pl-conf-bar i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--tone);
+  transform-origin: 0 50%;
+}
+.pl-conf.sure { --tone: var(--xenon); }
+.pl-conf.maybe { --tone: var(--amber-fill); }
+.pl-conf.unsure { --tone: var(--stop); }
+.pl-conf-n { min-width: 4ch; text-align: right; }
 
 /* ================================================================== */
 /* /plates/:plate                                                      */
 /* ================================================================== */
-.v-plate { display: grid; gap: 28px; max-width: 1240px; }
+.v-plate {
+  /* the timeline's columns: the time, the road, the sighting */
+  --when-w: 104px;
+  --lane-w: 56px;
+  /* Lights on the road stay bright in both themes, like the scan beam: the road itself is
+     dark asphalt by day as well as by night. */
+  --asphalt: color-mix(in srgb, #000 42%, var(--road));
+  --eye-white: #F4F0E2;
+  --eye-go: #2FD07F;
+  --eye-amber: #FFB224;
+  --eye-stop: #FF4D6A;
+  display: grid;
+  gap: 32px;
+  max-width: 1240px;
+}
+:root[data-theme="light"] .v-plate { --asphalt: #1B2450; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .v-plate { --asphalt: #1B2450; }
+}
 
+/* the hero: the plate under a headlight, its status, and the facts */
 .pd-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 20px 48px;
+  gap: 24px 56px;
+  padding-top: 4px;
 }
+.pd-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+/* the headlight the plate is caught in */
+.pd-light {
+  position: absolute;
+  z-index: -1;
+  top: -70%;
+  bottom: -55%;
+  left: -22%;
+  right: -22%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--beam-core) 34%, transparent),
+    color-mix(in srgb, var(--xenon) 22%, transparent) 52%,
+    color-mix(in srgb, var(--xenon) 8%, transparent) 78%,
+    transparent);
+  pointer-events: none;
+}
+.pd-status { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.pd-status .badge .icon { width: 14px; height: 14px; }
+
+/* an instrument cluster: times and visits, then time in view and the cameras */
 .pd-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 36px;
+  flex: 1 1 420px;
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: 20px 0;
   margin: 0;
 }
-.pd-facts > div { display: grid; gap: 2px; align-content: start; }
+.pd-fact:nth-child(5) { grid-column: span 2; }
+.pd-fact {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+  padding: 2px 28px 2px 20px;
+  border-left: 1px solid var(--line);
+}
 .pd-facts dt { color: var(--fog); font-size: 13px; }
 .pd-facts dd {
   margin: 0;
-  font: 600 22px/1.15 var(--font-display);
+  font: 600 28px/1.15 var(--font-display);
   letter-spacing: .01em;
   font-variant-numeric: tabular-nums;
 }
+.pd-visits { color: var(--dusk-text); font-weight: 700; }
+.pd-cams { font-size: 22px; }
 .v-plate .pd-unread .tick { visibility: hidden; }
 .pd-ago { display: block; color: var(--fog); font: 400 13px/1.4 var(--font-body); letter-spacing: 0; }
 
@@ -189,66 +311,198 @@
 .pd-about {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: 12px;
-  background: var(--road-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  background-clip: padding-box;
+  box-shadow: inset 0 1px 0 var(--hi);
 }
 .pd-side-part {
   display: grid;
   align-content: start;
   gap: 10px;
   min-width: 0;
-  padding: 16px 20px 20px;
+  padding: 18px 22px 22px;
 }
 .pd-side-part + .pd-side-part { border-left: 1px solid var(--line); }
-.pd-side-part h2 { font-size: 17px; }
+.pd-side-part h2 { font-size: 18px; }
 .pd-side-part .hint { color: var(--fog); font-size: 13px; }
 .pd-badges { display: flex; flex-wrap: wrap; gap: 8px; }
 .pd-rules { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .pd-rules li { display: grid; gap: 8px; }
 .pd-watched { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); }
-.pd-watched .icon { width: 20px; height: 20px; margin-top: 1px; color: var(--amber); }
+.pd-watched .icon {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  color: var(--amber-text);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--amber-fill) 45%, transparent));
+}
 .pd-watched strong { font-weight: 500; }
 
-/* timeline */
-.pd-timeline { display: grid; gap: 8px; min-width: 0; }
+/* ---- the timeline, drawn as a road ---- */
+.pd-timeline { display: grid; gap: 14px; min-width: 0; }
 .pd-timeline-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.pd-timeline-head h2 { font-size: 26px; }
 .pd-timeline-head h2:focus { outline: none; }
 .pd-timeline-head h2:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 .pd-none { padding: 4px 0; }
-.pd-day { display: grid; gap: 8px; }
-.pd-day-label { margin-top: 12px; color: var(--fog); font-size: 17px; }
-.pd-entries { display: grid; margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--road-2); overflow: hidden; }
-.pd-entry {
+
+.pd-road {
+  position: relative;
   display: grid;
-  grid-template-columns: 96px 208px minmax(0, 1fr);
-  align-items: start;
-  gap: 20px;
-  padding: 16px 20px;
+  gap: 26px;
+  padding: 10px 0 36px;
 }
-.pd-entry + .pd-entry { border-top: 1px solid var(--line); }
+/* the asphalt, between two faint shoulder lines, coming out of the dark and going back in */
+.pd-road::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--when-w) + var(--lane-w) / 2 - 15px);
+  width: 30px;
+  border-left: 1px solid color-mix(in srgb, var(--fog) 30%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--fog) 30%, transparent);
+  background: var(--asphalt);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 28px, #000 calc(100% - 72px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 28px, #000 calc(100% - 72px), transparent);
+}
+/* The amber lane line. plate.js draws it downward by sliding .pd-lane down while
+   .pd-lane-line slides back up (transform only); the mask gives the line a soft end. */
+.pd-lane {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--when-w) + var(--lane-w) / 2 - 8px);
+  width: 16px;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 28px, #000 calc(100% - 72px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 28px, #000 calc(100% - 72px), transparent);
+  will-change: transform;
+}
+.pd-lane-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 6px;
+  width: 4px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(to bottom, var(--eye-amber) 0 16px, transparent 16px 30px);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--eye-amber) 70%, transparent));
+  will-change: transform;
+}
+
+.pd-day { display: grid; gap: 12px; }
+.pd-day-label {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: var(--when-w) var(--lane-w) minmax(0, 1fr);
+  align-items: center;
+  font-size: 20px;
+  line-height: 1.1;
+}
+.pd-day-text { grid-column: 1; text-align: right; }
+/* a day starts at a white line across the road */
+.pd-day-mark {
+  grid-column: 2;
+  justify-self: center;
+  width: 30px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--eye-white);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--eye-white) 55%, transparent);
+  transition: transform 360ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+.pd-day-mark.is-off { opacity: 0; transform: scaleX(0); }
+
+.pd-entries { position: relative; display: grid; margin: 0; padding: 0; list-style: none; }
+/* one glass strip per day, beside the road */
+.pd-entries::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--when-w) + var(--lane-w));
+  right: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  box-shadow: inset 0 1px 0 var(--hi);
+  pointer-events: none;
+}
+.pd-entry {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: var(--when-w) var(--lane-w) minmax(0, 1fr);
+  align-items: start;
+}
+.pd-entry[data-tone="fog"] { --tone: var(--eye-white); }
+.pd-entry[data-tone="go"] { --tone: var(--eye-go); }
+.pd-entry[data-tone="amber"] { --tone: var(--eye-amber); }
+.pd-entry[data-tone="stop"] { --tone: var(--eye-stop); }
+.pd-when { grid-column: 1; min-width: 0; padding-top: 18px; text-align: right; }
 .pd-when time {
   display: block;
   font: 600 22px/1.1 var(--font-display);
   font-variant-numeric: tabular-nums;
 }
+/* the sighting's cat's eye, set into the road */
+.pd-node {
+  grid-column: 2;
+  justify-self: center;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin-top: 23px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 34%, #fff 0 16%, var(--tone) 46%);
+  box-shadow: 0 0 0 3px var(--asphalt), 0 0 14px 3px color-mix(in srgb, var(--tone) 60%, transparent);
+  transition: transform 420ms var(--ease-spring), opacity 160ms var(--ease-out);
+}
+.pd-node.is-off { opacity: 0; transform: scale(.2); }
+.pd-card {
+  grid-column: 3;
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
+  padding: 18px 20px;
+}
+.pd-entry + .pd-entry .pd-card { border-top: 1px solid var(--line); }
 .pd-frame {
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--road-3);
+  box-shadow: 0 0 0 1px var(--line);
   cursor: zoom-in;
+  transition: box-shadow var(--t) var(--ease-out);
 }
-.pd-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.pd-frame:hover img { opacity: .88; }
+.pd-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--t-slow) var(--ease-out);
+}
+.pd-frame:hover { box-shadow: 0 0 0 1px var(--line-strong), 0 8px 22px -10px rgba(0, 0, 0, .6); }
+.pd-frame:hover img { transform: scale(1.045); }
 .pd-frame-none {
   display: grid;
   place-items: center;
   border: 1.5px dashed var(--line);
   background: none;
+  box-shadow: none;
   color: var(--fog);
   font-size: 13px;
   cursor: default;
@@ -264,6 +518,7 @@
   object-fit: contain;
   border-radius: 6px;
   background: var(--road-3);
+  box-shadow: 0 0 0 1px var(--line);
 }
 .pd-corrected {
   display: inline-flex;
@@ -276,7 +531,8 @@
 .pd-note {
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--tint);
+  background: color-mix(in srgb, var(--dusk) 10%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--dusk) 70%, transparent);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -313,9 +569,15 @@
 .pd-missing-body { display: grid; gap: 8px; }
 .pd-missing-body > p:not(.pd-watched) { color: var(--fog); }
 
+/* ---- reduced motion: the loading beam stands still across the table's top edge ---- */
+@media (prefers-reduced-motion: reduce) {
+  .pl-beam::before { width: 100%; transform: none; opacity: .7; }
+}
+
 /* ---- narrower screens ---- */
 @media (max-width: 1099px) {
-  .pd-entry { grid-template-columns: 88px 168px minmax(0, 1fr); gap: 16px; }
+  .v-plate { --when-w: 92px; --lane-w: 48px; }
+  .pd-card { grid-template-columns: 168px minmax(0, 1fr); gap: 16px; }
 }
 @media (max-width: 899px) {
   .pd-about { grid-template-columns: minmax(0, 1fr); }
@@ -329,24 +591,43 @@
   .pl-more { display: inline-flex; justify-self: start; }
   .pl-filters:not(.is-open) .pl-row { display: none; }
   .pl-row { display: grid; gap: 16px; }
-  .pl-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .pl-seg-item span { min-height: 36px; padding: 0 6px; }
+  .pl-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .pl-seg .seg-item { min-height: 38px; padding: 0 6px; }
   .pl-custom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pl-custom input { width: 100%; }
   .pl-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pl-selects select { min-width: 0; }
   .pl-alerts { grid-column: 1 / -1; }
   .pl-count { font-size: 22px; }
+  .pl-count-n { font-size: 38px; }
   .pl-head-side, .pl-pager { width: 100%; }
   .pl-range { margin-right: auto; }
 
-  .v-plate { gap: 24px; }
-  .pd-head { gap: 16px; }
-  .pd-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; width: 100%; }
-  .pd-facts dd { font-size: 17px; }
+  .v-plate { gap: 24px; --when-w: 0px; --lane-w: 30px; }
+  .pd-head { gap: 20px; }
+  .pd-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 0; width: 100%; }
+  .pd-fact { padding: 0 12px 0 14px; }
+  .pd-facts dd { font-size: 20px; }
+  .pd-cams { font-size: 17px; }
   .pd-side-part { padding: 14px 16px 16px; }
-  .pd-entry { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 14px 16px; }
-  .pd-when { display: flex; align-items: baseline; gap: 10px; }
+  .pd-road::before { left: calc(var(--lane-w) / 2 - 11px); width: 22px; }
+  .pd-day-label { grid-template-columns: var(--lane-w) minmax(0, 1fr); font-size: 18px; }
+  .pd-day-text { grid-column: 2; grid-row: 1; padding-left: 10px; text-align: left; }
+  .pd-day-mark { grid-column: 1; grid-row: 1; width: 22px; }
+  .pd-entry { grid-template-columns: var(--lane-w) minmax(0, 1fr); }
+  .pd-when {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 14px 16px 0;
+    text-align: left;
+  }
   .pd-when time { font-size: 20px; }
   .pd-when .pd-ago { display: inline; }
+  .pd-node { grid-column: 1; grid-row: 1; margin-top: 19px; }
+  .pd-card { grid-column: 2; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 10px 16px 16px; }
+  .pd-entry + .pd-entry .pd-card { border-top: 0; }
+  .pd-entry + .pd-entry .pd-when { border-top: 1px solid var(--line); }
 }

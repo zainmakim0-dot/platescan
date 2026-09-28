@@ -3,8 +3,13 @@
 // The filters live in the URL query, so a search can be shared and Back returns to it.
 // The URL is updated with replaceQuery (not navigate()), because navigate() would remount
 // the view on every keystroke and drop focus from the search field.
+// Motion: the time presets' pill slides, the count rolls like an odometer, and every new
+// set of results arrives like a departures board: the rows rise one after another while
+// their plates flip in and their confidence bars run out. A row that arrives live flips in
+// and flashes once. The text is in the DOM before any of it moves.
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
+import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, segPill } from '../motion.js';
 import {
   alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
   plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
@@ -129,6 +134,35 @@ function apiFilters(s) {
 
 const filtersActive = s => Boolean(s.q || s.range !== 'all' || s.source || s.camera || s.listed || s.alerts);
 
+// ---- row parts ------------------------------------------------------------------------
+
+/** Each source in the colour of its page in the rail: Scan amber, Live xenon, Cameras green. */
+const SOURCE_ICONS = { photo: 'scan', live: 'live', camera: 'camera', video: 'video' };
+
+/** Where a sighting came from, with its source's icon (and the moment in a video). */
+function whereNodes(ev, cameraNames) {
+  const [, where] = whereOf(ev, cameraNames);
+  return [
+    h('span', { class: 'pl-src', 'data-source': SOURCE_ICONS[ev.source] ? ev.source : null },
+      icon(SOURCE_ICONS[ev.source] || 'plates'), h('span', null, where)),
+    ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined
+      ? h('span', { class: 'pl-ago' }, `at ${fmtClock(ev.video_ts)}`) : null,
+  ];
+}
+
+/** The confidence as a number with a short meter, toned like the plate's ticks: sure (95%
+ *  or more), look again (80% or more), unsure. The number carries the meaning; the meter
+ *  only makes a column of them easy to scan. */
+function confNode(c) {
+  const v = Number(c);
+  if (c === null || c === undefined || !Number.isFinite(v)) return '';
+  const tone = v >= 0.95 ? 'sure' : v >= 0.8 ? 'maybe' : 'unsure';
+  return h('span', { class: `pl-conf ${tone}` },
+    h('span', { class: 'pl-conf-bar', 'aria-hidden': 'true' },
+      h('i', { style: { transform: `scaleX(${Math.max(0.02, Math.min(1, v))})` } })),
+    h('span', { class: 'pl-conf-n' }, pct(v)));
+}
+
 // ---- the view -----------------------------------------------------------------------
 
 export function mount(root, params) {
@@ -154,8 +188,9 @@ export function mount(root, params) {
   const rangeName = uid('plates-range'); // one name: the presets are one radio group
   const presetInputs = PRESETS.map(([key, label]) => {
     const input = h('input', { type: 'radio', name: rangeName, value: key, checked: state.range === key });
-    return { key, input, el: h('label', { class: 'pl-seg-item' }, input, h('span', null, label)) };
+    return { key, input, el: h('label', { class: 'seg-item pl-seg-item' }, input, h('span', null, label)) };
   });
+  const rangeSeg = h('div', { class: 'seg pl-seg' }, presetInputs.map(p => p.el));
   const today = isoDay(new Date());
   const fromInput = h('input', { type: 'date', max: today, value: state.from });
   const toInput = h('input', { type: 'date', max: today, value: state.to });
@@ -175,10 +210,21 @@ export function mount(root, params) {
       const open = !filters.classList.contains('is-open');
       filters.classList.toggle('is-open', open);
       moreBtn.setAttribute('aria-expanded', String(open));
+      if (open) reveal(filterRow.children, null, { again: true, stagger: 50, duration: 320 });
     },
   }, icon('settings'), moreLabel);
 
-  const filters = h('section', { class: 'pl-filters', role: 'search', 'aria-label': 'Filter sightings' },
+  const filterRow = h('div', { class: 'pl-row', id: ids.row },
+    h('fieldset', { class: 'pl-when' },
+      h('legend', null, 'When'),
+      rangeSeg,
+      customBox),
+    h('div', { class: 'pl-selects' },
+      h('label', { class: 'pl-mini' }, h('span', null, 'Source'), sourceSel),
+      cameraField,
+      h('label', { class: 'pl-mini' }, h('span', null, 'List'), listSel),
+      h('label', { class: 'switch pl-alerts' }, alertsOnly, h('span', null, 'Only alerts'))));
+  const filters = h('section', { class: 'pl-filters', role: 'search', 'aria-label': 'Filter sightings', 'data-reveal': '' },
     h('div', { class: 'pl-search' },
       h('div', { class: 'field pl-q' },
         h('label', { for: ids.q }, 'Plate or pattern'),
@@ -186,20 +232,13 @@ export function mount(root, params) {
         h('p', { class: 'hint', id: ids.hint }, 'Use * for any run of characters and ? for one, like AXJL* or ?XJL-5?5')),
       h('label', { class: 'switch pl-lookalike' }, lookalike, h('span', null, 'Include lookalikes (O/0, B/8, S/5…)')),
       moreBtn),
-    h('div', { class: 'pl-row', id: ids.row },
-      h('fieldset', { class: 'pl-when' },
-        h('legend', null, 'When'),
-        h('div', { class: 'pl-seg' }, presetInputs.map(p => p.el)),
-        customBox),
-      h('div', { class: 'pl-selects' },
-        h('label', { class: 'pl-mini' }, h('span', null, 'Source'), sourceSel),
-        cameraField,
-        h('label', { class: 'pl-mini' }, h('span', null, 'List'), listSel),
-        h('label', { class: 'switch pl-alerts' }, alertsOnly, h('span', null, 'Only alerts')))));
+    filterRow);
 
   // -- results --
-  const countText = h('span', null, ' ');
-  const count = h('h2', { id: ids.count, class: 'pl-count' }, countText);
+  const countNum = h('span', { class: 'pl-count-n' });
+  const countWord = h('span', { class: 'pl-count-word' }, ' ');
+  const count = h('h2', { id: ids.count, class: 'pl-count' }, countNum, countWord);
+  let countShown = null; // the total the heading shows (or is rolling to)
   // Says the result count after a change of filters or page; rows arriving live update the
   // count heading but are not read out.
   const status = h('p', { class: 'sr-only', role: 'status' });
@@ -225,10 +264,15 @@ export function mount(root, params) {
         h('th', { scope: 'col' }, 'List'),
         h('th', { scope: 'col', class: 'num' }, 'Confidence'))),
       tbody));
-  const body = h('div', { class: 'pl-body' });
+  // The reader at work: a xenon beam runs along the top of the results while they load
+  // (after a short wait, so a quick answer never flashes it).
+  const beam = h('span', { class: 'pl-beam', 'aria-hidden': 'true' });
+  const body = h('div', { class: 'pl-body' }, beam);
   const results = h('section', { class: 'pl-results', 'aria-labelledby': ids.count }, head, body);
   const view = h('div', { class: 'v-plates' }, filters, results, status);
   root.append(view);
+  const pill = segPill(rangeSeg, { item: '.seg-item' });
+  reveal(view);
 
   // -- state changes --
   function writeUrl() {
@@ -239,6 +283,7 @@ export function mount(root, params) {
     if (qInput.value.trim().toUpperCase() !== state.q) qInput.value = state.q;
     lookalike.checked = state.lookalike;
     for (const p of presetInputs) p.input.checked = p.key === state.range;
+    pill.update(); // setting checked in code fires no change event
     customBox.hidden = state.range !== 'custom';
     fromInput.value = state.from;
     toInput.value = state.to;
@@ -329,10 +374,11 @@ export function mount(root, params) {
       size: 'sm', href,
     });
     chip.tabIndex = -1; // the row is the tab stop; the link still works with a mouse or a middle click
-    const [, where] = whereOf(ev, cameraNames);
     const display = ev.display || ev.plate;
+    const alert = alertBadge(ev);
     return h('tr', {
-      class: ['pl-hit', arrived && 'arrive'], tabindex: 0, 'data-id': ev.id, 'data-href': href,
+      class: ['pl-hit', arrived && 'arrive', alert && 'has-alert', alert && alert.classList.contains('amber') && 'is-possible'],
+      tabindex: 0, 'data-id': ev.id, 'data-href': href,
       'aria-label': `Open ${display}, seen ${fmtTime(ev.first_seen)}`,
     },
       h('td', { class: 'c-crop' }, ev.crop_url
@@ -342,13 +388,12 @@ export function mount(root, params) {
       h('td', { class: 'c-when' },
         h('time', { datetime: isoTime(ev.first_seen) }, fmtTime(ev.first_seen)),
         h('span', { class: 'pl-ago' }, timeAgo(ev.first_seen))),
-      h('td', { class: 'c-where' }, where, ev.source === 'video' && ev.video_ts !== null && ev.video_ts !== undefined
-        ? h('span', { class: 'pl-ago' }, `at ${fmtClock(ev.video_ts)}`) : null),
+      h('td', { class: 'c-where' }, whereNodes(ev, cameraNames)),
       h('td', { class: 'num' }, hasDwell(ev) ? fmtDuration(ev.dwell) : none('Not measured for photos')),
       h('td', null, vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })),
       h('td', null, h('span', { class: 'badges' },
-        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alertBadge(ev))),
-      h('td', { class: 'num' }, pct(ev.confidence)));
+        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alert)),
+      h('td', { class: 'num c-conf' }, confNode(ev.confidence)));
   }
 
   tbody.addEventListener('click', e => {
@@ -379,12 +424,12 @@ export function mount(root, params) {
     filters.hidden = !anyData && !active;
     head.hidden = total === 0;
     newer.hidden = true;
-    countText.textContent = `${total.toLocaleString()} ${total === 1 ? 'sighting' : 'sightings'}`;
+    const countLabel = `${total.toLocaleString()} ${total === 1 ? 'sighting' : 'sightings'}`;
     refreshExports();
 
     if (total === 0) {
       shown = new Map();
-      body.replaceChildren(!anyData
+      body.replaceChildren(beam, !anyData
         ? emptyState({
           icon: 'plates', title: 'Nothing read yet',
           body: 'Every plate a scan or a camera reads is kept here, searchable by plate or pattern.',
@@ -405,7 +450,9 @@ export function mount(root, params) {
               : null,
           ],
         }));
-      countText.textContent = anyData ? 'No sightings' : 'Nothing read yet';
+      countNum.textContent = '';
+      countWord.textContent = anyData ? 'No sightings' : 'Nothing read yet';
+      countShown = 0;
       if (announce) status.textContent = anyData ? 'No sightings match these filters' : 'Nothing read yet';
       return;
     }
@@ -413,23 +460,65 @@ export function mount(root, params) {
     const first = (state.page - 1) * state.limit + 1;
     const last = first + items.length - 1;
     range.textContent = `${first.toLocaleString()}–${last.toLocaleString()} of ${total.toLocaleString()}`;
-    if (announce) status.textContent = total > items.length ? `${countText.textContent}, showing ${range.textContent}` : countText.textContent;
+    if (announce) status.textContent = total > items.length ? `${countLabel}, showing ${range.textContent}` : countLabel;
+    showCount(total);
     prev.disabled = state.page <= 1;
     next.disabled = last >= total;
     pager.hidden = total <= state.limit && state.page === 1;
 
     const keep = focusedRowId();
     shown = new Map(items.map(ev => [ev.id, ev]));
-    tbody.replaceChildren(...items.map(ev => row(ev, { arrived: arrivedFrom ? !arrivedFrom.has(ev.id) : false })));
-    if (!table.isConnected) body.replaceChildren(table);
+    const rows = items.map(ev => row(ev, { arrived: arrivedFrom ? !arrivedFrom.has(ev.id) : false }));
+    tbody.replaceChildren(...rows);
+    if (!table.isConnected) body.replaceChildren(beam, table);
     if (keep) { const tr = tbody.querySelector(`tr[data-id="${CSS.escape(keep)}"]`); if (tr) tr.focus({ preventScroll: true }); }
+    reveal(head, null);
+    if (arrivedFrom) arriving(rows.filter(tr => tr.classList.contains('arrive')));
+    else board(rows);
+  }
+
+  /** The heading's count: the real number goes in first, then it rolls from what it showed. */
+  function showCount(total) {
+    countWord.textContent = total === 1 ? ' sighting' : ' sightings';
+    if (countShown === total && countNum.textContent) return; // unchanged (or rolling to it already)
+    const from = countShown || 0;
+    countShown = total;
+    countNum.textContent = total.toLocaleString();
+    countUp(countNum, total, { from, duration: from ? 600 : 900 });
+  }
+
+  /** A new set of results arrives like a departures board: the rows rise one after another,
+   *  the plates of the first dozen (the ones on screen) flip in, and the confidence meters
+   *  run out. About 0.9 s in all. */
+  function board(rows) {
+    if (reducedMotion() || !rows.length) return;
+    const step = 26;
+    reveal(rows, null, { stagger: step, max: 14, duration: 380 });
+    rows.slice(0, 12).forEach((tr, i) => {
+      flipIn(tr.querySelector('.plate'), { delay: 80 + i * step, stagger: 32 });
+    });
+    rows.slice(0, 14).forEach((tr, i) => {
+      const bar = tr.querySelector('.pl-conf-bar i');
+      if (bar && typeof bar.animate === 'function') {
+        bar.animate([{ transform: 'scaleX(0)', offset: 0 }], { duration: 520, delay: 200 + i * step, easing: EASE.out, fill: 'backwards' });
+      }
+    });
+  }
+
+  /** Sightings that arrived while you watch: they rise in (.arrive), their plates flip, and
+   *  the row flashes once, red for an alert. */
+  function arriving(rows) {
+    rows.forEach((tr, i) => {
+      flipIn(tr.querySelector('.plate'), { delay: 60 + i * 40, stagger: 40 });
+      pulse(tr, { tone: tr.classList.contains('has-alert') && !tr.classList.contains('is-possible') ? 'var(--stop)' : 'var(--xenon)', times: 1 });
+    });
   }
 
   function renderError(err) {
     head.hidden = true;
     status.textContent = 'Sightings did not load';
     shown = new Map();
-    body.replaceChildren(emptyState({
+    body.replaceChildren(beam, emptyState({
       icon: 'x', title: 'Sightings did not load',
       body: sentence(errMessage(err)),
       action: { label: 'Try again', fn: () => load(), kind: 'primary' },
@@ -477,7 +566,10 @@ export function mount(root, params) {
   const arrive = coalesce(() => { if (alive) load({ arrived: true }); }, 1000);
   offs.push(bus.on('event.new', () => {
     if (state.page === 1) arrive();
-    else newer.hidden = false;
+    else if (newer.hidden) {
+      newer.hidden = false;
+      pulse(newer, { tone: 'var(--xenon)', times: 1 });
+    }
   }));
   offs.push(bus.on('event.update', data => {
     const ev = data && data.event;
@@ -503,14 +595,16 @@ export function mount(root, params) {
     if (!alive) return;
     cameraNames = names;
     fillCameras();
-    for (const tr of tbody.querySelectorAll('tr[data-id]')) { // fill in camera names
+    for (const tr of tbody.querySelectorAll('tr[data-id]')) { // fill in camera names, in place (rows may be arriving)
       const ev = shown.get(Number(tr.dataset.id));
-      if (ev && ev.camera_id !== null && ev.camera_id !== undefined) tr.replaceWith(row(ev));
+      const cell = tr.querySelector('td.c-where');
+      if (cell && ev && ev.camera_id !== null && ev.camera_id !== undefined) cell.replaceChildren(...whereNodes(ev, cameraNames).filter(Boolean));
     }
   });
 
   return () => {
     alive = false;
+    pill.destroy();
     typed.cancel();
     arrive.cancel();
     for (const off of offs) off();
