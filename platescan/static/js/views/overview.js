@@ -1,19 +1,38 @@
-// Overview: the home dashboard. A range switch scopes the counts, the reads-over-time chart
-// and the most-seen plates. Below them: the latest reads (arriving live over the bus), open
-// alerts with Dismiss, and camera stills refreshed every 3 s. With no reads and no cameras
-// the page is a single welcome panel instead.
+// Overview: the home dashboard. A hero band, "Today on the road", holds the range switch and
+// the four counts it scopes; under it the reads-over-time chart and the most-seen plates
+// follow the same range. Then the latest reads (arriving live over the bus), open alerts with
+// Dismiss, and camera stills refreshed every 3 s. With no reads and no cameras the page is a
+// single welcome panel instead.
+//
+// Motion (motion.js; all of it off under reduced motion, none of it delays data): the page
+// arrives as one sequence, top to bottom, in about 1.2 s. The counts roll like odometers
+// while an amber light trail draws along the hero's foot; the chart's columns grow up from
+// the baseline; the most-seen bars grow out; the latest reads rise with their plates
+// flipping in. Afterwards motion only answers data: a new read flips in with a headlight
+// sweep, a count rolls on, the current column rises, a new alert pulses.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
+import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill } from '../motion.js';
 import {
   alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   sentence, svg, timeAgo, toast, whereOf,
 } from '../ui.js';
 
 const RANGES = [
-  { id: '24h', label: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
-  { id: '7d', label: '7 days', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
-  { id: '30d', label: '30 days', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
+  { id: '24h', label: 'Today', hero: 'Today on the road', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
+  { id: '7d', label: '7 days', hero: 'This week on the road', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
+  { id: '30d', label: '30 days', hero: 'This month on the road', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
 ];
+// The hero's four counts. `tone` is the road light each one carries (a lane mark by its
+// label): xenon for reads, dusk for data, green for your list, tail-light red for alerts.
+const COUNTS = [
+  { key: 'total', label: 'Plates read', tone: 'xenon' },
+  { key: 'unique', label: 'Different plates', tone: 'dusk' },
+  { key: 'listed', label: 'On your list', tone: 'go' },
+  { key: 'alerts', label: 'Open alerts', tone: 'stop' },
+];
+// The mount sequence, in ms from mount: each block starts a little after the one above it.
+const AT = { counts: 120, trail: 160, chart: 220, top: 280, reads: 320 };
 const READS_LIMIT = 12;
 const CAMERA_EVERY = 3000; // stills and camera state; MJPEG would cost a decoder per tile
 const AGO_EVERY = 30000;
@@ -37,6 +56,17 @@ function ago(ts, cls) {
   return h('time', {
     class: cls, datetime: Number.isNaN(d.getTime()) ? null : d.toISOString(), title: fmtTime(ts), 'data-ago': ts,
   }, timeAgo(ts));
+}
+
+/** Grow elements in along one axis (transform only), one after another. */
+function grow(els, axis, { delay = 0, stagger = 40, duration = 600, from = null } = {}) {
+  if (reducedMotion()) return;
+  els.forEach((node, i) => {
+    if (!node || typeof node.animate !== 'function') return;
+    const start = from ? from[i] : 0;
+    node.animate([{ transform: `scale${axis}(${start})` }, { transform: `scale${axis}(1)` }],
+      { duration, delay: delay + i * stagger, easing: EASE.out, fill: 'backwards' });
+  });
 }
 
 function cropThumb(src, plate) {
@@ -278,36 +308,55 @@ export function mount(root, params = {}) {
 
   // ---- skeletons -----------------------------------------------------------------------
 
+  function teardown() {
+    if (el.resize) el.resize.disconnect();
+    if (el.pill) el.pill.destroy();
+    for (const k of Object.keys(el)) delete el[k];
+  }
+
   function build(mode) {
     state.mode = mode;
-    if (el.resize) el.resize.disconnect();
-    for (const k of Object.keys(el)) delete el[k];
+    teardown();
     page.replaceChildren();
-    if (mode === 'welcome') { page.append(welcome()); return; }
+    if (mode === 'welcome') {
+      const w = welcome();
+      page.append(w);
+      reveal(page);
+      flipIn(w.querySelector('.ov-key > .plate'), { delay: 260, glint: true });
+      return;
+    }
 
     el.rangeBox = rangeSwitch();
-    el.counts = h('section', { class: 'panel ov-counts', 'aria-label': 'Counts' });
-    el.alerts = h('section', { class: 'panel ov-alerts', 'aria-labelledby': 'ov-alerts-h', hidden: true });
-    el.chart = h('section', { class: 'panel ov-chart', 'aria-labelledby': 'ov-chart-h' });
-    el.top = h('section', { class: 'panel ov-top', 'aria-labelledby': 'ov-top-h' });
-    el.reads = h('section', { class: 'panel ov-reads', 'aria-labelledby': 'ov-reads-h' });
-    el.cams = h('section', { class: 'panel ov-cams', 'aria-labelledby': 'ov-cams-h' });
-    // Open alerts lead (they need action and ignore the range); the range switch then
-    // scopes exactly the blocks under it: counts, the chart, and the most-seen plates.
-    page.append(
-      el.alerts,
-      h('div', { class: 'ov-bar' }, el.rangeBox),
-      el.counts,
-      h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
+    el.alerts = h('section', { class: 'panel ov-alerts', 'aria-labelledby': 'ov-alerts-h', hidden: true, 'data-reveal': '' });
+    el.hero = hero();
+    el.chart = h('section', { class: 'panel ov-chart', 'aria-labelledby': 'ov-chart-h', 'data-reveal': '' });
+    el.top = h('section', { class: 'panel ov-top', 'aria-labelledby': 'ov-top-h', 'data-reveal': '' });
+    el.reads = h('section', { class: 'panel ov-reads', 'aria-labelledby': 'ov-reads-h', 'data-reveal': '' });
+    el.cams = h('section', { class: 'panel ov-cams', 'aria-labelledby': 'ov-cams-h', 'data-reveal': '' });
+    // Open alerts lead (they need action and ignore the range); the hero holds the range
+    // switch, which scopes exactly the blocks from there on: the counts, the chart and the
+    // most-seen plates.
+    page.append(el.alerts, el.hero, h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
+    el.pill = segPill(el.rangeBox);
+    // The whole page arrives as one sequence (see AT): the blocks' own entrances below are
+    // timed against these reveals.
+    el.growChart = true;
+    el.growTop = true;
+    el.entering = true;
     buildChartPanel();
     refreshDash();
+    el.entering = false;
+    reveal(page, '[data-reveal]', { stagger: 55 });
+    trail(AT.trail);
   }
 
   function refreshDash() {
-    renderStats();
+    // The lists first, so the page has its full height (and scrollbar) before the chart
+    // measures its width.
     renderAlerts();
     renderReads();
     renderCameras();
+    renderStats();
   }
 
   function showError(err) {
@@ -325,7 +374,7 @@ export function mount(root, params = {}) {
   function welcome() {
     const keyItem = (ch, conf, text) => h('li', null,
       plateChip({ display: ch, chars: [conf], size: 'sm', title: null }), h('span', null, text));
-    return h('section', { class: 'panel ov-welcome', 'aria-labelledby': 'ov-welcome-h' },
+    return h('section', { class: 'panel ov-welcome', 'aria-labelledby': 'ov-welcome-h', 'data-reveal': '' },
       h('div', { class: 'ov-welcome-main' },
         h('h2', { id: 'ov-welcome-h' }, 'Start by scanning a photo or adding a camera.'),
         h('p', null, 'Every plate platescan reads lands here, next to the photo it came from, so you can check it at a glance.'),
@@ -343,11 +392,12 @@ export function mount(root, params = {}) {
 
   // ---- range switch --------------------------------------------------------------------
 
+  // The shared segmented control's markup (app.css .seg), with its sliding pill (segPill).
   function rangeSwitch() {
     const name = 'ov-range';
-    return h('fieldset', { class: 'ov-range' },
+    return h('fieldset', { class: 'seg ov-range' },
       h('legend', { class: 'sr-only' }, 'Time range'),
-      RANGES.map(r => h('label', { title: r.title },
+      RANGES.map(r => h('label', { class: 'seg-item', title: r.title },
         h('input', {
           type: 'radio', name, value: r.id, checked: r.id === state.range,
           onChange: e => { if (e.target.checked) setRange(r.id); },
@@ -364,7 +414,56 @@ export function mount(root, params = {}) {
     else u.set('range', id);
     replaceQuery(u);
     state.active = null;
+    // The new range's columns and bars grow in again when its numbers land.
+    el.growChart = true;
+    el.growTop = true;
     loadStats();
+  }
+
+  // ---- the hero: today on the road -----------------------------------------------------
+
+  function hero() {
+    el.heroTitle = h('h2', { id: 'ov-hero-h' }, rangeById(state.range).hero);
+    el.heroSub = h('p', { class: 'ov-hero-sub' }, rangeById(state.range).title);
+    el.nums = {};
+    el.shown = {};
+    el.counts = h('dl', { class: 'ov-counts' }, COUNTS.map(c => {
+      const num = h('span', { class: 'ov-num' }, '0');
+      el.nums[c.key] = num;
+      let value = num;
+      let extra = null;
+      if (c.key === 'alerts') {
+        // The number is the link; its ::after stretches over the whole cell (overview.css).
+        el.alertsLink = h('a', { href: '/watchlist', class: 'ov-num-link' }, num);
+        value = el.alertsLink;
+      } else if (c.key === 'listed') {
+        el.share = h('span', { class: 'ov-share' });
+        extra = el.share;
+      }
+      const cell = h('div', { class: ['ov-count', `ov-count-${c.key}`], 'data-tone': c.tone },
+        h('dt', null, c.label), h('dd', null, value, extra));
+      if (c.key === 'alerts') el.alertsCell = cell;
+      return cell;
+    }));
+    el.trail = h('span', { class: 'ov-trail', 'aria-hidden': 'true' });
+    return h('section', { class: 'panel ov-hero', 'aria-labelledby': 'ov-hero-h', 'data-reveal': '' },
+      h('div', { class: 'ov-hero-head' },
+        h('div', { class: 'ov-hero-titles' }, el.heroTitle, el.heroSub),
+        el.rangeBox),
+      el.counts,
+      el.trail);
+  }
+
+  /** The amber light trail along the hero's foot draws in, left to right, like a long
+   *  exposure of a passing car. It plays on mount and again when the range changes. */
+  function trail(delay = 0) {
+    if (!el.trail || reducedMotion()) return;
+    for (const a of el.trail.getAnimations()) a.cancel();
+    el.trail.animate([
+      { transform: 'scaleX(0)', opacity: 0 },
+      { opacity: 1, offset: 0.25 },
+      { transform: 'scaleX(1)', opacity: 1 },
+    ], { duration: 900, delay, easing: EASE.out, fill: 'backwards' });
   }
 
   // ---- counts --------------------------------------------------------------------------
@@ -376,21 +475,35 @@ export function mount(root, params = {}) {
     renderTop();
   }
 
+  /** The four counts keep their elements, so each one rolls on from the value it showed:
+   *  from 0 on mount (one after another), from the old value on a new range or a new read. */
   function renderCounts() {
+    if (!el.counts) return;
     const s = state.stats;
+    const range = rangeById(state.range);
+    if (el.heroTitle.textContent !== range.hero) {
+      el.heroTitle.textContent = range.hero;
+      el.heroSub.textContent = range.title;
+      if (!el.entering) trail();
+    }
     const total = s.total || 0;
-    const count = (label, value, extra, cls) => h('div', { class: ['ov-count', cls] },
-      h('dt', null, label), h('dd', null, h('span', { class: 'ov-num' }, value), extra || null));
     const open = state.openAlerts;
-    el.counts.replaceChildren(h('dl', null,
-      count('Plates read', fmtN(total)),
-      count('Different plates', fmtN(s.unique)),
-      count('On your list', fmtN(s.listed),
-        total ? h('span', { class: 'ov-share' }, `${pct((s.listed || 0) / total)} of plates read`) : null),
-      h('div', { class: ['ov-count', 'ov-count-alerts', open > 0 && 'is-hot'] },
-        h('dt', null, 'Open alerts'),
-        h('dd', null, h('a', { href: '/watchlist', class: 'ov-num', 'aria-label': `${plural(open, 'open alert', 'open alerts')}. Open the watchlist` },
-          fmtN(open))))));
+    const values = { total, unique: s.unique || 0, listed: s.listed || 0, alerts: open };
+    COUNTS.forEach((c, i) => {
+      const v = values[c.key];
+      const was = el.shown[c.key];
+      if (was === v) return;
+      el.shown[c.key] = v;
+      const num = el.nums[c.key];
+      if (was === undefined) countUp(num, v, { format: fmtN, delay: AT.counts + i * 70 });
+      else countUp(num, v, { from: was, format: fmtN, duration: 600 });
+    });
+    el.share.textContent = total ? `${pct((s.listed || 0) / total)} of plates read` : '';
+    el.share.hidden = !total;
+    el.alertsLink.setAttribute('aria-label', `${plural(open, 'open alert', 'open alerts')}. Open the watchlist`);
+    // Above 0 the count glows tail-light red (overview.css); it has just rolled up to its
+    // new value, and the new alert's own row rings, so the cell itself does not pulse.
+    el.alertsCell.classList.toggle('is-hot', open > 0);
   }
 
   // ---- chart ---------------------------------------------------------------------------
@@ -399,7 +512,12 @@ export function mount(root, params = {}) {
     el.chartSub = h('span', { class: 'ov-sub' });
     el.tableBtn = h('button', {
       type: 'button', class: 'btn sm ghost', 'aria-controls': 'ov-chart-body',
-      onClick: () => { state.table = !state.table; renderChart(); },
+      onClick: () => {
+        state.table = !state.table;
+        if (!state.table) el.growChart = true; // back to the chart: its columns grow again
+        el.drawn = null;
+        renderChart();
+      },
     }, 'Show table');
     el.chartBox = h('div', { class: 'ov-chart-box', id: 'ov-chart-body' });
     el.chart.append(
@@ -425,6 +543,8 @@ export function mount(root, params = {}) {
     el.tableBtn.textContent = state.table ? 'Show chart' : 'Show table';
     if (empty) {
       el.chartBox.replaceChildren(h('div', { class: 'ov-chart-empty' }, h('p', null, range.none)));
+      el.drawn = null;
+      el.growChart = false;
       return;
     }
     const width = Math.round(el.chartBox.clientWidth);
@@ -437,10 +557,33 @@ export function mount(root, params = {}) {
       const last = i === n - 1;
       return { n: Number(b.n) || 0, label: bucketLabel(edges[i], edges[i + 1], last), last };
     });
-    if (state.table) { el.chartBox.replaceChildren(chartTable(buckets, range)); return; }
+    if (state.table) { el.chartBox.replaceChildren(chartTable(buckets, range)); el.growChart = false; return; }
     if (!width) return; // not laid out yet; the ResizeObserver draws it
     el.chartW = width;
-    el.chartBox.replaceChildren(drawChart(buckets, range, edges, width));
+    const plot = drawChart(buckets, range, edges, width);
+    el.chartBox.replaceChildren(plot.node);
+    // How the columns arrive: all of them grow up from the baseline (mount, a new range,
+    // back from the table), or, on a live refresh of the same buckets, the ones that went
+    // up rise from their old height. A redraw for a new width moves nothing.
+    const was = el.drawn;
+    el.drawn = { t0: edges[0], ns: buckets.map(b => b.n) };
+    // A redraw while the columns are still growing (the page settling its width) grows
+    // the new ones on, rather than cutting the entrance short.
+    if (el.growChart || (el.growEnds && performance.now() < el.growEnds)) {
+      el.growChart = false;
+      const cols = plot.cols.filter(Boolean);
+      const step = cols.length > 1 ? Math.min(26, 420 / (cols.length - 1)) : 0;
+      const delay = el.entering ? AT.chart : 40;
+      grow(cols, 'Y', { delay, stagger: step, duration: 560 });
+      el.growEnds = performance.now() + delay + step * Math.max(0, cols.length - 1) + 560;
+    } else if (was && was.t0 === edges[0] && was.ns.length === buckets.length) {
+      const risen = [];
+      const from = [];
+      buckets.forEach((b, i) => {
+        if (b.n > was.ns[i] && plot.cols[i]) { risen.push(plot.cols[i]); from.push(was.ns[i] / b.n); }
+      });
+      grow(risen, 'Y', { stagger: 0, duration: 520, from });
+    }
   }
 
   function chartTable(buckets, range) {
@@ -497,15 +640,32 @@ export function mount(root, params = {}) {
     const bars = [];
     const hits = [];
     const uidBase = `ov-b${Math.random().toString(36).slice(2, 7)}`;
+    // Each column is a beam of light: dusk at its foot on the baseline, headlight xenon at
+    // its tip. A hovered column takes a lit copy of the gradient. The bucket still running
+    // is amber, the streetlight, and glows.
+    const field = (id, cls) => svg('linearGradient', { id, x1: 0, y1: 1, x2: 0, y2: 0 },
+      svg('stop', { offset: 0, class: `${cls}-lo` }), svg('stop', { offset: 1, class: `${cls}-hi` }));
+    const fill = `url(#${uidBase}-f)`;
+    const fillHot = `url(#${uidBase}-h)`;
+    const defs = svg('defs', null,
+      field(`${uidBase}-f`, 'ov-field'),
+      field(`${uidBase}-h`, 'ov-field-hot'),
+      svg('filter', { id: `${uidBase}-glow`, x: '-150%', y: '-60%', width: '400%', height: '220%' },
+        svg('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: 5, result: 'b' }),
+        svg('feMerge', null, svg('feMergeNode', { in: 'b' }), svg('feMergeNode', { in: 'SourceGraphic' }))));
+    const cols = [];
     buckets.forEach((b, i) => {
       const x0 = padL + i * band;
       const x = Math.round(x0 + (band - barW) / 2);
       const hgt = b.n > 0 ? Math.max(2, Math.round(base - yOf(b.n))) : 0;
       const id = `${uidBase}-${i}`;
       const text = `${b.label}: ${b.n === 0 ? 'no plates read' : plural(b.n, 'plate read', 'plates read')}`;
-      bars.push(svg('path', {
+      const col = svg('path', {
         class: ['ov-col', b.last && 'is-now'], d: hgt ? columnPath(x, base - hgt, barW, hgt) : null, 'aria-hidden': 'true',
-      }, svg('title', { id }, text)));
+        fill: b.last ? null : fill, filter: b.last && hgt ? `url(#${uidBase}-glow)` : null,
+      }, svg('title', { id }, text));
+      bars.push(col);
+      cols.push(hgt ? col : null);
       hits.push(svg('rect', {
         class: 'ov-hit', x: x0 + 0.5, y: padT, width: Math.max(1, band - 1), height: plotH, rx: 3,
         tabindex: i === state.active ? 0 : -1, role: 'img', 'aria-labelledby': id, 'data-i': i,
@@ -516,14 +676,19 @@ export function mount(root, params = {}) {
       // tabindex -1: Chrome otherwise makes the <svg> itself a tab stop before the bars.
       class: 'ov-svg', viewBox: `0 0 ${width} ${H}`, width, height: H, role: 'group', tabindex: -1,
       'aria-label': `Plates read, ${range.per.toLowerCase()}, ${range.title.toLowerCase()}. Use the arrow keys to move between bars.`,
-    }, svg('g', null, grid), svg('g', null, bars), svg('g', null, xAxis), svg('g', null, hits));
+    }, defs, svg('g', null, grid), svg('g', null, bars), svg('g', null, xAxis), svg('g', null, hits));
 
     let hot = -1;
+    const lit = (i, on) => {
+      const col = bars[i];
+      col.classList.toggle('is-hot', on);
+      if (!buckets[i].last) col.setAttribute('fill', on ? fillHot : fill);
+    };
     const show = (i, fromFocus) => {
-      if (hot >= 0) bars[hot].classList.remove('is-hot');
+      if (hot >= 0) lit(hot, false);
       hot = i;
       if (i < 0) { tip.hidden = true; return; }
-      bars[i].classList.add('is-hot');
+      lit(i, true);
       const b = buckets[i];
       tip.firstChild.textContent = b.n === 0 ? 'No plates read' : plural(b.n, 'plate read', 'plates read');
       tip.lastChild.textContent = b.label;
@@ -566,24 +731,36 @@ export function mount(root, params = {}) {
       hits[j].focus();
     });
 
-    return h('div', { class: 'ov-plot', style: { height: `${H}px` } }, chart, tip);
+    return { node: h('div', { class: 'ov-plot', style: { height: `${H}px` } }, chart, tip), cols };
   }
 
   // ---- most seen -----------------------------------------------------------------------
 
+  /** The most-seen plates, each with a bar in its lane. The bars share one dusk -> xenon
+   *  field across the lane (the fill's background is sized to the whole track), so the
+   *  plate seen most reaches the brightest xenon. They grow out on mount and on a new range. */
   function renderTop() {
     const list = Array.isArray(state.stats.top) ? state.stats.top : [];
     const max = Math.max(1, ...list.map(p => p.n || 0));
+    const fills = [];
     el.top.replaceChildren(
       h('div', { class: 'panel-head' }, h('div', { class: 'ov-titles' },
         h('h2', { id: 'ov-top-h' }, 'Most seen'), h('span', { class: 'ov-sub' }, 'Reads per plate'))),
       list.length
-        ? h('ol', { class: 'ov-top-list' }, list.map(p => h('li', null,
-          plateChip({ display: p.display || p.plate, size: 'sm', href: plateHref(p.plate) }),
-          h('span', { class: 'ov-top-track', 'aria-hidden': 'true' },
-            h('span', { class: 'ov-top-fill', style: { width: `${Math.max(2, (p.n / max) * 100)}%` } })),
-          h('span', { class: 'ov-top-n' }, fmtN(p.n), h('span', { class: 'sr-only' }, p.n === 1 ? ' read' : ' reads')))))
+        ? h('ol', { class: 'ov-top-list' }, list.map(p => {
+          const share = Math.max(2, (p.n / max) * 100);
+          const bar = h('span', { class: 'ov-top-fill', style: { width: `${share}%`, '--share': share } });
+          fills.push(bar);
+          return h('li', null,
+            plateChip({ display: p.display || p.plate, size: 'sm', href: plateHref(p.plate) }),
+            h('span', { class: 'ov-top-track', 'aria-hidden': 'true' }, bar),
+            h('span', { class: 'ov-top-n' }, fmtN(p.n), h('span', { class: 'sr-only' }, p.n === 1 ? ' read' : ' reads')));
+        }))
         : h('p', { class: 'ov-quiet' }, 'No plates in this range yet.'));
+    if (el.growTop) {
+      el.growTop = false;
+      grow(fills, 'X', { delay: el.entering ? AT.top : 60, stagger: 55, duration: 640 });
+    }
   }
 
   // ---- open alerts ---------------------------------------------------------------------
@@ -602,10 +779,25 @@ export function mount(root, params = {}) {
       h('div', { class: 'ov-titles' }, heading,
         list.length ? h('span', { class: 'ov-sub' }, plural(list.length, 'needs a look', 'need a look')) : null),
       list.length > 1 ? btn({ label: 'Dismiss all', kind: 'sm', fn: dismissAll }) : null);
+    const rows = list.map(alertRow);
     const body = list.length
-      ? h('div', { class: 'rows' }, list.map(alertRow))
+      ? h('div', { class: 'rows' }, rows)
       : h('p', { class: 'ov-quiet ov-clear' }, icon('check'), 'No open alerts.');
+    el.alerts.classList.toggle('is-open', list.length > 0);
     el.alerts.replaceChildren(head, body);
+    // An alert that was not here before rises in; once the page has settled it also rings
+    // once in its tone (red, or amber for a possible match). Rows rebuilt for a refresh or
+    // a dismissal stay still.
+    const seen = el.alertSeen || new Set();
+    const fresh = rows.filter(r => !seen.has(r.dataset.alert));
+    el.alertSeen = new Set(rows.map(r => r.dataset.alert));
+    if (fresh.length) {
+      reveal(fresh, null, { stagger: 40 });
+      if (el.alertsSettled) {
+        for (const r of fresh) pulse(r, { tone: r.classList.contains('is-possible') ? 'var(--amber)' : 'var(--stop)', times: 1 });
+      }
+    }
+    el.alertsSettled = true;
     if (focusAfter === 'heading') heading.focus();
     else if (focusAfter != null) {
       const b = el.alerts.querySelector(`[data-alert="${focusAfter}"] .ov-dismiss`);
@@ -691,7 +883,8 @@ export function mount(root, params = {}) {
   // ---- latest reads --------------------------------------------------------------------
 
   function renderReads() {
-    el.readsList = h('div', { class: 'rows ov-read-list' }, state.reads.map(ev => readRow(ev)));
+    const rows = state.reads.map(ev => readRow(ev));
+    el.readsList = h('div', { class: 'rows ov-read-list' }, rows);
     el.reads.replaceChildren(
       h('div', { class: 'panel-head' },
         h('div', { class: 'ov-titles' }, h('h2', { id: 'ov-reads-h' }, 'Latest reads'),
@@ -699,10 +892,32 @@ export function mount(root, params = {}) {
         state.reads.length ? btn({ label: 'All reads', kind: 'sm ghost', href: '/plates' }) : null),
       state.reads.length ? el.readsList
         : h('p', { class: 'ov-quiet' }, 'Nothing read yet. Plates your cameras read show here as they happen.'));
+    // On mount every row rises with its plate flipping in, top to bottom. On a later
+    // refresh (back online, history cleared) only reads that were not showing arrive.
+    const seen = el.readSeen;
+    el.readSeen = new Set(state.reads.map(ev => String(ev.id)));
+    if (el.entering || !seen) enterReads(rows, AT.reads);
+    else enterReads(rows.filter(r => !seen.has(r.dataset.event)), 0);
   }
 
-  function readRow(ev, arrive = false) {
-    const row = h('a', { class: ['row', 'ov-read', arrive && 'arrive'], href: plateHref(ev.plate), 'data-event': ev.id },
+  /** "The read", lighter, for a list: each row rises, its plate flips in split-flap style
+   *  and its ticks draw, then its badge pops. The rows follow each other closely, so a full
+   *  list still lands within about 1.2 s. */
+  function enterReads(rows, delay) {
+    if (!rows.length || reducedMotion()) return;
+    const step = rows.length > 1 ? Math.min(45, 340 / (rows.length - 1)) : 0;
+    rows.forEach((row, i) => {
+      const at = delay + i * step;
+      reveal(row, null, { delay: at, duration: 380 });
+      flipIn(row.querySelector('.plate'), { delay: at + 60, stagger: 34 });
+      const badges = [...row.querySelectorAll('.badge')];
+      for (const b of badges) b.dataset.reveal = 'pop';
+      reveal(badges, null, { delay: at + 380 });
+    });
+  }
+
+  function readRow(ev) {
+    return h('a', { class: ['row', 'ov-read'], href: plateHref(ev.plate), 'data-event': ev.id },
       cropThumb(ev.crop_url, ev.display || ev.plate),
       readChip({
         display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm',
@@ -710,8 +925,18 @@ export function mount(root, params = {}) {
       h('div', { class: 'details' }, sourceLine(ev, cameraName),
         listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read)),
       h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
-    if (arrive) row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
-    return row;
+  }
+
+  /** A read that just happened: it lands on top with the light read (rise, split-flap,
+   *  ticks, badge) and a headlight sweeps across it once. A photo scan saves several reads
+   *  at once; they land one after another rather than all together. */
+  let burst = { t: -Infinity, n: 0 };
+  function arrive(row) {
+    const now = performance.now();
+    burst = now - burst.t < 120 ? { t: now, n: burst.n + 1 } : { t: now, n: 0 };
+    const delay = Math.min(burst.n, 6) * 60;
+    enterReads([row], delay);
+    headlight(row, { delay: delay + 140 });
   }
 
   function onNewEvent(data) {
@@ -724,18 +949,17 @@ export function mount(root, params = {}) {
     if (at >= 0) { replaceRead(ev); return; }
     state.reads = [ev, ...state.reads].slice(0, READS_LIMIT);
     state.readsTotal += 1;
+    if (el.readSeen) el.readSeen.add(String(ev.id));
     if (!el.readsList || !el.readsList.isConnected) {
       renderReads();
       const first = el.readsList.firstElementChild;
-      if (first) {
-        first.classList.add('arrive');
-        first.addEventListener('animationend', () => first.classList.remove('arrive'), { once: true });
-      }
+      if (first) arrive(first);
       return;
     }
-    const row = readRow(ev, true);
+    const row = readRow(ev);
     el.readsList.prepend(row);
     while (el.readsList.children.length > READS_LIMIT) el.readsList.lastElementChild.remove();
+    arrive(row);
   }
 
   function replaceRead(ev) {
@@ -745,9 +969,13 @@ export function mount(root, params = {}) {
     const old = el.readsList && el.readsList.querySelector(`[data-event="${ev.id}"]`);
     if (!old) return;
     const hadFocus = old === document.activeElement;
+    const was = old.querySelector('.plate');
     const row = readRow(ev);
     old.replaceWith(row);
     if (hadFocus) row.focus();
+    // A corrected plate flips to its new characters; a revisit changes nothing you see.
+    const chip = row.querySelector('.plate');
+    if (was && chip && was.getAttribute('aria-label') !== chip.getAttribute('aria-label')) flipIn(chip, { stagger: 34 });
   }
 
   // ---- cameras -------------------------------------------------------------------------
@@ -775,9 +1003,16 @@ export function mount(root, params = {}) {
     cams.forEach(updateTile);
   }
 
+  /** A camera tile: its latest still under a faint scanline texture. While the camera is
+   *  watching, a xenon shimmer passes down the picture now and then and a "Live" badge
+   *  pulses in its corner (both CSS loops on the compositor, paused on a hidden tab, off
+   *  under reduced motion). */
   function camTile(cam) {
     return h('a', { class: 'ov-cam', href: '/cameras', 'data-cam': cam.id },
-      h('span', { class: 'ov-still' }, stillPlaceholder('No picture yet')),
+      h('span', { class: 'ov-still' },
+        h('span', { class: 'ov-frame' }, stillPlaceholder('No picture yet')),
+        h('span', { class: 'ov-scan', 'aria-hidden': 'true' }),
+        h('span', { class: 'badge xenon live ov-live', 'aria-hidden': 'true' }, 'Live')),
       h('span', { class: 'ov-cam-foot' },
         h('span', { class: 'ov-cam-name' }, cam.name),
         h('span', { class: 'ov-cam-state' }, h('span', { class: 'dot' }), h('span', { class: 'ov-cam-label' })),
@@ -799,17 +1034,29 @@ export function mount(root, params = {}) {
     const inView = Array.isArray(cam.in_view) ? cam.in_view.length : 0;
     const running = cam.enabled && cam.running;
     tile.classList.toggle('is-stopped', !running); // a kept still is dimmed: it is not live
+    tile.classList.toggle('is-live', Boolean(running && cam.connected)); // the Live badge and shimmer
     tile.querySelector('.ov-cam-view').textContent = running ? (inView ? `${fmtN(inView)} in view` : 'Nothing in view') : '';
-    const still = tile.querySelector('.ov-still');
-    if (!cam.has_still && still.querySelector('img')) { // its picture is gone (all history deleted)
-      still.replaceChildren(stillPlaceholder('No picture yet'));
+    const frame = tile.querySelector('.ov-frame');
+    if (!cam.has_still && frame.querySelector('img')) { // its picture is gone (all history deleted)
+      frame.replaceChildren(stillPlaceholder('No picture yet'));
       delete tile.dataset.still;
     }
-    if (!running && !still.querySelector('img')) {
-      const none = still.querySelector('.ov-still-none span');
+    if (!running && !frame.querySelector('img')) {
+      const none = frame.querySelector('.ov-still-none span');
       if (none) none.textContent = 'Stopped';
     }
     tile.setAttribute('aria-label', `${cam.name}: ${st.label}${running ? `, ${tile.querySelector('.ov-cam-view').textContent.toLowerCase()}` : ''}. Open cameras`);
+  }
+
+  /** Put a decoded still in the frame. The new picture fades in over the old one (opacity
+   *  only), then the old one goes: the tile never flashes empty. */
+  function showStill(frame, img) {
+    const old = [...frame.children];
+    frame.append(img);
+    const done = () => { for (const o of old) o.remove(); };
+    if (!old.length || reducedMotion() || typeof img.animate !== 'function') { done(); return; }
+    img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: EASE.out })
+      .finished.then(done, done);
   }
 
   function refreshStills() {
@@ -829,7 +1076,7 @@ export function mount(root, params = {}) {
       img.onload = () => {
         pendingStills.delete(cam.id);
         if (disposed || !tile.isConnected) return;
-        tile.querySelector('.ov-still').replaceChildren(img); // swap only once decoded: no flicker
+        showStill(tile.querySelector('.ov-frame'), img); // swap only once decoded: no flicker
         tile.dataset.still = running ? 'live' : 'kept';
       };
       img.onerror = () => { pendingStills.delete(cam.id); }; // "No frame yet": keep what shows
@@ -882,7 +1129,7 @@ export function mount(root, params = {}) {
     clearTimeout(statsTimer);
     clearInterval(slideTimer);
     document.removeEventListener('visibilitychange', onVisible);
-    if (el.resize) el.resize.disconnect();
+    teardown();
     for (const img of pendingStills.values()) { img.onload = null; img.onerror = null; img.src = ''; }
     pendingStills.clear();
   };
