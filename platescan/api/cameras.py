@@ -63,10 +63,16 @@ def _stored(source):
     """A relative path to a file that exists is stored absolute, as the CLI's --camera does
     (server.camera_source), so the camera still works when the app is started from another
     folder. Device indexes, URLs, absolute paths and paths that do not exist are kept as typed."""
-    if not source or source.isdigit() or "://" in source or Path(source).is_absolute():
+    if not source or source.isdigit() or "://" in source:
         return source
-    path = Path(source).expanduser()
-    return str(path.resolve()) if path.is_file() else source
+    try:
+        path = Path(source)
+        if path.is_absolute():
+            return source
+        path = path.expanduser()  # RuntimeError for ~nosuchuser
+        return str(path.resolve()) if path.is_file() else source  # OSError for a name too long
+    except (OSError, RuntimeError, ValueError):  # ValueError: a NUL byte
+        return source
 
 
 @router.post("/api/cameras")

@@ -908,7 +908,10 @@ def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp
     want = str((tmp_path / "samples" / "lot.mp4").resolve())
     assert cam["source"] == want
     assert s.store.list_cameras()[0]["source"] == want
-    for typed in ("0", "rtsp://user:pw@gate/stream", "samples/missing.mp4", want):
-        assert c.patch(f"/api/cameras/{cam['id']}", json={"source": typed}).json()["source"] == typed
+    # kept as typed too: a user that does not exist, and a name too long for the file system
+    for typed in ("0", "rtsp://user:pw@gate/stream", "samples/missing.mp4", want, "~nosuchuser7/lot.mp4",
+                  "samples/" + "x" * 300 + ".mp4"):
+        r = c.patch(f"/api/cameras/{cam['id']}", json={"source": typed})
+        assert r.status_code == 200 and r.json()["source"] == typed, typed
     assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "./samples/lot.mp4"}).json()["source"] == want
     assert c.post("/api/cameras", json={"name": "USB", "source": 1, **off}).json()["source"] == "1"
