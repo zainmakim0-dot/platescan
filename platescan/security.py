@@ -403,12 +403,13 @@ background:color-mix(in srgb,var(--stop) 16%,transparent);color:color-mix(in srg
 box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--stop) 22%,transparent)}
 .err::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--stop);
 box-shadow:0 0 8px color-mix(in srgb,var(--stop) 70%,transparent)}
-/* the access code is typed onto a plate */
+/* the access code is typed onto a plate; its rivets sit well inside the plate's rim, clear of
+   the rim ring and the focus outline around it */
 .plate{position:relative;display:block;margin-top:4px}
-.plate::before,.plate::after{content:"";position:absolute;top:7px;width:5px;height:5px;border-radius:50%;z-index:1;pointer-events:none;
+.plate::before,.plate::after{content:"";position:absolute;top:10px;width:5px;height:5px;border-radius:50%;z-index:1;pointer-events:none;
 background:radial-gradient(circle at 35% 30%,#ffffff 0 18%,#b7b09a 55%,#7a7461 100%)}
 .plate::before{left:24%}.plate::after{right:24%}
-.code{display:block;width:100%;margin:0;padding:14px 8px 12px;border:0;border-radius:10px;
+.code{display:block;width:100%;margin:0;padding:16px 8px 12px;border:0;border-radius:10px;
 font:700 34px/1.1 var(--font-display);letter-spacing:.16em;text-transform:uppercase;text-align:center;color:var(--plate-ink);
 background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,0) 38%,rgba(0,0,0,0) 70%,rgba(31,59,143,.06)),var(--plate);
 box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--plate-ink) 26%,var(--plate)),inset 0 -1px 0 2px rgba(31,59,143,.06),var(--plate-drop)}
