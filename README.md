@@ -58,7 +58,8 @@ uv run platescan-web --host 0.0.0.0 --https
    **Settings → Use on your phone** shows the same, with a QR code for the first address.
 2. Open the address on the phone. The phone warns once that the certificate is
    self-signed. That is expected on your own network; continue past it.
-3. Enter the access code. The phone stays signed in for 30 days.
+3. Enter the access code. The phone stays signed in for 30 days. (Earlier versions refused
+   this sign-in from every browser with a 403; it works now.)
 
 The Live page can then use the phone's back camera. Without `--https`, phone browsers block
 the camera. A browser on this Mac at 127.0.0.1 never needs the code. To change the code and
