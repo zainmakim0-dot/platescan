@@ -147,13 +147,19 @@ def test_night_scope_is_shared():
     assert len(night) == 1, "app.css needs one `:root, .night { ... }` block with the night colours"
     declared = set(re.findall(r"--([a-z0-9-]+)\s*:", night[0]))
     assert set(NIGHT_TOKENS) <= declared, sorted(set(NIGHT_TOKENS) - declared)
-    # the daylight blocks reach :root only, so a .night part keeps its night values
-    for sels, body in _rule_bodies(css):
+    # Both daylight blocks (the system preference, inside @media (prefers-color-scheme: light),
+    # and the toggle's data-theme) reach :root only, so a .night part keeps its night values;
+    # and every token either of them changes is one the night scope sets again.
+    daylight = (':root:not([data-theme="dark"])', ':root[data-theme="light"]')
+    blocks = [(sels, body) for sels, body in _rule_bodies(css) if any(d in sels for d in daylight)]
+    assert len(blocks) == 2, [sels for sels, _ in blocks]
+    for sels, body in blocks:
+        assert not any(".night" in x for x in sels), sels
+        changed = set(re.findall(r"--([a-z0-9-]+)\s*:", body))
+        assert changed and changed <= declared, (sels, sorted(changed - declared))
+    for sels, _ in _rule_bodies(css):
         if any("light" in x for x in sels):
             assert not any(".night" in x for x in sels), sels
-    # every token the daylight blocks change is one the night scope sets again
-    day = set(re.findall(r"--([a-z0-9-]+)\s*:", "".join(b for sels, b in _rule_bodies(css) if sels == [':root[data-theme="light"]'])))
-    assert day and day <= declared, sorted(day - declared)
 
 
 def test_live_viewfinder_uses_the_night_scope():

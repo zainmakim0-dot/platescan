@@ -103,10 +103,16 @@ function loop(anim, { alive = () => true, end = () => {} } = {}) {
  *    flipIn(row.querySelector('.plate'), {seq, delay: 60, stagger: 40});
  *    seq.then(() => row.classList.add('seen')).play();
  *  add(el, frames, {at, dur, easing, fill, id}): play `frames` (explicit keyframes, the last
- *  one included; offsets optional; a frame's own `easing` wins) from `at` to `at + dur` ms.
+ *  one included; a frame's own `easing` wins) from `at` to `at + dur` ms. Offsets are
+ *  optional: missing ones are spaced evenly between their neighbours, as WAAPI does. A frame
+ *  list that WAAPI would refuse (offsets out of order or outside 0..1) is skipped, never
+ *  thrown. Once play() has run, add() does nothing (`started` says so).
  *  then(fn): run fn once all have finished. play(): start them all, once; returns a Promise
  *  that resolves when they end (never rejects). `finished` is that Promise. Under reduced
- *  motion nothing plays and the then() callbacks run at once. */
+ *  motion nothing plays and the then() callbacks run at once.
+ *  Every animation lasts the whole sequence and holds its first keyframe before its turn and
+ *  its last one after, so until the sequence ends a hover or class change on those elements
+ *  (to opacity or transform) does not show; it applies when the sequence ends. */
 export function sequence() {
   const jobs = [];
   const after = [];
@@ -114,24 +120,26 @@ export function sequence() {
   let started = false;
   let ended = false;
   const finished = new Promise(res => { resolveDone = res; });
+  const run = fn => {
+    try { fn(); } catch (err) { console.error('motion: a sequence callback failed', err); }
+  };
   const finish = () => {
     ended = true;
-    for (const fn of after.splice(0)) {
-      try { fn(); } catch (err) { console.error('motion: a sequence callback failed', err); }
-    }
+    for (const fn of after.splice(0)) run(fn);
     resolveDone();
   };
   const seq = {
     finished,
     get size() { return jobs.length; },
+    get started() { return started; },
     add(el, frames, { at = 0, dur = 380, easing = EASE.out, fill = 'none', id = '' } = {}) {
-      if (!started && canAnimate(el) && frames.length > 1) {
+      if (!started && canAnimate(el) && Array.isArray(frames) && frames.length > 1) {
         jobs.push({ el, frames, at: Math.max(0, at), dur: Math.max(1, dur), easing, fill, id });
       }
       return seq;
     },
     then(fn) {
-      if (ended) fn(); else after.push(fn);
+      if (ended) run(fn); else after.push(fn);
       return seq;
     },
     play() {
@@ -140,21 +148,53 @@ export function sequence() {
       if (!jobs.length || reducedMotion()) { finish(); return finished; }
       const total = Math.max(...jobs.map(j => j.at + j.dur));
       const anims = jobs.map(({ el, frames, at, dur, easing, fill, id }) => {
+        const offsets = spacedOffsets(frames);
+        if (!offsets) {
+          console.error('motion: keyframe offsets out of order or outside 0..1; skipped', frames);
+          return null;
+        }
         const a = at / total;
         const z = (at + dur) / total;
         const n = frames.length - 1;
-        const kf = frames.map((f, i) => ({ ...f, offset: a + (f.offset ?? i / n) * (z - a), easing: f.easing || easing }));
-        if (a > 0) kf.unshift({ ...frames[0], offset: 0, easing: 'linear' });
-        if (z < 1) kf.push({ ...frames[n], offset: 1, easing: 'linear' });
-        const anim = el.animate(kf, { duration: total, fill });
-        if (id) anim.id = id;
-        return anim;
+        const kf = frames.map((f, i) => ({ ...f, offset: a + offsets[i] * (z - a), easing: f.easing || easing }));
+        // explicit first and last keyframes for the whole sequence (see above)
+        if (kf[0].offset > 0) kf.unshift({ ...frames[0], offset: 0, easing: 'linear' });
+        if (kf[kf.length - 1].offset < 1) kf.push({ ...frames[n], offset: 1, easing: 'linear' });
+        try {
+          const anim = el.animate(kf, { duration: total, fill });
+          if (id) anim.id = id;
+          return anim;
+        } catch (err) { // never thrown to the caller: the rest of the moment still plays
+          console.error('motion: an animation in a sequence could not start', err);
+          return null;
+        }
       });
       settleAll(anims).then(finish);
       return finished;
     },
   };
   return seq;
+}
+
+/** Each frame's offset in 0..1, as WAAPI computes it: the first defaults to 0, the last to 1,
+ *  and missing ones are spaced evenly between the explicit ones around them. null when the
+ *  explicit offsets are out of order or outside 0..1 (WAAPI would throw). */
+function spacedOffsets(frames) {
+  const off = frames.map(f => (f && typeof f.offset === 'number' ? f.offset : null));
+  const n = off.length;
+  if (off[0] === null) off[0] = 0;
+  if (off[n - 1] === null) off[n - 1] = 1;
+  for (let i = 1; i < n - 1; i++) {
+    if (off[i] !== null) continue;
+    let j = i;
+    while (off[j] === null) j += 1;
+    for (let k = i; k < j; k++) off[k] = off[i - 1] + ((off[j] - off[i - 1]) * (k - i + 1)) / (j - i + 1);
+    i = j;
+  }
+  for (let i = 0; i < n; i++) {
+    if (!(off[i] >= 0 && off[i] <= 1) || (i && off[i] < off[i - 1])) return null;
+  }
+  return off;
 }
 
 /** Where an element rests (its opacity and transform with none of our animations on it):
@@ -326,6 +366,7 @@ const FLIP_MS = 300; // one character: the card drops, then the glyph lands on i
  *  the ticks draw, `min(28, stagger / 2)` ms apart. Returns when the last glyph has landed
  *  (ms into the sequence). The cards go once the sequence ends. */
 function addFlip(seq, chip, { at = 0, stagger = 55, ticks = true } = {}) {
+  if (seq.started) return at; // too late to join: no cards that nothing would take away
   for (const old of chip.querySelectorAll('.plate-text > .flip-card')) old.remove(); // a flip cut short
   const glyphs = [...chip.querySelectorAll('.plate-text > span')];
   const fs = parseFloat(getComputedStyle(chip).fontSize) || 28;
