@@ -168,3 +168,13 @@ def test_live_viewfinder_uses_the_night_scope():
                   "stop-text", "line-strong", "hi", "emboss"):
         assert not re.search(rf"--{token}\s*:", live_css), f"live.css copies --{token}; use the .night scope"
     assert "'live-stage night'" in (STATIC / "js" / "views" / "live.js").read_text()
+
+
+def test_pulse_bumps_take_over_instead_of_stacking():
+    # A burst of alerts pulses the alert count once per alert; each bump is composite 'add', so
+    # bumps left running would multiply (10 alerts made the rail's count 3x its size). pulse()
+    # names its bump and a new pulse cancels a running one, carrying on from its scale.
+    src = (STATIC / "js" / "motion.js").read_text()
+    body = src[src.index("export function pulse("):src.index("export function headlight(")]
+    assert "bump.id = BUMP" in body and "a.id !== BUMP" in body and "a.cancel()" in body
+    assert ":scope > .pulse-ring" in body  # one ring at a time too

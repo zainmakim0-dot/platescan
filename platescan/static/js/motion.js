@@ -576,7 +576,8 @@ export function drawLockBrackets(ctx, x, y, w, h, { elapsed = Infinity, color = 
 /** An attention pulse for something new that needs a look (a new alert, a count going up):
  *  a ring swells out of the element and fades, `times` times. Small elements (a count
  *  pill, a badge) also bump. A table row tints its cells instead. `tone` is any CSS
- *  colour (default tail-light red).
+ *  colour (default tail-light red). A new pulse on an element that is still pulsing takes
+ *  over (one ring, one bump), so a burst never swells it further.
  *    pulse(alertRow)                       pulse(countEl, {tone: 'var(--amber)'}) */
 export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
   if (!el || reducedMotion() || !canAnimate(el)) return Promise.resolve();
@@ -593,6 +594,10 @@ export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
       { duration: 900, iterations: times, easing: EASE.inOut }));
     return settleAll(anims).then(() => { for (const t of cells) t.remove(); });
   }
+  // A pulse that arrives while one is still running (a burst of alerts) takes over from it:
+  // its ring replaces the old one, and the bump carries on from the scale it has reached, so
+  // bumps never stack up past 1.12.
+  for (const old of el.querySelectorAll(':scope > .pulse-ring')) old.remove();
   const ring = hidden(span('pulse-ring'));
   ring.style.setProperty('--pulse-tone', tone);
   if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
@@ -604,11 +609,27 @@ export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
     { transform: `scale(${sx}, ${sy})`, opacity: 0 },
   ], { duration: 900, iterations: times, easing: EASE.out })];
   if (rect.width < 120 && rect.height < 60) {
-    anims.push(el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.12)', offset: 0.3 }, { transform: 'scale(1)' }],
-      { duration: 900, iterations: times, easing: EASE.out, composite: 'add' }));
+    let from = 1;
+    for (const a of el.getAnimations()) {
+      if (a.id !== BUMP) continue;
+      const p = a.effect.getComputedTiming().progress; // after the easing; keyframes are linear
+      const f0 = bumpFrom.get(a) ?? 1;
+      if (p !== null) from = p < BUMP_PEAK ? f0 + ((BUMP_SCALE - f0) * p) / BUMP_PEAK : BUMP_SCALE - ((BUMP_SCALE - 1) * (p - BUMP_PEAK)) / (1 - BUMP_PEAK);
+      a.cancel();
+    }
+    const bump = el.animate([
+      { transform: `scale(${from})` }, { transform: `scale(${BUMP_SCALE})`, offset: BUMP_PEAK }, { transform: 'scale(1)' },
+    ], { duration: 900, iterations: times, easing: EASE.out, composite: 'add' });
+    bump.id = BUMP;
+    bumpFrom.set(bump, from);
+    anims.push(bump);
   }
   return settleAll(anims).then(() => ring.remove());
 }
+const BUMP = 'pulse-bump';
+const bumpFrom = new WeakMap(); // a running bump -> the scale it started from
+const BUMP_SCALE = 1.12;
+const BUMP_PEAK = 0.3;
 
 /** A brief headlight sweep across a row: a soft xenon band passes left to right once.
  *  Use it to point at a row that just arrived (Overview's latest reads). */
@@ -740,7 +761,8 @@ const pills = new WeakMap(); // group -> its segPill controller
  *  transform). The group gets .has-pill, which turns off the per-item checked background of
  *  .seg (a view's own markup needs its own .has-pill rule), and becomes position: relative
  *  if it was static. Items must be position: relative (or z-index above the pill) to sit on
- *  top of it. Returns {update, destroy}; ui.js segmented() calls this for you.
+ *  top of it. Returns {update, destroy}. Markup: app.css .seg > .seg-item > input + span, or
+ *  a view's own (Overview's range, Plates' presets, Settings' webhook choice).
  *  It follows the checked radio however it changes: a click or arrow key (change/input
  *  events), code setting `radio.checked = true` (the group's radios report it), and radios
  *  added later. Anything else that moves the checked state without touching `.checked`

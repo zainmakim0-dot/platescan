@@ -169,7 +169,9 @@ function showLoadError(err) {
   }));
 }
 
-async function render({ focus = true } = {}) {
+/** Show the page for location. `scroll`: land at the top, which happens in the swap, as the new
+ *  view replaces the old one (the old one keeps its scroll while it fades out). */
+async function render({ focus = true, scroll = false } = {}) {
   const token = ++renderToken;
   let found = match(location.pathname);
   if (!found) {
@@ -212,6 +214,7 @@ async function render({ focus = true } = {}) {
     if (token !== renderToken) return; // a newer navigation won; it swaps the view
 
     viewEl.inert = false;
+    if (scroll) window.scrollTo(0, 0); // with the new view, not under the fading old one
     viewEl.replaceChildren();
     if (loadError) {
       showLoadError(loadError);
@@ -249,8 +252,7 @@ export function navigate(path, { replace = false } = {}) {
     return;
   }
   history[replace ? 'replaceState' : 'pushState'](null, '', page + url.hash);
-  window.scrollTo(0, 0);
-  render();
+  render({ scroll: true });
 }
 
 document.addEventListener('click', e => {
@@ -266,8 +268,7 @@ document.addEventListener('click', e => {
 window.addEventListener('popstate', () => {
   if (currentPage() === rendered) return; // only the #fragment changed
   closeSheet();
-  window.scrollTo(0, 0); // Back/Forward land at the top, like a fresh visit
-  render();
+  render({ scroll: true }); // Back/Forward land at the top, like a fresh visit
 });
 
 // The skip link moves focus to the content; it is not a navigation.
@@ -396,12 +397,20 @@ function syncBannerSpace() {
 }
 if ('ResizeObserver' in window) new ResizeObserver(syncBannerSpace).observe(bannerEl);
 
+let bannerDroppedAt = -Infinity; // when the banner last dropped in (performance.now())
+const BANNER_DROP_MS = 480; // app.css .alert-banner.drop: --t-slow
+
 function renderBanner({ pulse: arriving = false } = {}) {
   const a = alertQueue[0];
   // Re-rendering replaces the buttons; keep keyboard focus on the same action.
   const focused = bannerEl.contains(document.activeElement) ? document.activeElement.dataset.action : null;
   const wasHidden = bannerEl.hidden;
-  if (!arriving) bannerEl.classList.remove('pulse', 'drop'); // the bell swings only for a new alert
+  // A banner still dropping in keeps its drop, whatever arrives meanwhile (a burst of alerts).
+  const dropping = !wasHidden && performance.now() - bannerDroppedAt < BANNER_DROP_MS;
+  if (!arriving) {
+    bannerEl.classList.remove('pulse'); // the bell swings only for a new alert
+    if (!dropping) bannerEl.classList.remove('drop');
+  }
   if (!a) {
     bannerEl.hidden = true;
     bannerEl.replaceChildren();
@@ -446,11 +455,16 @@ function renderBanner({ pulse: arriving = false } = {}) {
   if (arriving) {
     // A new alert: the banner drops in from the top (or, already open, rings once) and the
     // bell swings.
-    bannerEl.classList.remove('pulse', 'drop');
+    bannerEl.classList.remove('pulse');
+    if (!dropping) bannerEl.classList.remove('drop');
     void bannerEl.offsetWidth; // restart the animations
     bannerEl.classList.add('pulse');
-    if (wasHidden) bannerEl.classList.add('drop');
-    else pulse(bannerEl, { tone: 'var(--alert-glow)', times: 1 });
+    if (wasHidden) {
+      bannerEl.classList.add('drop');
+      bannerDroppedAt = performance.now();
+    } else if (!dropping) {
+      pulse(bannerEl, { tone: 'var(--alert-glow)', times: 1 });
+    }
   }
 }
 
