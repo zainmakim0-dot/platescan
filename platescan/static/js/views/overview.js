@@ -12,7 +12,7 @@
 // sweep, a count rolls on, the current column rises, a new alert's row flashes.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { EASE, countUp, flipIn, headlight, reducedMotion, reveal, segPill } from '../motion.js';
+import { EASE, countUp, flipIn, headlight, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   sentence, svg, timeAgo, toast, whereOf,
@@ -58,15 +58,15 @@ function ago(ts, cls) {
   }, timeAgo(ts));
 }
 
-/** Grow elements in along one axis (transform only), one after another. */
+/** Grow elements in along one axis (transform only), one after another, as one moment. */
 function grow(els, axis, { delay = 0, stagger = 40, duration = 600, from = null } = {}) {
   if (reducedMotion()) return;
+  const seq = sequence();
   els.forEach((node, i) => {
-    if (!node || typeof node.animate !== 'function') return;
     const start = from ? from[i] : 0;
-    node.animate([{ transform: `scale${axis}(${start})` }, { transform: `scale${axis}(1)` }],
-      { duration, delay: delay + i * stagger, easing: EASE.out, fill: 'backwards' });
+    seq.add(node, [{ transform: `scale${axis}(${start})` }, { transform: `scale${axis}(1)` }], { at: delay + i * stagger, dur: duration });
   });
+  seq.play();
 }
 
 function cropThumb(src, plate) {
@@ -924,14 +924,16 @@ export function mount(root, params = {}) {
   function enterReads(rows, delay) {
     if (!rows.length || reducedMotion()) return;
     const step = rows.length > 1 ? Math.min(45, 340 / (rows.length - 1)) : 0;
+    const seq = sequence(); // one moment: every row, flip and badge starts in the same frame
     rows.forEach((row, i) => {
       const at = delay + i * step;
-      reveal(row, null, { delay: at, duration: 380 });
-      flipIn(row.querySelector('.plate'), { delay: at + 60, stagger: 34 });
+      reveal(row, null, { delay: at, duration: 380, seq });
+      flipIn(row.querySelector('.plate'), { delay: at + 60, stagger: 34, seq });
       const badges = [...row.querySelectorAll('.badge')];
       for (const b of badges) b.dataset.reveal = 'pop';
-      reveal(badges, null, { delay: at + 380 });
+      reveal(badges, null, { delay: at + 380, seq });
     });
+    seq.play();
   }
 
   function readRow(ev) {

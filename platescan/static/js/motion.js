@@ -2,7 +2,8 @@
 // and motion from what the camera does, so each helper stands for one act: something
 // arriving (reveal), a number settling (countUp), a plate being read (flipIn, glint), the
 // reader at work (scanSweep, lockOn), attention (pulse, headlight) and moving between pages
-// (routeTransition, slideIndicator, segPill). readSequence strings them into "the read".
+// (routeTransition, slideIndicator, segPill), a switch flipped (springSwitch).
+// readSequence strings them into "the read"; sequence() is how any moment is played.
 //
 // Rules every helper keeps:
 // - Data is never delayed. The text is in the DOM before a helper runs; a helper only
@@ -11,6 +12,8 @@
 // - Under prefers-reduced-motion: reduce, every helper shows the final state at once and
 //   resolves straight away; nothing loops.
 // - Loops (scanSweep, and the CSS loops through html.is-hidden) pause while the tab is hidden.
+// - Keyframes are explicit, first and last, and the parts of one moment start together (a
+//   sequence()), so Chromium runs them on the compositor: see sequence() below.
 //
 // Every helper that animates returns a Promise that resolves (never rejects) when it is done.
 // This module imports nothing, so ui.js and app.js can both import it.
@@ -84,14 +87,108 @@ function loop(anim, { alive = () => true, end = () => {} } = {}) {
   return anim;
 }
 
+// ---- sequence: one moment, one start ---------------------------------------------------------
+//
+// Chromium runs an animation on the compositor only when its keyframes are all explicit: an
+// implicit end, as in [{opacity: 0, offset: 0}], is sampled on the main thread every frame.
+// And every animation that starts at its own moment (a delay, a stagger) costs main-thread
+// frames of its own. So each moment is one sequence: every animation in it starts in the
+// same frame and lasts the whole sequence, holding its first keyframe until its turn and its
+// last one after. Measured on one plate's flip: about 10 main-thread frames instead of 50.
+
+/** A set of animations that start together (see above). The helpers below build on it, and
+ *  a view can join them into one moment by passing the same sequence as `{seq}`.
+ *    const seq = sequence();
+ *    seq.add(row, [{opacity: 0, transform: 'translateX(-22px)'}, {opacity: 1, transform: 'none'}], {at: 0, dur: 380});
+ *    flipIn(row.querySelector('.plate'), {seq, delay: 60, stagger: 40});
+ *    seq.then(() => row.classList.add('seen')).play();
+ *  add(el, frames, {at, dur, easing, fill, id}): play `frames` (explicit keyframes, the last
+ *  one included; offsets optional; a frame's own `easing` wins) from `at` to `at + dur` ms.
+ *  then(fn): run fn once all have finished. play(): start them all, once; returns a Promise
+ *  that resolves when they end (never rejects). `finished` is that Promise. Under reduced
+ *  motion nothing plays and the then() callbacks run at once. */
+export function sequence() {
+  const jobs = [];
+  const after = [];
+  let resolveDone;
+  let started = false;
+  let ended = false;
+  const finished = new Promise(res => { resolveDone = res; });
+  const finish = () => {
+    ended = true;
+    for (const fn of after.splice(0)) {
+      try { fn(); } catch (err) { console.error('motion: a sequence callback failed', err); }
+    }
+    resolveDone();
+  };
+  const seq = {
+    finished,
+    get size() { return jobs.length; },
+    add(el, frames, { at = 0, dur = 380, easing = EASE.out, fill = 'none', id = '' } = {}) {
+      if (!started && canAnimate(el) && frames.length > 1) {
+        jobs.push({ el, frames, at: Math.max(0, at), dur: Math.max(1, dur), easing, fill, id });
+      }
+      return seq;
+    },
+    then(fn) {
+      if (ended) fn(); else after.push(fn);
+      return seq;
+    },
+    play() {
+      if (started) return finished;
+      started = true;
+      if (!jobs.length || reducedMotion()) { finish(); return finished; }
+      const total = Math.max(...jobs.map(j => j.at + j.dur));
+      const anims = jobs.map(({ el, frames, at, dur, easing, fill, id }) => {
+        const a = at / total;
+        const z = (at + dur) / total;
+        const n = frames.length - 1;
+        const kf = frames.map((f, i) => ({ ...f, offset: a + (f.offset ?? i / n) * (z - a), easing: f.easing || easing }));
+        if (a > 0) kf.unshift({ ...frames[0], offset: 0, easing: 'linear' });
+        if (z < 1) kf.push({ ...frames[n], offset: 1, easing: 'linear' });
+        const anim = el.animate(kf, { duration: total, fill });
+        if (id) anim.id = id;
+        return anim;
+      });
+      settleAll(anims).then(finish);
+      return finished;
+    },
+  };
+  return seq;
+}
+
+/** Where an element rests (its opacity and transform with none of our animations on it):
+ *  the explicit last keyframe of an entrance, so an element with its own transform or a
+ *  dimmed one (a stopped camera's still) lands where it already was. `id` animations
+ *  already running on it are cancelled first. */
+function restOf(el, id) {
+  if (id) for (const a of el.getAnimations()) if (a.id === id) a.cancel();
+  const cs = getComputedStyle(el);
+  return { opacity: cs.opacity === '' ? '1' : cs.opacity, transform: cs.transform || 'none' };
+}
+
 // ---- reveal ---------------------------------------------------------------------------------
 
 const revealed = new WeakSet();
 const REVEAL = {
-  rise: [{ opacity: 0, transform: 'translateY(10px)', offset: 0 }],
-  pop: [{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
-  fade: [{ opacity: 0, offset: 0 }],
+  rise: { from: { opacity: 0, transform: 'translateY(10px)' }, easing: EASE.out },
+  pop: { from: { opacity: 0, transform: 'scale(.6)' }, easing: EASE.spring, dur: 340 },
+  fade: { from: { opacity: 0 }, easing: EASE.out },
 };
+
+/** One element's entrance in a sequence: rise (default), pop or fade (its data-reveal). */
+function addReveal(seq, el, { at = 0, duration = 420, kind } = {}) {
+  const k = REVEAL[kind || el.dataset.reveal] ? kind || el.dataset.reveal : 'rise';
+  const { from, easing, dur } = REVEAL[k];
+  const rest = restOf(el, 'reveal');
+  const to = k === 'fade' ? { opacity: rest.opacity } : rest;
+  seq.add(el, [from, to], { at, dur: dur || duration, easing, id: 'reveal' });
+}
+
+/** A badge (or any small thing) pops in on the spring, in a sequence. */
+function addPop(seq, el, at) {
+  seq.add(el, [{ opacity: 0, transform: 'scale(.6)' }, restOf(el, 'pop')], { at, dur: 320, easing: EASE.spring, id: 'pop' });
+}
 
 function targetsOf(root, selector) {
   const roots = root instanceof Element ? [root] : root ? [...root] : [];
@@ -109,24 +206,18 @@ function targetsOf(root, selector) {
  *  with the spring instead (badges), `data-reveal="fade"` only fades. An element animates
  *  once: run reveal again after inserting rows and only the new ones arrive
  *  ({again: true} replays them all). The stagger stops growing after `max` elements, so a
- *  long list never takes long.
+ *  long list never takes long. `{seq}` adds the entrances to a caller's sequence() instead
+ *  of playing them (the caller plays it; `delay` is then the time within it).
  *    reveal(view)                                  // every [data-reveal] in the view
  *    reveal(newRows, null)                         // these rows themselves
  *    reveal(tbody, 'tr', {stagger: 30})            */
-export function reveal(root, selector = '[data-reveal]', { stagger = 45, delay = 0, duration = 420, max = 12, again = false } = {}) {
+export function reveal(root, selector = '[data-reveal]', { stagger = 45, delay = 0, duration = 420, max = 12, again = false, seq } = {}) {
   const els = targetsOf(root, selector).filter(el => again || !revealed.has(el));
   for (const el of els) revealed.add(el);
-  if (!els.length || reducedMotion()) return Promise.resolve();
-  return settleAll(els.map((el, i) => {
-    if (!canAnimate(el)) return null;
-    const kind = REVEAL[el.dataset.reveal] ? el.dataset.reveal : 'rise';
-    return el.animate(REVEAL[kind], {
-      duration: kind === 'pop' ? 340 : duration,
-      delay: delay + Math.min(i, max) * stagger,
-      easing: kind === 'pop' ? EASE.spring : EASE.out,
-      fill: 'backwards',
-    });
-  }));
+  if (!els.length || reducedMotion()) return seq ? seq.finished : Promise.resolve();
+  const s = seq || sequence();
+  els.forEach((el, i) => { if (canAnimate(el)) addReveal(s, el, { at: delay + Math.min(i, max) * stagger, duration }); });
+  return seq ? s.finished : s.play();
 }
 
 // ---- countUp: an odometer -------------------------------------------------------------------
@@ -211,22 +302,38 @@ export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } 
 /** The plate's characters flip in left to right like a split-flap board: a blank card
  *  drops, then the character lands on it. Then the confidence ticks draw in, lane-line
  *  style (scaleX from the left). The chip's text is already there; only its presentation
- *  moves. `{glint: true}` ends with a glint (the plate detail hero).
+ *  moves. `{glint: true}` ends with a glint (the plate detail hero). `{seq}` joins a
+ *  caller's sequence() so the flip starts with the rest of that moment (a row sliding in,
+ *  its badges popping); the caller plays it, and `delay` is the time within it.
  *    flipIn(plateChip({display: 'AXJL-595', chars}))            // after inserting it
  *    flipIn(chip, {delay: 200, stagger: 40})                    */
-export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shine = false } = {}) {
-  if (!chip || reducedMotion() || !canAnimate(chip)) return Promise.resolve();
-  const glyphs = [...chip.querySelectorAll('.plate-text > span:not(.flip-card)')];
+export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shine = false, seq } = {}) {
+  if (!chip || reducedMotion() || !canAnimate(chip)) return seq ? seq.finished : Promise.resolve();
+  const s = seq || sequence();
+  const landed = addFlip(s, chip, { at: delay, stagger, ticks });
+  const done = seq ? s.finished : s.play();
+  if (!shine) return done;
+  return Promise.all([done, glint(chip, { delay: landed + 80 })]).then(() => undefined);
+}
+
+const FLIP_MS = 300; // one character: the card drops, then the glyph lands on it
+
+/** The split-flap flip of one chip, added to `seq` from `at` ms. For each character a blank
+ *  card with a hinge drops (linear), then the glyph lands on it (each keyframe segment
+ *  eased, so the card has landed before the character shows); separators fade in. Then
+ *  the ticks draw, `min(28, stagger / 2)` ms apart. Returns when the last glyph has landed
+ *  (ms into the sequence). The cards go once the sequence ends. */
+function addFlip(seq, chip, { at = 0, stagger = 55, ticks = true } = {}) {
+  for (const old of chip.querySelectorAll('.plate-text > .flip-card')) old.remove(); // a flip cut short
+  const glyphs = [...chip.querySelectorAll('.plate-text > span')];
   const fs = parseFloat(getComputedStyle(chip).fontSize) || 28;
   const p = `perspective(${Math.round(fs * 7)}px)`;
-  const D = 300;
-  const anims = [];
   const cards = [];
   let i = 0;
   for (const g of glyphs) {
-    const at = delay + i * stagger;
+    const t = at + i * stagger;
     if (g.classList.contains('sep')) {
-      anims.push(g.animate([{ opacity: 0, offset: 0 }], { duration: 140, delay: at, fill: 'backwards' }));
+      seq.add(g, [{ opacity: 0 }, { opacity: 1 }], { at: t, dur: 140, easing: 'linear' });
       continue;
     }
     i += 1;
@@ -234,30 +341,29 @@ export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shi
     card.style.gridArea = `1 / ${g.style.gridColumnStart || i}`;
     g.before(card);
     cards.push(card);
-    anims.push(card.animate([
-      { transform: `${p} rotateX(-90deg)`, opacity: 1, offset: 0 },
+    seq.add(card, [
+      { transform: `${p} rotateX(-90deg)`, opacity: 1 },
       { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.38 },
       { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.55 },
       { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 0.8 },
       { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 1 },
-    ], { duration: D, delay: at, easing: 'linear', fill: 'both' }));
-    anims.push(g.animate([
-      { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0 },
+    ], { at: t, dur: FLIP_MS, easing: 'linear', fill: 'forwards' });
+    seq.add(g, [
+      { transform: `${p} rotateX(-95deg)`, opacity: 0 },
       { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0.42 },
       { transform: `${p} rotateX(10deg)`, opacity: 1, offset: 0.82 },
-    ], { duration: D, delay: at, easing: EASE.out, fill: 'backwards' }));
+      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 1 },
+    ], { at: t, dur: FLIP_MS, easing: EASE.out });
   }
-  const landed = delay + Math.max(0, i - 1) * stagger + D * 0.8;
+  const landed = at + Math.max(0, i - 1) * stagger + FLIP_MS * 0.8;
   if (ticks) {
     const tickStep = Math.min(28, stagger / 2); // the ticks keep pace with a tighter flip
-    [...chip.querySelectorAll('.tick')].forEach((t, k) => {
-      anims.push(t.animate([{ transform: 'scaleX(0)', offset: 0 }],
-        { duration: 200, delay: landed - 120 + k * tickStep, easing: EASE.out, fill: 'backwards' }));
+    chip.querySelectorAll('.tick').forEach((tk, k) => {
+      seq.add(tk, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { at: landed - 120 + k * tickStep, dur: 200 });
     });
   }
-  const all = settleAll(anims).then(() => { for (const c of cards) c.remove(); });
-  if (!shine) return all;
-  return Promise.all([all, glint(chip, { delay: landed + 80 })]).then(() => undefined);
+  if (cards.length) seq.then(() => { for (const c of cards) c.remove(); });
+  return landed;
 }
 
 // ---- glint: retroreflective sheen ------------------------------------------------------------
@@ -337,9 +443,10 @@ export function scanSweep(container, { duration = 1500 } = {}) {
  *  brackets stay as the box's corners (colour: --lock-color, default xenon). The box
  *  should be positioned (absolute over the photo); a static one becomes relative.
  *    boxes.sort(byLeft).forEach((b, i) => lockOn(b, {delay: i * 70}));
- *  For a <canvas> overlay, see lockOnAt() and drawLockBrackets(). */
-export function lockOn(boxEl, { delay = 0, number = '.box-num, [data-box-num]' } = {}) {
-  if (!boxEl) return Promise.resolve();
+ *  Several boxes are cheaper as one moment: pass the same sequence() as `{seq}` to each
+ *  (then play it). For a <canvas> overlay, see lockOnAt() and drawLockBrackets(). */
+export function lockOn(boxEl, { delay = 0, number = '.box-num, [data-box-num]', seq } = {}) {
+  if (!boxEl) return seq ? seq.finished : Promise.resolve();
   let lock = boxEl.querySelector(':scope > .lock');
   if (!lock) {
     lock = hidden(span('lock'));
@@ -347,21 +454,21 @@ export function lockOn(boxEl, { delay = 0, number = '.box-num, [data-box-num]' }
     if (getComputedStyle(boxEl).position === 'static') boxEl.style.position = 'relative';
     boxEl.append(lock);
   }
-  if (reducedMotion() || !canAnimate(lock)) return Promise.resolve();
-  const anims = [
-    boxEl.animate([{ opacity: 0, offset: 0 }], { duration: 120, delay, fill: 'backwards' }),
-    lock.animate([
-      { transform: 'scale(1.4)', opacity: 0, offset: 0 },
-      { opacity: 1, offset: 0.35 },
-      { transform: 'scale(1)', opacity: 1, offset: 1 },
-    ], { duration: 320, delay, easing: EASE.out, fill: 'backwards' }),
-  ];
+  if (reducedMotion() || !canAnimate(lock)) return seq ? seq.finished : Promise.resolve();
+  const s = seq || sequence();
+  addLock(s, boxEl, lock, { at: delay, number });
+  return seq ? s.finished : s.play();
+}
+
+function addLock(seq, boxEl, lock, { at = 0, number = '.box-num, [data-box-num]' } = {}) {
+  seq.add(boxEl, [{ opacity: 0 }, { opacity: restOf(boxEl).opacity }], { at, dur: 120, easing: 'linear' });
+  seq.add(lock, [
+    { transform: 'scale(1.4)', opacity: 0 },
+    { opacity: 1, offset: 0.35 },
+    { transform: 'scale(1)', opacity: 1 },
+  ], { at, dur: 320 });
   const num = number ? boxEl.querySelector(number) : null;
-  if (num) {
-    anims.push(num.animate([{ transform: 'scale(.3)', opacity: 0, offset: 0 }],
-      { duration: 320, delay: delay + 220, easing: EASE.spring, fill: 'backwards' }));
-  }
-  return settleAll(anims);
+  if (num) seq.add(num, [{ transform: 'scale(.3)', opacity: 0 }, restOf(num)], { at: at + 220, dur: 320, easing: EASE.spring });
 }
 
 function cubicBezier(x1, y1, x2, y2) {
@@ -705,9 +812,12 @@ const READ_CAP = 1200; // "the read" ends by then, however many boxes and rows
  *  count: a large read shortens every delay and stagger by one factor (the animations
  *  themselves keep their length). All the data is already in the DOM. `light: true` skips
  *  the boxes and tightens the timing (Live, Overview's latest reads, the plate detail).
+ *  `delay` starts the whole read later (after a view's own entrance); the 1.2 s cap is
+ *  counted from there. It all plays as one sequence(), so it costs the main thread about
+ *  as much as a single animation.
  *    await sweep.stop();
  *    readSequence({boxes: [...frame.querySelectorAll('.box')], rows: [...list.children]});  */
-export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = '.badge', light = false } = {}) {
+export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = '.badge', light = false, delay = 0 } = {}) {
   if (reducedMotion()) {
     for (const b of boxes) lockOn(b);
     return Promise.resolve();
@@ -744,15 +854,29 @@ export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = 
   }
   const k = Math.min(1, ...ends.map(([s, f]) => (s > 0 ? Math.max(0, READ_CAP - f) / s : 1)));
 
-  const jobs = ordered.map((b, i) => lockOn(b, { delay: i * boxStep * k }));
+  const seq = sequence();
+  const d = Math.max(0, delay);
+  ordered.forEach((b, i) => lockOn(b, { delay: d + i * boxStep * k, seq }));
   for (const p of plan) {
-    const at = p.at * k;
-    jobs.push(reveal(p.row, null, { delay: at, again: true, duration: 360 }));
-    if (p.plate) jobs.push(flipIn(p.plate, { delay: at + 60 * k, stagger: flipStep * k }));
-    p.pops.forEach((badge, j) => {
-      jobs.push(settle(badge.animate([{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
-        { duration: 320, delay: at + (badgeAt + j * 50) * k, easing: EASE.spring, fill: 'backwards' })));
-    });
+    const at = d + p.at * k;
+    reveal(p.row, null, { delay: at, again: true, duration: 360, seq });
+    if (p.plate) addFlip(seq, p.plate, { at: at + 60 * k, stagger: flipStep * k });
+    p.pops.forEach((badge, j) => addPop(seq, badge, at + (badgeAt + j * 50) * k));
   }
-  return Promise.all(jobs).then(() => undefined);
+  return seq.play();
+}
+
+// ---- switches -------------------------------------------------------------------------------
+
+/** A switch that was just flipped gives a small spring: the track squashes and settles
+ *  (the knob's own slide is CSS). Call it from the input's change handler.
+ *    input.addEventListener('change', () => springSwitch(input));  */
+export function springSwitch(input) {
+  if (!input || reducedMotion() || !canAnimate(input)) return Promise.resolve();
+  return settle(input.animate([
+    { transform: 'scale(1)' },
+    { transform: 'scale(1.14, .86)', offset: 0.3 },
+    { transform: 'scale(.97, 1.04)', offset: 0.62 },
+    { transform: 'scale(1)' },
+  ], { duration: 460, easing: EASE.out }));
 }

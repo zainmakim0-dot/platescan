@@ -9,7 +9,7 @@
 // new confirmed read, and new rows in the session log arrive with the light read.
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { countUp, drawLockBrackets, EASE, flipIn, glint, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep } from '../motion.js';
+import { EASE, countUp, drawLockBrackets, flipIn, glint, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep, sequence } from '../motion.js';
 import {
   alertBadge, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip,
   readDiffers, tickKind, vehicleNode,
@@ -89,15 +89,17 @@ function withAlpha(hex, alpha, fallback) {
 const badgeKeys = el => new Set(el ? [...el.querySelectorAll('.badge')].map(b => b.textContent) : []);
 
 /** Badges that were not there before pop in with the spring; a new alert rings once.
- *  `timers` collects the delayed rings, so the view's cleanup can cancel them. */
-function popBadges(el, before, delay = 0, timers = null) {
+ *  `timers` collects the delayed rings, so the view's cleanup can cancel them. `seq` joins
+ *  a caller's motion.js sequence() (which the caller plays). */
+function popBadges(el, before, delay = 0, timers = null, seq = null) {
   if (!el || reducedMotion()) return;
+  const pops = seq || sequence();
   let k = 0;
   for (const b of el.querySelectorAll('.badge')) {
     if (before && before.has(b.textContent)) continue;
     if (typeof b.animate !== 'function') continue;
-    b.animate([{ opacity: 0, transform: 'scale(.6)', offset: 0 }],
-      { duration: 340, delay: delay + k * 50, easing: EASE.spring, fill: 'backwards' });
+    pops.add(b, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }],
+      { at: delay + k * 50, dur: 340, easing: EASE.spring });
     if (before && b.classList.contains('alert-badge')) {
       const tone = b.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)';
       const timer = setTimeout(() => {
@@ -108,6 +110,7 @@ function popBadges(el, before, delay = 0, timers = null) {
     }
     k += 1;
   }
+  if (!seq) pops.play();
 }
 
 /** A plate-shaped outline where the readout's plate will land. */
@@ -183,7 +186,7 @@ export function mount(root, params) {
   const lockAt = new Map();    // track -> performance.now() when it was first seen confirmed
   const arrived = [];          // log rows added by the answer being handled, animated together
   const rings = new Set();     // popBadges' delayed alert rings, cancelled on unmount
-  const popIn = (el, before, delay = 0) => popBadges(el, before, delay, rings);
+  const popIn = (el, before, delay = 0, seq = null) => popBadges(el, before, delay, rings, seq);
 
   const events = new Map();    // event id -> event dict, for everything in the log
   const seenAt = new Map();    // event id -> when this session saw it (seconds)
@@ -900,11 +903,13 @@ export function mount(root, params) {
     const facts = factsEl;
     readoutStreak.animate([{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 1 }],
       { duration: 620, easing: EASE.out });
-    flipIn(chip, { stagger: 40 });
-    glint(chip, { delay: 520 });
+    const seq = sequence(); // the flip, the facts and the badges: one moment
+    flipIn(chip, { stagger: 40, seq });
     const dl = facts.querySelector('dl');
-    if (dl) dl.animate([{ opacity: 0, transform: 'translateX(-8px)', offset: 0 }], { duration: 360, delay: 180, easing: EASE.out, fill: 'backwards' });
-    popIn(facts.querySelector('.readout-badges'), null, 360);
+    if (dl) seq.add(dl, [{ opacity: 0, transform: 'translateX(-8px)' }, { opacity: 1, transform: 'none' }], { at: 180, dur: 360 });
+    popIn(facts.querySelector('.readout-badges'), null, 360, seq);
+    seq.play();
+    glint(chip, { delay: 520 });
   }
 
   // ---- log ----

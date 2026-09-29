@@ -4,7 +4,7 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  countUp, flipIn, glint, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep,
+  countUp, flipIn, glint, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep, sequence,
 } from '../motion.js';
 import {
   alertBadge, btn, copyText, dialog, emptyState, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isPossible, isTyping,
@@ -689,8 +689,10 @@ export function mount(root) {
 
   function settleIn(ov) {
     if (reducedMotion()) return;
-    [...ov.boxFor.values()].forEach((box, i) => lockOn(box, { delay: i * 28 }));
-    reveal([...ov.rowFor.values()].slice(0, READ_ROWS), null, { stagger: 35, duration: 360, again: true });
+    const seq = sequence();
+    [...ov.boxFor.values()].forEach((box, i) => lockOn(box, { delay: i * 28, seq }));
+    reveal([...ov.rowFor.values()].slice(0, READ_ROWS), null, { stagger: 35, duration: 360, again: true, seq });
+    seq.play();
   }
 
   function readsBody(item) {

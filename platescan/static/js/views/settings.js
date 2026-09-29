@@ -10,7 +10,7 @@
 // "Saved" with a spring and its check drawing; a region you pick catches the light.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, glint, lockOn, reducedMotion, reveal, scanSweep, segPill } from '../motion.js';
+import { EASE, countUp, flipIn, glint, lockOn, reducedMotion, reveal, scanSweep, segPill, sequence, springSwitch } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
   sentence, svg, toast, uid,
@@ -104,17 +104,6 @@ function sign(name) {
     class: `icon icon-${name}`, viewBox: '0 0 24 24', width: 24, height: 24, fill: 'none', stroke: 'currentColor',
     'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
   }, SIGNS[name].map(([tag, attrs]) => svg(tag, attrs)));
-}
-
-/** A switch that was just flipped gives a small spring: it squashes and settles. */
-function springSwitch(input) {
-  if (reducedMotion() || typeof input.animate !== 'function') return;
-  input.animate([
-    { transform: 'scale(1)' },
-    { transform: 'scale(1.14, .86)', offset: 0.3 },
-    { transform: 'scale(.97, 1.04)', offset: 0.62 },
-    { transform: 'scale(1)' },
-  ], { duration: 460, easing: EASE.out });
 }
 
 export function mount(root) {
@@ -920,7 +909,9 @@ export function mount(root) {
     onSeen(plateList, () => {
       if (!numEl.isConnected) return;
       countUp(numEl, count, { from: was || 0, duration: was ? 600 : 900 });
-      chips.forEach((chip, i) => flipIn(chip, { delay: 120 + i * 80, stagger: 30, ticks: false }));
+      const seq = sequence();
+      chips.forEach((chip, i) => flipIn(chip, { delay: 120 + i * 80, stagger: 30, ticks: false, seq }));
+      seq.play();
     });
   }
 

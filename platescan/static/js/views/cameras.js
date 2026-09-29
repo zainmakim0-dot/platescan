@@ -12,7 +12,7 @@
 // and every loop runs on the compositor, so the page idles cheaply.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, pulse, reducedMotion } from '../motion.js';
+import { EASE, countUp, flipIn, pulse, reducedMotion, sequence, springSwitch } from '../motion.js';
 import {
   DIRECTIONS, alertBadge, btn, debounce, dialog, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, listBadge,
   pairs, plateHref, readChip, svg, tickKind, timeAgo, toast, uid,
@@ -113,45 +113,10 @@ function setAttr(el, name, value) {
 // ---- motion ------------------------------------------------------------------------------
 //
 // This page moves whenever the camera sees something, so its motion has to stay off the
-// main thread. Chromium runs an animation on the compositor only when its keyframes are all
-// explicit (an implicit end, as in [{opacity: 0, offset: 0}], is ticked on the main thread
-// every frame), and every animation that starts at its own moment (a delay, a stagger) costs
-// main-thread frames of its own. So each moment here is one sequence: every animation in it
-// starts in the same frame and lasts the whole sequence, holding its first keyframe until
-// its turn. Measured on one plate's flip: about 10 main-thread frames instead of about 40.
+// main thread: each moment is one motion.js sequence() (every animation in it starts in the
+// same frame, with explicit keyframes), and a plate's flip joins its row's sequence.
 
 const moving = () => !reducedMotion();
-
-/** A set of animations that start together (see above). add(el, frames, {at, dur, easing,
- *  fill}) plays `frames` (explicit keyframes; offsets optional) from `at` to `at + dur` ms;
- *  then(fn) runs once all have finished; play() starts them. Under reduced motion nothing
- *  plays and then() runs at once. */
-function sequence() {
-  const jobs = [];
-  const after = [];
-  const finish = () => { for (const fn of after.splice(0)) fn(); };
-  return {
-    add(el, frames, { at = 0, dur = 380, easing = EASE.out, fill = 'none' } = {}) {
-      if (el && frames.length > 1) jobs.push({ el, frames, at: Math.max(0, at), dur, easing, fill });
-      return this;
-    },
-    then(fn) { after.push(fn); return this; },
-    play() {
-      if (!jobs.length || !moving()) { finish(); return; }
-      const total = Math.max(...jobs.map(j => j.at + j.dur));
-      const anims = jobs.map(({ el, frames, at, dur, easing, fill }) => {
-        const a = at / total;
-        const z = (at + dur) / total;
-        const n = frames.length - 1;
-        const kf = frames.map((f, i) => ({ ...f, offset: a + (f.offset ?? i / n) * (z - a), easing }));
-        if (a > 0) kf.unshift({ ...frames[0], offset: 0, easing: 'linear' });
-        if (z < 1) kf.push({ ...frames[n], offset: 1, easing: 'linear' });
-        return el.animate(kf, { duration: total, fill });
-      });
-      Promise.all(anims.map(an => an.finished.catch(() => {}))).then(finish);
-    },
-  };
-}
 
 /** Rise into place, one after another (the view's reveal). */
 function rise(seq, els, { at = 0, stagger = 45, dur = 420, y = 10 } = {}) {
@@ -171,47 +136,6 @@ function popBadges(seq, row, at) {
   return seq;
 }
 
-/** A plate being read, split-flap style (motion.js flipIn, as one sequence): for each
- *  character, left to right, a blank card drops and the character lands on it; then the
- *  confidence ticks draw in from the left like lane lines. */
-function flipChip(seq, chip, at = 0, stagger = 40) {
-  if (!chip) return seq;
-  const fs = parseFloat(getComputedStyle(chip).fontSize) || 18;
-  const p = `perspective(${Math.round(fs * 7)}px)`;
-  const D = 300;
-  const cards = [];
-  let i = 0;
-  for (const g of chip.querySelectorAll('.plate-text > span:not(.flip-card)')) {
-    const t = at + i * stagger;
-    if (g.classList.contains('sep')) {
-      seq.add(g, [{ opacity: 0 }, { opacity: 1 }], { at: t, dur: 140, easing: 'linear' });
-      continue;
-    }
-    i += 1;
-    const card = h('span', { class: 'flip-card', 'aria-hidden': 'true', style: { gridArea: `1 / ${g.style.gridColumnStart || i}` } });
-    g.before(card);
-    cards.push(card);
-    seq.add(card, [
-      { transform: `${p} rotateX(-90deg)`, opacity: 1 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.38 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.55 },
-      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 0.8 },
-      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 1 },
-    ], { at: t, dur: D, easing: 'linear', fill: 'forwards' });
-    seq.add(g, [
-      { transform: `${p} rotateX(-95deg)`, opacity: 0 },
-      { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0.42 },
-      { transform: `${p} rotateX(10deg)`, opacity: 1, offset: 0.82 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 1 },
-    ], { at: t, dur: D });
-  }
-  const landed = at + Math.max(0, i - 1) * stagger + D * 0.8;
-  chip.querySelectorAll('.tick').forEach((tk, k) => {
-    seq.add(tk, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { at: landed - 120 + k * 28, dur: 200 });
-  });
-  return seq.then(() => { for (const c of cards) c.remove(); });
-}
-
 /** Plates that came into view slide in from the left, one after another, and their badges
  *  pop last. `flip(row)` says whether a plate's characters flip in too (the page arriving,
  *  or a plate that was already read when it came into view). At most about 1.1 s. */
@@ -222,7 +146,7 @@ function slideIn(rows, { at = 0, flip = () => false } = {}) {
   rows.forEach((row, i) => {
     const t = at + i * step;
     seq.add(row, [{ opacity: 0, transform: 'translateX(-22px)' }, { opacity: 1, transform: 'none' }], { at: t, dur: 380 });
-    if (flip(row)) flipChip(seq, row.querySelector('.plate'), t + 60);
+    if (flip(row)) flipIn(row.querySelector('.plate'), { seq, delay: t + 60, stagger: 40 });
     popBadges(seq, row, t + 400);
   });
   seq.play();
@@ -740,7 +664,7 @@ export function mount(root) {
             // it stands. Finer changes (a tick, a direction) redraw quietly.
             if (moving() && inViewReady && row.read !== read) {
               const seq = sequence();
-              flipChip(seq, built.li.querySelector('.plate'), 0, 45);
+              flipIn(built.li.querySelector('.plate'), { seq, stagger: 45 });
               popBadges(seq, built.li, 380).play();
             }
           } else {
@@ -1115,6 +1039,7 @@ export function mount(root) {
       type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', value: fill.source,
     });
     const loopIn = h('input', { type: 'checkbox', role: 'switch', checked: fill.loop });
+    loopIn.addEventListener('change', () => springSwitch(loopIn));
     const minIn = h('input', {
       type: 'number', min: 0, max: 4000, step: 1, inputmode: 'numeric',
       value: String(cfg.min_plate_px ?? 0),

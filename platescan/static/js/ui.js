@@ -6,7 +6,7 @@
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
 import { get, send } from './api.js';
-import { reducedMotion, segPill } from './motion.js';
+import { reducedMotion, segPill, springSwitch } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Set as DOM properties (after children, so a <select> already has its options).
@@ -736,6 +736,7 @@ export async function watchPlate({ plate, display, onDone, onClose } = {}) {
     'aria-describedby': labelHint, value: rule && rule.label ? rule.label : '',
   });
   const fuzzy = h('input', { type: 'checkbox', role: 'switch', checked: rule ? Boolean(rule.fuzzy) : true, 'aria-describedby': fuzzyHint });
+  fuzzy.addEventListener('change', () => springSwitch(fuzzy));
   dialog({
     title: `Watch ${shown}`,
     onClose,

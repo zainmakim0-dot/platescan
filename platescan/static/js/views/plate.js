@@ -10,7 +10,7 @@
 // are written into those places when they come.
 import { get, send } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, pulse, reducedMotion, reveal } from '../motion.js';
+import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
   DIRECTIONS, alertBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
   isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
@@ -115,6 +115,7 @@ function driveRoad(road, { delay = 0 } = {}) {
     // reaches it and takes 380 ms (on a tall screen the line just draws faster).
     const cap = rise ? Math.max(260, 1200 - wait - 380) : 680;
     const ms = Math.round(Math.min(cap, Math.max(260, (t - drawn) / 1.3)));
+    const seq = sequence(); // the rows the line reaches rise as one moment
     for (const st of stops) {
       if (st.y > t || !st.el.classList.contains('is-off')) continue;
       const at = wait + Math.max(0, Math.round(((st.y - drawn) / (t - drawn)) * ms));
@@ -122,13 +123,14 @@ function driveRoad(road, { delay = 0 } = {}) {
       st.el.classList.remove('is-off');
       io.unobserve(st.row);
       if (rise) {
-        st.row.animate([{ opacity: 0, transform: 'translateY(8px)', offset: 0 }],
-          { duration: 380, delay: Math.max(0, at - 60), easing: EASE.out, fill: 'backwards' });
+        seq.add(st.row, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+          { at: Math.max(0, at - 60), dur: 380 });
         // a day's glass strip comes up with its day line
         const strip = st.row.matches('h3') ? st.row.nextElementSibling : null;
-        if (strip) strip.animate([{ opacity: 0, offset: 0 }], { duration: 320, delay: at, easing: EASE.out, fill: 'backwards' });
+        if (strip) seq.add(strip, [{ opacity: 0 }, { opacity: 1 }], { at, dur: 320 });
       }
     }
+    if (rise) seq.play();
     place(t, ms, wait);
     drawn = t;
     if (t >= H - 0.5) { clearTimeout(timer); timer = setTimeout(finish, wait + ms + 60); }
@@ -621,13 +623,15 @@ export function mount(root, params) {
       countUp(facts.visitsEl, facts.visits, { from: visitsWere, duration: 500 });
     }
     const fresh = was ? events.filter(ev => !was.has(ev.id)) : [];
+    const seq = sequence();
     fresh.forEach((ev, i) => {
       const li = timeline.querySelector(`#sighting-${ev.id}`);
       if (!li) return;
-      reveal(li, null, { again: true, delay: i * 60 });
-      flipIn(li.querySelector('.plate'), { delay: 120 + i * 60, stagger: 40 });
+      reveal(li, null, { again: true, delay: i * 60, seq });
+      flipIn(li.querySelector('.plate'), { delay: 120 + i * 60, stagger: 40, seq });
       pulse(li.querySelector('.pd-node'), { tone: `var(${EYES[li.dataset.tone] || '--eye-white'})`, times: 2 });
     });
+    seq.play();
     if (latest && fresh.some(ev => ev.id === latest.id)) flipIn(chip, { glint: true, stagger: 45 });
   }
 
@@ -636,11 +640,13 @@ export function mount(root, params) {
    *  1.2 s from first to last; every value is already on the page. */
   function entrance({ chip, light, status, facts, about, timeline }) {
     if (reducedMotion()) return;
-    light.animate([{ opacity: 0, transform: 'scale(.55)', offset: 0 }], { duration: 700, easing: EASE.out, fill: 'backwards' });
-    flipIn(chip, { delay: 80, glint: true });
-    if (status) reveal(status.children, null, { delay: 560, stagger: 70 });
+    const seq = sequence(); // the hero, its badges and the facts: one moment
+    seq.add(light, [{ opacity: 0, transform: 'scale(.55)' }, { opacity: 1, transform: 'none' }], { dur: 700 });
+    flipIn(chip, { delay: 80, glint: true, seq });
+    if (status) reveal(status.children, null, { delay: 560, stagger: 70, seq });
     facts.rolls.forEach(([el, to, opts], i) => countUp(el, to, { ...opts, delay: 120 + i * 60 }));
-    reveal([...facts.node.children, about], null, { delay: 60, stagger: 50 });
+    reveal([...facts.node.children, about], null, { delay: 60, stagger: 50, seq });
+    seq.play();
     const road0 = timeline.querySelector('.pd-road');
     if (road0) road = driveRoad(road0, { delay: 320 });
     else reveal(timeline, null, { delay: 300 });
@@ -679,9 +685,11 @@ export function mount(root, params) {
     view.replaceChildren(h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, light, chip)), empty);
     if (!painted) {
       painted = true;
-      if (!reducedMotion()) light.animate([{ opacity: 0, transform: 'scale(.55)', offset: 0 }], { duration: 700, easing: EASE.out, fill: 'backwards' });
-      flipIn(chip, { delay: 80, ticks: false, glint: true });
-      reveal(empty, null, { delay: 260 });
+      const seq = sequence();
+      seq.add(light, [{ opacity: 0, transform: 'scale(.55)' }, { opacity: 1, transform: 'none' }], { dur: 700 });
+      flipIn(chip, { delay: 80, ticks: false, glint: true, seq });
+      reveal(empty, null, { delay: 260, seq });
+      seq.play();
     }
     if (keep) {
       const t = view.querySelector(`[data-key="${CSS.escape(keep)}"]`) || view.querySelector('[data-key="watch"]');

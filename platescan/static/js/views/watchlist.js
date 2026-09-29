@@ -8,7 +8,7 @@
 // and pulses, and the counts roll.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, glint, pulse, reducedMotion, reveal } from '../motion.js';
+import { EASE, countUp, flipIn, glint, pulse, reducedMotion, reveal, sequence, springSwitch } from '../motion.js';
 import {
   REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, saveWatch,
   timeAgo, toast, uid, whereOf,
@@ -45,18 +45,6 @@ function hold(el) {
 function guard(el) {
   el.addEventListener('click', e => { if (held(el)) e.preventDefault(); });
   return el;
-}
-
-/** A switch that was just flipped gives a small spring: it squashes toward the knob's side
- *  and settles (transform only, on the input itself). */
-function springSwitch(input) {
-  if (reducedMotion() || typeof input.animate !== 'function') return;
-  input.animate([
-    { transform: 'scale(1)' },
-    { transform: 'scale(1.14, .86)', offset: 0.3 },
-    { transform: 'scale(.97, 1.04)', offset: 0.62 },
-    { transform: 'scale(1)' },
-  ], { duration: 460, easing: EASE.out });
 }
 
 /** New words in a small status slot arrive with a short spring from below. */
@@ -398,9 +386,11 @@ export function mount(root) {
     } else if (addedId !== null) {
       const row = byId(addedId);
       if (row) {
-        reveal(row, null, { duration: 360 });
+        const seq = sequence();
+        reveal(row, null, { duration: 360, seq });
         const chip = row.querySelector('.wl-pattern-cell .plate');
-        if (chip) flipIn(chip, { delay: 60, stagger: 40, ticks: false });
+        if (chip) flipIn(chip, { delay: 60, stagger: 40, ticks: false, seq });
+        seq.play();
         pulse(row, { tone: 'var(--go)', times: 1 });
       }
     }
@@ -555,14 +545,16 @@ export function mount(root) {
       return;
     }
     const fresh = list.filter(a => !seen.has(a.id) && rowOf(a.id));
+    const seq = sequence(); // the rows and their flips start as one moment
     fresh.slice(0, ARRIVE_FULL).forEach((a, i) => {
       const row = rowOf(a.id);
       const delay = i * 60; // the fifth starts at 240 ms and has risen by 600 ms
-      reveal(row, null, { delay, duration: 360 });
+      reveal(row, null, { delay, duration: 360, seq });
       const chip = row.querySelector('.wl-alert-plate .plate');
-      if (chip) flipIn(chip, { delay: delay + 40, stagger: 30 });
+      if (chip) flipIn(chip, { delay: delay + 40, stagger: 30, seq });
       if (i < ARRIVE_PULSE && !a.acked) later(() => arrivalPulse(a), delay + 300);
     });
+    seq.play();
     // The rest fade in together, at once.
     if (fresh.length > ARRIVE_FULL && !reducedMotion()) {
       for (const a of fresh.slice(ARRIVE_FULL)) {

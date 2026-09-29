@@ -10,7 +10,7 @@
 // arrives live flips in and flashes once. The text is in the DOM before any of it moves.
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, segPill } from '../motion.js';
+import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence, springSwitch } from '../motion.js';
 import {
   alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
   plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
@@ -330,7 +330,7 @@ export function mount(root, params) {
   qInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); update({ q: qInput.value.trim().toUpperCase() }); }
   });
-  lookalike.addEventListener('change', () => update({ lookalike: lookalike.checked }));
+  lookalike.addEventListener('change', () => { springSwitch(lookalike); update({ lookalike: lookalike.checked }); });
   for (const p of presetInputs) {
     p.input.addEventListener('change', () => {
       if (!p.input.checked) return;
@@ -351,7 +351,7 @@ export function mount(root, params) {
   sourceSel.addEventListener('change', () => update({ source: sourceSel.value }));
   cameraSel.addEventListener('change', () => update({ camera: cameraSel.value }));
   listSel.addEventListener('change', () => update({ listed: listSel.value }));
-  alertsOnly.addEventListener('change', () => update({ alerts: alertsOnly.checked }));
+  alertsOnly.addEventListener('change', () => { springSwitch(alertsOnly); update({ alerts: alertsOnly.checked }); });
 
   function clearFilters() {
     state = { ...readState(new URLSearchParams()), limit: state.limit };
@@ -503,25 +503,26 @@ export function mount(root, params) {
   function board(rows) {
     if (reducedMotion() || !rows.length) return;
     const step = 26;
-    reveal(rows, null, { stagger: step, max: 14, duration: 380 });
+    const seq = sequence(); // the whole board is one moment (cheap on the main thread)
+    reveal(rows, null, { stagger: step, max: 14, duration: 380, seq });
     rows.slice(0, 12).forEach((tr, i) => {
-      flipIn(tr.querySelector('.plate'), { delay: 80 + i * step, stagger: 32 });
+      flipIn(tr.querySelector('.plate'), { delay: 80 + i * step, stagger: 32, seq });
     });
     rows.slice(0, 14).forEach((tr, i) => {
-      const bar = tr.querySelector('.pl-conf-bar i');
-      if (bar && typeof bar.animate === 'function') {
-        bar.animate([{ transform: 'scaleX(0)', offset: 0 }], { duration: 520, delay: 200 + i * step, easing: EASE.out, fill: 'backwards' });
-      }
+      seq.add(tr.querySelector('.pl-conf-bar i'), [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { at: 200 + i * step, dur: 520 });
     });
+    seq.play();
   }
 
   /** Sightings that arrived while you watch: they rise in (.arrive), their plates flip, and
    *  the row flashes once, red for an alert. */
   function arriving(rows) {
+    const seq = sequence();
     rows.forEach((tr, i) => {
-      flipIn(tr.querySelector('.plate'), { delay: 60 + i * 40, stagger: 40 });
+      flipIn(tr.querySelector('.plate'), { delay: 60 + i * 40, stagger: 40, seq });
       pulse(tr, { tone: tr.classList.contains('has-alert') && !tr.classList.contains('is-possible') ? 'var(--stop)' : 'var(--xenon)', times: 1 });
     });
+    seq.play();
   }
 
   function renderError(err) {

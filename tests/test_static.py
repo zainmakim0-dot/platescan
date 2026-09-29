@@ -36,7 +36,8 @@ def test_views_export_mount():
         assert re.search(r"export\s+function\s+mount\s*\(", src), v
 
 
-MOTION_HELPERS = ("reveal", "countUp", "flipIn", "glint", "scanSweep", "lockOn", "pulse", "routeTransition")
+MOTION_HELPERS = ("reveal", "countUp", "flipIn", "glint", "scanSweep", "lockOn", "pulse", "routeTransition", "sequence",
+                  "springSwitch")
 
 
 def test_motion_exports_the_helpers():
