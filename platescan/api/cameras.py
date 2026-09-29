@@ -7,7 +7,6 @@ import re
 import shutil
 import time
 import uuid
-from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -52,26 +51,32 @@ def cameras(request: Request):
     return services(request).cameras.states()
 
 
+SOURCE_MAX = 4096  # characters in a camera source
+
+
 def _source(body: dict, default=None):
     src = body.get("source", default)
     if isinstance(src, int) and not isinstance(src, bool):  # a USB camera index sent as a number
         body = {**body, "source": str(src)}
-    return _stored(str_field(body, "source", default, max_len=4096))
+    return _stored(str_field(body, "source", default, max_len=SOURCE_MAX))
 
 
 def _stored(source):
-    """A relative path to a file that exists is stored absolute, as the CLI's --camera does
-    (server.camera_source), so the camera still works when the app is started from another
-    folder. Device indexes, URLs, absolute paths and paths that do not exist are kept as typed."""
+    """A relative path to a file that exists is stored absolute, like the CLI's --camera, so
+    the camera still works when the app is started from another folder. The path is made
+    absolute without following symlinks, so a link the user repoints keeps working. Device
+    indexes, URLs, absolute paths, paths that do not exist and anything pathlib cannot check
+    are kept as typed."""
     if not source or source.isdigit() or "://" in source:
         return source
     try:
-        path = Path(source)
-        if path.is_absolute():
+        if os.path.isabs(source):
             return source
-        path = path.expanduser()  # RuntimeError for ~nosuchuser
-        return str(path.resolve()) if path.is_file() else source  # OSError for a name too long
-    except (OSError, RuntimeError, ValueError):  # ValueError: a NUL byte
+        path = os.path.abspath(os.path.expanduser(source))  # the working folder + source, normalised
+        if len(path) > SOURCE_MAX or not os.path.isfile(path):
+            return source
+        return path
+    except (OSError, RuntimeError, ValueError):  # a NUL byte, a name too long, an unknown ~user
         return source
 
 

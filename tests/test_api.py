@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -905,7 +906,7 @@ def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp
     monkeypatch.chdir(tmp_path)
     off = {"enabled": False}
     cam = c.post("/api/cameras", json={"name": "Lot", "source": "samples/lot.mp4", **off}).json()
-    want = str((tmp_path / "samples" / "lot.mp4").resolve())
+    want = os.path.join(os.getcwd(), "samples", "lot.mp4")  # the working folder + what was typed
     assert cam["source"] == want
     assert s.store.list_cameras()[0]["source"] == want
     # kept as typed too: a user that does not exist, and a name too long for the file system
@@ -915,3 +916,11 @@ def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp
         assert r.status_code == 200 and r.json()["source"] == typed, typed
     assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "./samples/lot.mp4"}).json()["source"] == want
     assert c.post("/api/cameras", json={"name": "USB", "source": 1, **off}).json()["source"] == "1"
+    # a symlink stays the link (the user may repoint it), not the file it points at today
+    (tmp_path / "samples" / "current.mp4").symlink_to(tmp_path / "samples" / "lot.mp4")
+    linked = c.patch(f"/api/cameras/{cam['id']}", json={"source": "samples/current.mp4"}).json()["source"]
+    assert linked == os.path.join(os.getcwd(), "samples", "current.mp4")
+    # an absolute form longer than a source may be is kept as typed
+    monkeypatch.setattr(os, "getcwd", lambda: "/" + "d" * 4100)
+    monkeypatch.setattr(os.path, "isfile", lambda p: True)
+    assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "samples/lot.mp4"}).json()["source"] == "samples/lot.mp4"
