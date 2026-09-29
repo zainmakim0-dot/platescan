@@ -277,7 +277,7 @@
   justify-content: space-between;
   gap: 12px;
 }
-.v-live .readout-head h2, .v-live .log-head h2 { font-size: 20px; }
+.v-live .readout-head h2, .v-live .log-head h2 { font-size: 22px; } /* a panel title, as on every page */
 .v-live .readout-count {
   display: flex;
   flex-wrap: wrap;

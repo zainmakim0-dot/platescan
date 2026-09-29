@@ -270,7 +270,6 @@
 /* ---- batch strip: every photo in this session; the one being read has its own scan line ---- */
 .v-scan .scan-batch { display: grid; gap: 10px; min-width: 0; }
 .v-scan .batch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
-.v-scan .batch-head h2 { font-size: 17px; }
 .v-scan .batch-sum { color: var(--fog); font-size: 13px; font-variant-numeric: tabular-nums; }
 .v-scan .strip {
   display: flex;
@@ -802,7 +801,6 @@
 /* ---- recent videos ---- */
 .v-scan .scan-recent { display: grid; gap: 10px; max-width: 760px; }
 .v-scan .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
-.v-scan .recent-head h2 { font-size: 17px; }
 .v-scan .recent-list {
   margin: 0;
   padding: 0;

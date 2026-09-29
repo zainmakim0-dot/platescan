@@ -94,7 +94,7 @@ function loop(anim, { alive = () => true, end = () => {} } = {}) {
 // And every animation that starts at its own moment (a delay, a stagger) costs main-thread
 // frames of its own. So each moment is one sequence: every animation in it starts in the
 // same frame and lasts the whole sequence, holding its first keyframe until its turn and its
-// last one after. Measured on one plate's flip: about 10 main-thread frames instead of 50.
+// last one after. Measured on one plate's flip: about 14 main-thread frames instead of 51.
 
 /** A set of animations that start together (see above). The helpers below build on it, and
  *  a view can join them into one moment by passing the same sequence as `{seq}`.
@@ -313,7 +313,9 @@ export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shi
   const landed = addFlip(s, chip, { at: delay, stagger, ticks });
   const done = seq ? s.finished : s.play();
   if (!shine) return done;
-  return Promise.all([done, glint(chip, { delay: landed + 80 })]).then(() => undefined);
+  // the light catches the plate as its last characters settle, so a hero flip and its
+  // glint end within about 1.2 s
+  return Promise.all([done, glint(chip, { delay: Math.max(0, landed - 160) })]).then(() => undefined);
 }
 
 const FLIP_MS = 300; // one character: the card drops, then the glyph lands on it
@@ -842,7 +844,8 @@ export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = 
   });
 
   // When each part ends, as [the part that scales, the part that does not] (ms). The
-  // delays and staggers scale; each animation's own length does not.
+  // delays and staggers scale; each animation's own length does not. (A part whose own
+  // length alone passed READ_CAP would squeeze every delay to 0; the longest here is 540.)
   const ends = [];
   if (ordered.length) ends.push([(ordered.length - 1) * boxStep, 540]); // lockOn: 220 + 320
   for (const p of plan) {

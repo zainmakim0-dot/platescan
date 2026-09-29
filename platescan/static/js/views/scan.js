@@ -268,8 +268,10 @@ export function mount(root) {
 
   const view = h('div', { class: 'v-scan' }, drop, batch, stage, recent);
   root.append(view);
-  // The brackets lock onto the waiting plate once the page has risen in, then it glints.
-  lockOn(artTarget, { delay: 320 }).then(() => { if (!disposed && !drop.classList.contains('is-compact')) glint(artFace); });
+  // The brackets lock onto the waiting plate once the page has risen in, and it glints as
+  // they settle (the whole entrance within about 1.2 s).
+  lockOn(artTarget, { delay: 320 });
+  if (!reducedMotion()) later(() => { if (!disposed && !drop.classList.contains('is-compact')) glint(artFace); }, 420);
 
   function setWorking() {
     const working = photos.length > 0 || sel !== null;
