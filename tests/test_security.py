@@ -633,3 +633,85 @@ def test_camera_flag_stores_a_local_file_as_an_absolute_path(monkeypatch, tmp_pa
     for raw in ("0", "rtsp://gate.local/stream", "http://cam.local/video.mjpg"):
         s, _ = _run_main(monkeypatch, tmp_path, "--camera", raw)
         assert any(c["source"] == raw for c in s.store.list_cameras()), raw     # kept as given
+
+
+def _contrast_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "scripts" / "check_contrast.py"
+    spec = importlib.util.spec_from_file_location("check_contrast", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _login_themes():
+    import re
+    blocks = re.findall(r":root\{([^{}]*)\}", security.LOGIN_CSS)
+    assert len(blocks) == 2, "LOGIN_CSS has a night :root block and a daylight one"
+    cc = _contrast_script()
+    night = cc.tokens(cc.declarations(blocks[0]))
+    return cc, night, {**night, **cc.tokens(cc.declarations(blocks[1]))}
+
+
+def test_login_page_uses_the_apps_night_drive_colours():
+    # The sign-in page cannot load app.css's tokens (it is self-contained), so it repeats them:
+    # every colour it sets is app.css's own value in the same theme, so check_contrast.py's
+    # ratios hold for it, and it drifts with the app only through this test.
+    cc, night, day = _login_themes()
+    css = cc.CSS.read_text()
+    app_night = cc.tokens(cc.rules(css, ":root"))
+    app_day = {**app_night, **cc.tokens(cc.rules(css, ':root[data-theme="light"]'))}
+    same = lambda a, b: a.replace(" ", "").lower() == b.replace(" ", "").lower()  # noqa: E731
+    for mine, app, theme in ((night, app_night, "night"), (day, app_day, "daylight")):
+        for name, value in mine.items():
+            assert name in app, f"--{name} is not an app token"
+            assert same(value, app[name]), f"{theme} --{name}: {value} is not app.css's {app[name]}"
+
+
+def test_login_page_text_contrast():
+    cc, night, day = _login_themes()
+    app = cc.themes()
+    for theme, props in (("night", night), ("daylight", day)):
+        env = cc.Env(props)
+        # The text sits on the card: glass over the page base under each glow (the card's amber
+        # corner lies under the button only).
+        card = {n: s for n, s in app[theme]["worst"].items() if n.startswith("glass panel")}
+        assert len(card) == 4
+        err_bg = env.color("color-mix(in srgb,var(--stop) 16%,transparent)")
+        pairs = [
+            ("ink", env.opaque("var(--ink)"), card),
+            ("fog (the hint)", env.opaque("var(--fog)"), card),
+            ("the error", env.opaque("color-mix(in srgb,var(--stop) 70%,var(--ink))"),
+             {n: cc.over(err_bg, s) for n, s in card.items()}),
+            ("the code on the plate", env.opaque("var(--plate-ink)"), {"plate": env.opaque("var(--plate)")}),
+            ("the placeholder on the plate", env.opaque("color-mix(in srgb,var(--plate-ink) 75%,var(--plate))"),
+             {"plate": env.opaque("var(--plate)")}),
+            ("the button label", env.opaque("var(--amber-ink)"), {"amber": env.opaque("var(--amber-fill)")}),
+        ]
+        for label, fg, surfaces in pairs:
+            where, r = min(((n, cc.ratio(fg, s)) for n, s in surfaces.items()), key=lambda x: x[1])
+            assert r >= 4.5, f"{theme} {label}: {r:.2f} on {where}"
+        ring = env.opaque("var(--amber)")
+        assert min(cc.ratio(ring, s) for s in card.values()) >= 3.0, f"{theme} focus ring"
+    assert "color-mix(in srgb,var(--plate-ink) 75%,var(--plate))" in security.LOGIN_CSS  # the placeholder checked above
+    assert "prefers-reduced-motion:reduce" in security.LOGIN_CSS
+
+
+def test_login_page_is_self_contained_and_signs_in_from_a_browser(svc):
+    remote = TestClient(create_app(svc(), lan=True), client=REMOTE, base_url=REMOTE_URL)
+    page = remote.get("/login").text
+    # nothing but inline CSS and the vendored fonts and icon, which are open before sign-in
+    assert "<script" not in page and "http://" not in page.split("</style>")[1] and "https://" not in page
+    for ref in ("/static/fonts/barlow-400.woff2", "/static/fonts/barlow-500.woff2",
+                "/static/fonts/barlow-condensed-700.woff2", "/static/favicon.svg"):
+        assert ref in page and remote.get(ref).status_code == 200, ref
+    # no-referrer would make the browser send the form's POST with Origin: null, which the CSRF
+    # check refuses: nobody could sign in. same-origin sends no referrer to other sites either.
+    assert '<meta name="referrer" content="same-origin">' in page
+    assert remote.post("/login", data={"code": "ABCD2345"}, follow_redirects=False,
+                       headers={"Origin": "null"}).status_code == 403  # why no-referrer broke sign-in
+    ok = remote.post("/login", data={"code": "ABCD2345"}, follow_redirects=False,
+                     headers={"Origin": REMOTE_URL, "Sec-Fetch-Site": "same-origin"})
+    assert ok.status_code == 303 and "ps_auth" in ok.cookies
