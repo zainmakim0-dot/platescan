@@ -6,7 +6,7 @@
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
 import { get, send } from './api.js';
-import { reducedMotion, segPill, springSwitch } from './motion.js';
+import { reducedMotion, springSwitch } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Set as DOM properties (after children, so a <select> already has its options).
@@ -530,22 +530,6 @@ export function emptyState({ title, body, action, icon: name, level = 2, art = t
     title ? h(`h${level === 3 ? 3 : 2}`, null, title) : null,
     body ? (body instanceof Node || Array.isArray(body) ? body : h('p', null, body)) : null,
     actions.length ? h('div', { class: 'actions' }, actions.map(a => btn(a))) : null);
-}
-
-/** A segmented control: one choice of a few, as native radios with a pill that slides to
- *  the checked one (motion.js segPill). Arrow keys move between options as usual.
- *    segmented({label: 'Time range', options: [{value: 'today', label: 'Today'}, ...],
- *               value: 'today', onChange: v => ...}) -> <fieldset class="seg"> */
-export function segmented({ name, label, options = [], value, onChange, className = '' } = {}) {
-  const group = uid(name || 'seg');
-  const el = h('fieldset', { class: ['seg', className] },
-    h('legend', { class: 'sr-only' }, label || ''),
-    options.map(o => h('label', { class: 'seg-item' },
-      h('input', { type: 'radio', name: group, value: String(o.value), checked: String(o.value) === String(value) }),
-      h('span', null, o.label))));
-  if (onChange) el.addEventListener('change', e => { if (e.target.checked) onChange(e.target.value, e); });
-  segPill(el); // placed once the control has a size (a ResizeObserver)
-  return el;
 }
 
 let uidCounter = 0;

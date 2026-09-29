@@ -1015,7 +1015,7 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .switch input:checked:active::after { transform: translateX(14px) scaleX(1.2); }
 .switch input:disabled { opacity: .5; cursor: not-allowed; }
 
-/* segmented control (ui.js segmented(); motion.js segPill() slides the pill) */
+/* segmented control: .seg > .seg-item > input[type=radio] + span (motion.js segPill() slides the pill) */
 .seg {
   position: relative;
   display: inline-flex;
