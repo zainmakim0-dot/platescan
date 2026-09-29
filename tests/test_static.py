@@ -115,7 +115,49 @@ def test_contrast_check_reads_every_colour_from_the_css(capsys):
         # the daylight possible-match banner drawn in the bright amber fill: 1.7:1
         (".alert-banner.is-possible { --alert-tone: var(--amber);",
          ".alert-banner.is-possible { --alert-tone: var(--amber-fill);", "daylight alert banner border, possible match"),
+        # the daylight current-hour column, too pale to see on a white panel
+        ("\n  --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));",
+         "\n  --amber-bar: color-mix(in srgb, var(--amber-fill) 70%, var(--amber));", "daylight --amber-bar (amber data marks):"),
     ):
         assert css.count(old) == 1, old
         assert mod.main([], css=css.replace(old, new)) == 1, new
         assert reported in capsys.readouterr().out, new
+
+
+# Every colour token the night theme sets, base and derived: a .night part of the page (Live's
+# viewfinder) must get all of them, or it mixes night colours with daylight ones.
+NIGHT_TOKENS = (
+    "road", "road-2", "road-3", "line", "ink", "fog", "amber", "amber-fill", "amber-ink", "go", "stop", "xenon",
+    "dusk", "plate", "plate-ink", "amber-text", "go-text", "stop-text", "xenon-text", "dusk-text", "line-strong",
+    "stop-fill", "amber-bar", "amber-core", "glow-amber", "glow-xenon", "glow-dusk", "hi", "scrim", "emboss",
+    "plate-drop", "shadow-dialog", "shadow-float", "beam", "beam-core", "beam-go", "beam-amber", "beam-stop",
+    "beam-ink", "tint", "fog-raised", "glass", "glass-3", "glass-bar",
+)
+
+
+def _rule_bodies(css: str) -> list[tuple[list[str], str]]:
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [([x.strip() for x in sel.split(",")], body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_night_scope_is_shared():
+    css = (STATIC / "app.css").read_text()
+    night = [body for sels, body in _rule_bodies(css) if sorted(sels) == [".night", ":root"]]
+    assert len(night) == 1, "app.css needs one `:root, .night { ... }` block with the night colours"
+    declared = set(re.findall(r"--([a-z0-9-]+)\s*:", night[0]))
+    assert set(NIGHT_TOKENS) <= declared, sorted(set(NIGHT_TOKENS) - declared)
+    # the daylight blocks reach :root only, so a .night part keeps its night values
+    for sels, body in _rule_bodies(css):
+        if any("light" in x for x in sels):
+            assert not any(".night" in x for x in sels), sels
+    # every token the daylight blocks change is one the night scope sets again
+    day = set(re.findall(r"--([a-z0-9-]+)\s*:", "".join(b for sels, b in _rule_bodies(css) if sels == [':root[data-theme="light"]'])))
+    assert day and day <= declared, sorted(day - declared)
+
+
+def test_live_viewfinder_uses_the_night_scope():
+    live_css = (STATIC / "css" / "live.css").read_text()
+    for token in ("road", "road-2", "road-3", "line", "ink", "fog", "amber", "go", "stop", "xenon", "dusk", "amber-text",
+                  "stop-text", "line-strong", "hi", "emboss"):
+        assert not re.search(rf"--{token}\s*:", live_css), f"live.css copies --{token}; use the .night scope"
+    assert "'live-stage night'" in (STATIC / "js" / "views" / "live.js").read_text()

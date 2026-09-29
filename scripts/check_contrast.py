@@ -2,9 +2,10 @@
 
 usage: uv run python scripts/check_contrast.py [--markdown]
 
-Everything is read from platescan/static/app.css: the base tokens (the night block in :root,
-the daylight block in :root[data-theme="light"]), the derived colours (the *-text mixes,
---line-strong, --glass, --glass-3, --stop-fill), the atmosphere glows (.glow-*), the badge
+Everything is read from platescan/static/app.css: the base tokens (the night block in
+":root, .night", the daylight block in :root[data-theme="light"]), the derived colours (the
+*-text mixes, --line-strong, --amber-bar, --glass, --glass-3, --stop-fill, the --beam tones
+laid over photos), the atmosphere glows (.glow-*), the badge
 mixes (.badge), the alert banner's tones (.alert-banner, .alert-icon) and the solid danger
 button (.btn.primary.danger). A small evaluator understands the CSS these use: hex, rgb(a),
 transparent, var() and color-mix(in srgb, ...), mixed in gamma-encoded sRGB with
@@ -14,8 +15,8 @@ here; nothing is mirrored by hand.
 Surfaces checked: --road, --road-2, --road-3 (the spec's requirement), plus the worst case
 the page can produce: the page base under the brightest point of each atmosphere glow, and
 glass panels (--glass) and raised glass (--glass-3) over those. Text needs 4.5:1; control
-outlines, the focus ring, the alert banner's border and bell need 3:1. Exits 1 when a
-required pair falls short.
+outlines, amber data marks (--amber-bar), the focus ring, the alert banner's border and bell
+need 3:1. Exits 1 when a required pair falls short.
 """
 from __future__ import annotations
 
@@ -292,8 +293,13 @@ def themes(css: str | None = None) -> dict[str, dict]:
         danger_btn = {"label": env.opaque(danger["color"]),
                       "surf": {"--stop-fill": fill,
                                f"--stop-fill under the highlight at {LABEL_TOP:.0%}": over((1.0, 1.0, 1.0, hi), fill)}}
+        # colours laid over photos: the same in both themes; a box's number tag is --beam-ink
+        # on the box's tone
+        beams = {k: env.opaque(f"var(--{k})") for k in ("beam", "beam-go", "beam-amber", "beam-stop")}
         out[name] = {"c": c, "text": text, "line_strong": env.opaque("var(--line-strong)"),
-                     "solid": solid, "worst": worst, "badges": badges, "alerts": alerts, "danger": danger_btn}
+                     "amber_bar": env.opaque("var(--amber-bar)"), "beam_ink": env.opaque("var(--beam-ink)"),
+                     "beams": beams, "solid": solid, "worst": worst, "badges": badges, "alerts": alerts,
+                     "danger": danger_btn}
     return out
 
 
@@ -330,12 +336,14 @@ def main(argv: list[str] | None = None, css: str | None = None) -> int:
         for k, (fg, bg) in t["badges"].items():
             check(theme, f"badge text on {k} badge", fg, {n: over(bg, s) for n, s in surf.items()}, 4.5)
         check(theme, "--line-strong (control outlines)", t["line_strong"], surf, 3.0)
+        check(theme, "--amber-bar (amber data marks)", t["amber_bar"], surf, 3.0)
         check(theme, "--amber focus ring", c["amber"], surf, 3.0)
         check(theme, "--line (decorative borders)", c["line"], t["solid"], 0)
         check(theme, "--amber-ink on --amber-fill (primary button)", c["amber-ink"], {"--amber-fill": c["amber-fill"]}, 4.5)
         d = t["danger"]
         check(theme, "white label on --stop-fill (solid danger button)", d["label"], d["surf"], 4.5)
         check(theme, "--plate-ink on --plate (plate chip)", c["plate-ink"], {"--plate": c["plate"]}, 4.5)
+        check(theme, "--beam-ink on a box's tag (over a photo)", t["beam_ink"], {f"--{k}": v for k, v in t["beams"].items()}, 4.5)
         for kind, a in t["alerts"].items():
             check(theme, f"alert banner border, {kind} (--alert-tone)", a["border"], a["surf"], 3.0)
             check(theme, f"alert banner bell, {kind}, on its disc", a["bell"], a["disc"], 3.0)

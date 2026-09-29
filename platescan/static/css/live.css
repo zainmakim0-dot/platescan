@@ -45,29 +45,9 @@
 
 /* ---- the viewfinder ---- */
 .v-live .live-stage {
-  /* A camera screen is dark in daylight too: the stage keeps the night tokens (the same
-     values as app.css's night theme), so its message, art and overlay read the same in
-     both themes. */
-  color-scheme: dark;
-  --road: #0B1026;
-  --road-2: #131A3A;
-  --road-3: #1B2450;
-  --line: #2A3566;
-  --ink: #E9EDFB;
-  --fog: #9AA6CF;
-  --amber: #FFB224;
-  --go: #2FD07F;
-  --stop: #FF4D6A;
-  --xenon: #45D4FF;
-  --dusk: #8B6CFF;
-  --amber-text: var(--amber);
-  --go-text: var(--go);
-  --stop-text: color-mix(in srgb, var(--stop) 90%, var(--ink));
-  --xenon-text: var(--xenon);
-  --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
-  --hi: rgba(255, 255, 255, .07);
-  --emboss: rgba(0, 0, 0, .55);
-  /* the brackets and the rim: dim while off, xenon while live, red when it failed */
+  /* A camera screen is dark in daylight too: live.js marks the stage .night (app.css), so
+     its message, art and overlay use the night colours in both themes.
+     The brackets and the rim: dim while off, xenon while live, red when it failed. */
   --vf-tone: var(--fog);
   --vf-alpha: .5;
   --vf-inset: 14px;

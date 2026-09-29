@@ -17,6 +17,29 @@
    brightest part of the atmosphere (the ratios are in the Task 1 report). --line is for
    decorative borders; --line-strong (3:1) outlines controls that must be seen to be used. */
 :root {
+  --font-body: "Barlow", "Helvetica Neue", Arial, system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --blur: blur(12px) saturate(1.3);
+
+  /* motion (mirrored in js/motion.js) */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --t-fast: 160ms;
+  --t: 260ms;
+  --t-slow: 480ms;
+  --t-hero: 900ms;
+
+  --rail-w: 208px;
+  --tabs-h: 64px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --gutter: 24px;
+}
+
+/* Night: the default theme, and any part of the page marked .night, which stays night in
+   daylight too (a camera screen: Live's viewfinder). The derived colours are declared here
+   with the base ones, so inside .night they are worked out from the night values; the
+   daylight blocks below only reach :root. */
+:root, .night {
   color-scheme: dark;
   --road: #0B1026;
   --road-2: #131A3A;
@@ -41,6 +64,9 @@
   --dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));
   --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
   --stop-fill: color-mix(in srgb, var(--stop) 76%, #000); /* a solid red button under a white label */
+  /* amber data marks (the current hour's column, a "maybe" meter): 3:1 on every surface */
+  --amber-bar: var(--amber-fill);
+  --amber-core: #FFE9B8;                    /* the white-hot head of an amber light trail */
 
   --glow-amber: 14%;
   --glow-xenon: 13%;
@@ -53,33 +79,24 @@
   --shadow-dialog: 0 28px 70px -12px rgba(0, 0, 0, .7), 0 0 0 1px rgba(255, 255, 255, .03);
   --shadow-float: 0 18px 40px -16px rgba(0, 0, 0, .8);
 
-  /* the scan beam and lock-on brackets sit over photos, so they stay headlight bright */
+  /* Over photos and video the colours stay headlight bright in both themes: the scan beam
+     and lock-on brackets, and a read's box in its tone (Scan's boxes, Live's overlay, the
+     camera zone, a sighting's frame). --beam-ink is the dark text on a box's number tag. */
   --beam: #45D4FF;
   --beam-core: #D4F6FF;
+  --beam-go: #2FD07F;
+  --beam-amber: #FFB224;
+  --beam-stop: #FF4D6A;
+  --beam-ink: #0B1026;
 
-  --font-body: "Barlow", "Helvetica Neue", Arial, system-ui, sans-serif;
-  --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
   --tint: color-mix(in srgb, var(--ink) 6%, transparent);
   --fog-raised: var(--fog);                 /* --fog already reaches 4.5:1 on raised surfaces */
 
   --glass: color-mix(in srgb, var(--road-2) 88%, transparent);
   --glass-3: color-mix(in srgb, var(--road-3) 92%, transparent);
   --glass-bar: color-mix(in srgb, var(--road-2) 72%, transparent);
-  --blur: blur(12px) saturate(1.3);
-
-  /* motion (mirrored in js/motion.js) */
-  --ease-out: cubic-bezier(.2, .8, .2, 1);
-  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
-  --t-fast: 160ms;
-  --t: 260ms;
-  --t-slow: 480ms;
-  --t-hero: 900ms;
-
-  --rail-w: 208px;
-  --tabs-h: 64px;
-  --safe-b: env(safe-area-inset-bottom, 0px);
-  --gutter: 24px;
 }
+.night { color: var(--ink); }
 
 /* daylight: the same road under a clear sky */
 @media (prefers-color-scheme: light) {
@@ -101,6 +118,8 @@
     --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
     --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
     --dusk-text: var(--dusk);
+    --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));
+    --amber-core: var(--amber-bar);
     --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
     --glow-amber: 7%;
     --glow-xenon: 6%;
@@ -132,6 +151,8 @@
   --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
   --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
   --dusk-text: var(--dusk);
+  --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));
+  --amber-core: var(--amber-bar);
   --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
   --glow-amber: 7%;
   --glow-xenon: 6%;

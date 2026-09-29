@@ -211,7 +211,7 @@ export function mount(root, params) {
     h('span', { class: 'vf-scan' }),
     h('span', { class: 'vf-corners' }, h('i'), h('i'), h('i'), h('i')),
     h('span', { class: 'vf-rec' }, h('span', { class: 'vf-rec-dot' }), 'Live'));
-  const stage = h('div', { class: 'live-stage', 'data-state': 'idle', 'data-reveal': '' }, video, overlay, hud, message);
+  const stage = h('div', { class: 'live-stage night', 'data-state': 'idle', 'data-reveal': '' }, video, overlay, hud, message);
 
   const readoutCount = h('p', { class: 'readout-count' });
   const readoutBody = h('div', { class: 'readout-body' });
@@ -598,9 +598,9 @@ export function mount(root, params) {
   function tokens() {
     const cs = getComputedStyle(stage);
     const read = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
-    const stop = read('--stop', '#FF4D6A');
+    const stop = read('--beam-stop', '#FF4D6A');
     return {
-      sure: read('--amber-fill', '#FFB224'),     // a confirmed plate: sodium amber
+      sure: read('--beam-amber', '#FFB224'),     // a confirmed plate: sodium amber
       sureInk: read('--amber-ink', '#1F1400'),
       scan: read('--beam', '#45D4FF'),           // still reading: xenon, dashed
       scanInk: read('--beam-core', '#D4F6FF'),

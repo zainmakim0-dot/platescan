@@ -164,8 +164,8 @@
   background: linear-gradient(90deg,
     transparent,
     color-mix(in srgb, var(--amber-fill) 22%, transparent) 30%,
-    color-mix(in srgb, var(--amber-fill) 85%, transparent) 82%,
-    #FFE9B8 97%,
+    color-mix(in srgb, var(--amber-bar) 85%, transparent) 82%,
+    var(--amber-core) 97%,
     transparent);
   box-shadow: 0 0 14px 1px color-mix(in srgb, var(--amber-fill) 40%, transparent);
   transform-origin: 0 50%;
@@ -201,9 +201,9 @@
 .ov-field-hot-hi { stop-color: color-mix(in srgb, var(--xenon) 72%, var(--ink)); }
 /* columns grow up from the baseline: they scale from their own foot */
 .ov-col { transform-box: fill-box; transform-origin: 50% 100%; pointer-events: none; }
-/* the streetlight: at night the amber itself; by day a golden mix that still reaches 3:1 */
-.ov-col.is-now { fill: color-mix(in srgb, var(--amber-fill) 40%, var(--amber)); }
-.ov-col.is-now.is-hot { fill: color-mix(in srgb, var(--amber) 72%, var(--ink)); }
+/* the streetlight: --amber-bar, the amber itself at night and a golden mix by day (3:1+) */
+.ov-col.is-now { fill: var(--amber-bar); }
+.ov-col.is-now.is-hot { fill: color-mix(in srgb, var(--amber-bar) 72%, var(--ink)); }
 .ov-hit { fill: transparent; outline: none; }
 .ov-hit:hover { fill: var(--tint); }
 .ov-hit:focus-visible { fill: var(--tint); stroke: var(--amber); stroke-width: 2; }

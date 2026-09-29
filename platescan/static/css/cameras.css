@@ -320,10 +320,10 @@
 .v-cameras .cam-zone {
   position: absolute;
   z-index: 1;
-  border: 1.5px dashed var(--amber-fill);
+  border: 1.5px dashed var(--beam-amber);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--amber-fill) 10%, transparent);
-  box-shadow: 0 0 14px -3px color-mix(in srgb, var(--amber-fill) 60%, transparent);
+  background: color-mix(in srgb, var(--beam-amber) 10%, transparent);
+  box-shadow: 0 0 14px -3px color-mix(in srgb, var(--beam-amber) 60%, transparent);
   pointer-events: none;
 }
 
@@ -740,9 +740,9 @@
 }
 .v-cameras-dialog .zone-rect {
   position: absolute;
-  border: 1.5px solid color-mix(in srgb, var(--amber-fill) 70%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--beam-amber) 70%, transparent);
   border-radius: 2px;
-  background: color-mix(in srgb, var(--amber-fill) 20%, transparent);
+  background: color-mix(in srgb, var(--beam-amber) 20%, transparent);
   box-shadow: 0 0 0 100vmax var(--scrim); /* dims what lies outside the zone */
   pointer-events: none;
 }
@@ -753,8 +753,8 @@
   height: 14px;
   max-width: 45%;
   max-height: 45%;
-  border: 0 solid var(--amber-fill);
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--amber-fill) 70%, transparent));
+  border: 0 solid var(--beam-amber);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--beam-amber) 70%, transparent));
 }
 .v-cameras-dialog .zone-rect i:nth-child(1) { top: -3px; left: -3px; border-width: 3px 0 0 3px; border-top-left-radius: 4px; }
 .v-cameras-dialog .zone-rect i:nth-child(2) { top: -3px; right: -3px; border-width: 3px 3px 0 0; border-top-right-radius: 4px; }

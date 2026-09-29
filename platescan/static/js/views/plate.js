@@ -369,7 +369,7 @@ export function mount(root, params) {
       const scale = W / Math.max(1, img.clientWidth); // frame pixels per screen pixel
       const pad = 4 * scale;
       ctx.lineWidth = 3 * scale;
-      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--amber-fill').trim() || 'orange';
+      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--beam-amber').trim() || '#FFB224';
       ctx.strokeRect(b[0] * kx - pad, b[1] * ky - pad, (b[2] - b[0]) * kx + 2 * pad, (b[3] - b[1]) * ky + 2 * pad);
     };
     if (img.complete && img.naturalWidth) requestAnimationFrame(draw);

@@ -218,7 +218,7 @@
   transform-origin: 0 50%;
 }
 .pl-conf.sure { --tone: var(--xenon); }
-.pl-conf.maybe { --tone: var(--amber-fill); }
+.pl-conf.maybe { --tone: var(--amber-bar); }
 .pl-conf.unsure { --tone: var(--stop); }
 .pl-conf-n { min-width: 4ch; text-align: right; }
 
@@ -229,13 +229,13 @@
   /* the timeline's columns: the time, the road, the sighting */
   --when-w: 104px;
   --lane-w: 56px;
-  /* Lights on the road stay bright in both themes, like the scan beam: the road itself is
-     dark asphalt by day as well as by night. */
+  /* Lights on the road stay bright in both themes, like the scan beam (the --beam tokens):
+     the road itself is dark asphalt by day as well as by night. */
   --asphalt: color-mix(in srgb, #000 42%, var(--road));
-  --eye-white: #F4F0E2;
-  --eye-go: #2FD07F;
-  --eye-amber: #FFB224;
-  --eye-stop: #FF4D6A;
+  --eye-white: var(--plate);
+  --eye-go: var(--beam-go);
+  --eye-amber: var(--beam-amber);
+  --eye-stop: var(--beam-stop);
   display: grid;
   gap: 32px;
   max-width: 1240px;

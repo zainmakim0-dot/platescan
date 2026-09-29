@@ -5,14 +5,14 @@
    over the photo to its row beside it. A video's progress is a stretch of lit road. */
 
 .v-scan {
-  /* Over a photo the read colours stay at full headlight brightness in both themes (like
-     --beam in app.css): a photo is the same photo in daylight. The number tags' dark ink
-     reads on all four (6:1 or more). */
+  /* Over a photo the read colours stay at full headlight brightness in both themes (the
+     --beam tokens in app.css): a photo is the same photo in daylight. The number tags' dark
+     ink reads on all four (scripts/check_contrast.py). */
   --box-xenon: var(--beam);
-  --box-go: #2FD07F;
-  --box-amber: #FFB224;
-  --box-stop: #FF4D6A;
-  --box-ink: #0B1026;
+  --box-go: var(--beam-go);
+  --box-amber: var(--beam-amber);
+  --box-stop: var(--beam-stop);
+  --box-ink: var(--beam-ink);
   display: grid;
   gap: 24px;
   max-width: 1240px;
