@@ -105,6 +105,13 @@ still signs in, which is why it only works with `--host 0.0.0.0`.
 Search from any page with ⌘K or `/`. The theme follows the system; the button at the top
 switches it. On a phone the menu moves to a tab bar at the bottom.
 
+The look is "Night drive": a road at night, lit in sodium amber, highway-sign green, tail-light
+red, xenon blue and dusk violet, with a daylight version for the light theme. Motion follows
+what the reader does: a plate's characters flip in like a departures board, boxes lock onto
+plates, numbers roll up, and new rows rise into place. If your system asks for reduced motion,
+every page shows its final state at once and nothing loops. Screenshots of every page, in
+both themes, are in `docs/screenshots/`.
+
 Set your **home regions** first. Plates are formatted and repaired with those regions' plate
 shapes (a digit where the shape needs a letter becomes the lookalike letter, and so on). The
 default is Ontario.
@@ -412,10 +419,10 @@ saves uses a temporary data folder; only `data/plates.csv` is read, by the list-
   (watchlist, alerts, settings, list, data), `stream.py`, and `deps.py` (shared checks).
 - `platescan/static/`: `index.html` (the shell), `app.css` and `css/<page>.css`,
   `js/app.js` (routing, events, alerts, search, theme), `js/api.js`, `js/ui.js`,
-  `js/views/<page>.js`, and the fonts, so it works offline.
+  `js/motion.js` (the animations), `js/views/<page>.js`, and the fonts, so it works offline.
 - `scripts/`: the benchmarks (`bench_real`, `bench_models`, `bench_robust`, `bench_video`,
   `bench_providers`), `degrade.py`, `make_videos.py`, `dev_server.py` (the app on its own port
-  and data folder), and `screenshot.py`.
+  and data folder), `screenshot.py`, and `check_contrast.py` (every colour pair, both themes).
 
 ## Limits
 
