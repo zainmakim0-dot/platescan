@@ -106,11 +106,12 @@ still signs in, which is why it only works with `--host 0.0.0.0`.
 Search from any page with ⌘K or `/`. The theme follows the system; the button at the top
 switches it. On a phone the menu moves to a tab bar at the bottom.
 
-The look is "Night drive": a road at night, lit in sodium amber, highway-sign green, tail-light
-red, xenon blue and dusk violet, with a daylight version for the light theme. Motion follows
-what the reader does: a plate's characters flip in like a departures board, boxes lock onto
-plates, numbers roll up, and new rows rise into place. If your system asks for reduced motion,
-every page shows its final state at once and nothing loops. Screenshots of every page, in
+It looks like a native Mac app: white or black, soft grey and one blue, set in the system
+font, with a sidebar like Finder's and grouped lists like System Settings. Green, orange and
+red appear only as status; the photos and plates are the colour. Motion is quiet and only
+answers something that happened: a read fades in, its boxes settle onto the plates, numbers
+count up, and new rows tint briefly. If your system asks for reduced motion, every page shows
+its final state at once and nothing loops. Screenshots of every page, in
 both themes, are in `docs/screenshots/`.
 
 Set your **home regions** first. Plates are formatted and repaired with those regions' plate

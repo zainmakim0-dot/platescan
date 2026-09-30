@@ -87,3 +87,23 @@ Every ruling the orchestrating agent made on the user's behalf, in the order mad
 - Task 8 fix round 1 is the sign-in page restyle (Important 1) and Minors 1–5: the path helper's try/except and test, retaking the 8 Scan and Live shots with the alerts, the night-scope test reading the media block, the `sequence()`/`addFlip` guards, and a note on held rest states — cost if wrong: none material.
 - accept the sign-in page's referrer fix: its meta changes from no-referrer to same-origin — with no-referrer a browser sends the form's POST with `Origin: null`, which the CSRF check refuses, so LAN sign-in from a browser never worked (a 403 since the LAN commit); same-origin still sends no referrer to any other site, and the form now carries a real Origin; the final review reproduced the 403 and verified the fix — cost if wrong: revert one header value.
 - one final fix dispatch: Important 1 (pulse bumps stacking in an alert burst) and Minors 2–7; for Minor 6 keep symlinks (an absolute path, not a resolved one), re-cap the length, and skip the threadpool (local and trivial); for Minor 7 fix the rivets and keep prefers-color-scheme (the in-app theme choice is not known before sign-in) — cost if wrong: tiny.
+
+## The Apple look
+
+- secondary text is `#6E6E73`, not the plugin's `#86868B` — the plugin's grey is 3.6:1 on white and fails the 4.5:1 text rule; `#6E6E73` is apple.com's own secondary — cost if wrong: slightly darker greys.
+- status colours are Apple's system colours with darker text variants — the plugin names none, and the fills fail 4.5:1 as text — cost if wrong: none material.
+- an app type scale (34 large title, 22 title, 17 headline, 15 body), not the plugin's landing-page sizes — this is an app, not a marketing page — cost if wrong: headings a little smaller than apple.com's.
+- keep the motion.js API and restrain its behaviour — every view depends on it; the helpers now fade, settle and tint instead of flipping and sweeping — cost if wrong: helper names that describe the old motion (flipIn, headlight).
+- the theme follows the Mac by default — native-app behaviour; the header button still picks one — cost if wrong: none.
+- no approval gate — the user's standing preference — cost if wrong: rework if the direction misses.
+- dispatch the page restyles before the foundation review completes — shared-file fixes from it would not change APIs — cost if wrong: a page may need a small touch-up.
+- foundation fix round: the search field's hover label, the header material over the banner strip, and a darker 1 px edge on the on switch so it passes 3:1 (Apple's green is kept); the rolling count digits stay (no blur, tabular) — the count animation is part of the user's history of asking for motion and is still restrained — cost if wrong: small.
+- Settings fix round: the Important LAN phone-panel layout plus the Minors: the webhook hint wording, the button reads "Delete all history…" (an action keeps its name), the confidence footnote under its own slider, "Saved" beside the heading, a token for the invalid ring, and visible text as the accessible name on the rule switches — cost if wrong: none material.
+- search fields get the `--control-line` outline — the spec says inputs have a border (3:1); Apple's own search fields have none — cost if wrong: the header and Plates search look slightly heavier.
+- chart bars use the accent at 74% (`--bar-alpha`), the lowest opacity that reaches 3:1 on a card in both themes — the spec's 35% fails its own non-text rule; the current bucket stays the solid accent — cost if wrong: bars read a little heavier than the spec's sketch.
+- plate detail: only the two counts are big numbers (40/600); the times and cameras are 17/600, on the same three columns, with one hairline between the rows — cost if wrong: none.
+- the badge and status-dot tones are named for their colour (`.green`, `.orange`, `.red`, `.blue`, `.neutral`), and the Night drive token aliases are gone; a test keeps both from coming back — cost if wrong: none.
+- one `--top-h` header-height token and one `--section-gap` between a page's sections — Scan's photo and Live's log stick below the header without hard-coded pixels, and every page spaces its sections alike — cost if wrong: none.
+- Scan's hover dims the other boxes to 70% (was 40%) and "Reading plates…" sits on a small dark HUD — both stay legible over a bright photo — cost if wrong: a hovered read stands out a little less.
+- the 32 documentation screenshots use a scratch server with a day of copied camera sightings, the lot camera running, two open alerts, Scan's finished read of `ten_cars.jpg`, and Live on a fake webcam made from `lot.mp4` — realistic content without touching real data — cost if wrong: the chart's shape is invented.
+
