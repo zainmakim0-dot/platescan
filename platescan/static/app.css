@@ -335,10 +335,12 @@ body {
   padding: 8px 8px 8px var(--gutter);
   border-bottom: 1px solid transparent;
 }
-.top::before { /* the material, faded in when content scrolls under the header */
+.top::before { /* the material, faded in when content scrolls under the header. It reaches up
+   through the room kept for the alert banner, so nothing scrolls by unblurred above the
+   header while the (floating, narrower) banner shows. */
   content: "";
   position: absolute;
-  inset: 0 0 -1px;
+  inset: calc(-1 * var(--banner-space, 0px)) 0 -1px;
   z-index: -1;
   border-bottom: 1px solid var(--hairline);
   background: var(--material);
@@ -520,7 +522,7 @@ body {
     transition: background-color var(--dur-fast) var(--ease);
   }
   .search-btn .icon { width: 16px; height: 16px; }
-  .search-btn:hover { background: color-mix(in srgb, var(--text) 5%, var(--surface)); color: var(--text-2); }
+  .search-btn:hover { background: color-mix(in srgb, var(--text) 5%, var(--surface)); color: var(--text); } /* --text-2 is 4.2:1 on the hover fill */
   .search-btn .search-label { display: inline; }
   .search-btn kbd { display: inline-block; margin-left: auto; }
 }
@@ -843,7 +845,8 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   box-shadow: 0 1px 3px rgba(0, 0, 0, .25), 0 0 0 .5px rgba(0, 0, 0, .06);
   transition: transform var(--dur) var(--spring), width var(--dur-fast) var(--ease);
 }
-.switch input:checked { background: var(--green); box-shadow: none; }
+/* on: Apple green, with a 1 px --green-text edge so the track reaches 3:1 on white */
+.switch input:checked { background: var(--green); box-shadow: inset 0 0 0 1px var(--green-text); }
 .switch input:checked::after { transform: translateX(16px); }
 .switch input:active::after { width: 26px; }
 .switch input:checked:active::after { transform: translateX(12px); }

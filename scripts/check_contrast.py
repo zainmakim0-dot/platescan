@@ -4,7 +4,8 @@ usage: uv run python scripts/check_contrast.py [--markdown]
 
 Everything is read from platescan/static/app.css: the light tokens (every `:root` block),
 the dark ones (`:root[data-theme="dark"], .night`), the colours built from them, the badge
-mixes (.badge and its tones), the button fills (.btn.primary, .btn.primary.danger and their
+mixes (.badge and its tones), the search field's hover (.search-btn:hover), the on switch's
+edge (.switch input:checked), the button fills (.btn.primary, .btn.primary.danger and their
 hover mixes, the secondary .btn), the alert count (.count) and the alert banner's icon
 square (.alert-banner, .alert-banner.is-possible). A small evaluator understands the CSS
 these use: hex, rgb(a), transparent, var() and color-mix(in srgb, ...), mixed in
@@ -224,6 +225,8 @@ def themes(css: str | None = None) -> dict[str, dict]:
     banner = rules(css, ".alert-banner")
     possible = {**banner, **rules(css, ".alert-banner.is-possible")}
     alert_icon = rules(css, ".alert-icon")
+    search_hover = rules(css, ".search-btn:hover")
+    switch_on = rules(css, ".switch input:checked")
     out = {}
     for name, props in (("light", light), ("dark", dark)):
         env = Env(props)
@@ -257,6 +260,8 @@ def themes(css: str | None = None) -> dict[str, dict]:
             "accent text on .btn (secondary)": (env.opaque(btn["color"]), {
                 "fill": env.opaque(btn["background"]), "hover": env.opaque(btn_hover["background"])}),
             "--plate-ink on --plate (plate chip)": (op("plate-ink"), {"--plate": op("plate")}),
+            "the search field's label on its hover fill": (env.opaque(search_hover["color"]), {
+                "hover": env.opaque(search_hover["background"])}),
         }
         for k in ("box-yellow", "box-green", "box-orange", "box-red"):
             fills.setdefault("--box-ink on a box's label (over a photo)", (op("box-ink"), {}))[1][f"--{k}"] = op(k)
@@ -264,7 +269,9 @@ def themes(css: str | None = None) -> dict[str, dict]:
         for kind, decls in (("alert", banner), ("possible match", possible)):
             aenv = env.with_(alert_fill=decls["--alert-fill"])
             alerts[kind] = (aenv.opaque(alert_icon["color"]), aenv.opaque(alert_icon["background"]))
-        out[name] = {"solid": solid, "surfaces": surfaces, "text": text, "badges": badges, "fills": fills,
+        # the on switch: its edge (the last colour in its box-shadow) against the page and cards
+        switch_edge = env.opaque(split_top(switch_on["box-shadow"], " ")[-1])
+        out[name] = {"switch_edge": switch_edge, "solid": solid, "surfaces": surfaces, "text": text, "badges": badges, "fills": fills,
                      "alerts": alerts, "accent": op("accent"), "sidebar_selected": selected, "sidebar_hover": sidebar_hover,
                      "control_line": {n: over(env.color("var(--control-line)"), c) for n, c in solid.items()},
                      "hairline": {n: over(env.color("var(--hairline)"), c) for n, c in solid.items()}}
@@ -309,6 +316,7 @@ def main(argv: list[str] | None = None, css: str | None = None) -> int:
         check(theme, "--text on the sidebar's --selected and hover", t["text"]["text"],
               {"sidebar --selected": t["sidebar_selected"], "sidebar hover": t["sidebar_hover"]}, 4.5)
         check(theme, "--accent icon on the sidebar's --selected", t["accent"], {"sidebar --selected": t["sidebar_selected"]}, 3.0)
+        check(theme, "the on switch's edge (.switch input:checked)", t["switch_edge"], t["solid"], 3.0)
         check(theme, "--control-line (outlines of fields, switches)", t["control_line"], t["solid"], 3.0)
         check(theme, "--hairline (decorative dividers)", t["hairline"], t["solid"], 0)
 
