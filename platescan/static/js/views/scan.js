@@ -4,7 +4,7 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import {
-  countUp, flipIn, glint, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep, sequence,
+  countUp, flipIn, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep, sequence,
 } from '../motion.js';
 import {
   alertBadge, btn, copyText, dialog, emptyState, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isPossible, isTyping,
@@ -71,9 +71,9 @@ async function preparePhoto(file) {
 
 const clamp01 = x => Math.max(0, Math.min(1, Number(x) || 0));
 
-/** The colour a read stands in, on its box over the photo and on its row: tail-light red for
- *  an alert (amber when every alert is a possible match), green on your list, amber matched to
- *  a listed plate, else the reader's xenon. */
+/** The colour a read stands in, on its box over the photo and on its row's number: red for
+ *  an alert (orange when every alert is a possible match), green on your list, orange matched
+ *  to a listed plate, else the Camera app's yellow. (The class names are the old ones.) */
 function toneOf(read) {
   if (read.alerts.length) return read.alerts.every(a => isPossible(a.reason)) ? 'amber' : 'stop';
   const kind = read.list && read.list.kind;
@@ -85,6 +85,11 @@ function differs(distance) {
   const d = Number(distance) || 1;
   const word = COUNT_WORDS[d] || String(d);
   return d === 1 ? `${word} character differs` : `${word} characters differ`;
+}
+
+/** The macOS activity indicator (app.css .spinner): eight spokes turning a spoke at a time. */
+function spinner() {
+  return h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i')));
 }
 
 // ---- reads: one plate in a photo, as the rows show it --------------------------------
@@ -220,31 +225,16 @@ export function mount(root) {
   const dropBody = h('p', { class: 'drop-body' },
     'Plates are read on this Mac. Photos are saved to your history with the plate crop; nothing leaves the computer.');
   const dropHint = h('p', { class: 'drop-hint' }, 'You can also paste a photo with ', h('kbd', null, `${modKey}V`), '.');
-  // The lane: a dashed road marking around the drop zone. Four straight edges, each a strip
-  // of dashes that slides along it (transform only, clockwise), joined by solid corner
-  // curves. It draws itself in when the page opens and races, lit amber, while a file is
-  // dragged over the page.
-  const lane = h('span', { class: 'lane', 'aria-hidden': 'true' },
-    ['top', 'right', 'bottom', 'left'].map(side => h('span', { class: `lane-edge lane-${side}` }, h('i'))),
-    ['tl', 'tr', 'br', 'bl'].map(corner => h('span', { class: `lane-corner lane-${corner}` })));
-  // The picture: the Scan icon grown into a viewfinder. A blank plate waits with its
-  // split-flap cards; the reader's brackets lock onto it when the page opens.
-  const artFace = h('span', { class: 'art-face' },
-    h('span', { class: 'art-slots' }, [0, 1, 2, 3, 4, 5, 6, 7].map(i => h('i', { class: i === 4 ? 'sep' : null, style: { '--i': String(i) } }))),
-    h('span', { class: 'plate-sheen' }));
-  const artTarget = h('span', { class: 'art-target' }, artFace, h('span', { class: 'lock' }, h('i'), h('i'), h('i'), h('i')));
-  const art = h('span', { class: 'drop-art', 'aria-hidden': 'true' },
-    h('span', { class: 'art-corners' }, h('i'), h('i'), h('i'), h('i')), artTarget);
+  // A calm drop area, as Photos' import or AirDrop: a dashed rounded rectangle, a large
+  // line icon, one primary button. While a file is dragged over the page it tints blue.
   const drop = h('section', { class: 'scan-drop', 'aria-labelledby': 'scan-drop-title' },
-    lane,
-    h('span', { class: 'drop-pool', 'aria-hidden': 'true' }),
     h('div', { class: 'drop-in' },
       h('span', { class: 'drop-icon', 'aria-hidden': 'true' }, icon('upload')),
-      h('div', { class: 'drop-text' }, dropTitle, dropBody, dropHint),
+      h('div', { class: 'drop-text' }, dropTitle, dropBody),
       h('div', { class: 'actions' },
-        btn({ label: 'Choose photos', kind: 'primary', icon: 'upload', fn: () => photoInput.click(), attrs: { 'data-action': 'choose-photos' } }),
-        btn({ label: 'Choose a video', icon: 'video', fn: () => videoInput.click(), attrs: { 'data-action': 'choose-video' } })),
-      art),
+        btn({ label: 'Choose photos', kind: 'primary', fn: () => photoInput.click(), attrs: { 'data-action': 'choose-photos' } }),
+        btn({ label: 'Choose a video', kind: 'plain', fn: () => videoInput.click(), attrs: { 'data-action': 'choose-video' } })),
+      dropHint),
     photoInput, videoInput);
   dropTitle.id = 'scan-drop-title';
 
@@ -268,11 +258,6 @@ export function mount(root) {
 
   const view = h('div', { class: 'v-scan' }, drop, batch, stage, recent);
   root.append(view);
-  // The brackets lock onto the waiting plate once the page has risen in, and it glints as
-  // they settle (the whole entrance within about 1.2 s).
-  lockOn(artTarget, { delay: 320 });
-  if (!reducedMotion()) later(() => { if (!disposed && !drop.classList.contains('is-compact')) glint(artFace); }, 420);
-
   function setWorking() {
     const working = photos.length > 0 || sel !== null;
     view.classList.toggle('is-working', working);
@@ -430,12 +415,11 @@ export function mount(root) {
       item.shotBox,
       h('span', { class: 'strip-name' }, item.name),
       h('span', { class: `strip-status ${st.tone}`, title: st.text },
-        st.tone === 'busy' ? h('span', { class: 'dot xenon pulse', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'strip-status-text' }, st.text)),
       alerts ? h('span', { class: 'strip-alert' }, icon('bell'), plural(alerts, 'alert', 'alerts')) : null,
     ].filter(Boolean));
     b.setAttribute('aria-label', `${item.name}: ${st.text}${alerts ? `, ${plural(alerts, 'alert', 'alerts')}` : ''}`);
-    // The photo being read gets a scan line across its thumbnail too.
+    // The photo being read dims under a spinner on its thumbnail too.
     if (item.status === 'reading') {
       if (!item.sweep) item.sweep = scanSweep(item.shotBox, { duration: 1300 });
     } else if (item.sweep) {
@@ -481,7 +465,7 @@ export function mount(root) {
   // The photo on the stage: its frame, and its boxes and rows by read number.
   let overlay = null; // {item, frame, img, boxFor: Map(n -> box), rowFor: Map(n -> li)}
   let shown = null; // what the stage showed last: {kind, subject}
-  let stageSweep = null; // {frame, ctl}: the scan line over the photo while the server reads it
+  let stageSweep = null; // {frame, ctl}: the dim and spinner over the photo while the server reads it
 
   function stopStageSweep() {
     if (stageSweep) { stageSweep.ctl.stop(); stageSweep = null; }
@@ -568,6 +552,10 @@ export function mount(root) {
     const img = h('img', { class: 'shot-img', src: picture, decoding: 'async', alt: item.name });
     const boxes = h('div', { class: 'shot-boxes', 'aria-hidden': 'true' });
     const frame = h('div', { class: 'shot-frame' }, img, boxes);
+    // The photo fills its column (a small photo is shown larger), up to a height cap:
+    // scan.css sizes the frame from the photo's shape.
+    const shape = () => { if (img.naturalWidth && img.naturalHeight) frame.style.setProperty('--ar', String(img.naturalWidth / img.naturalHeight)); };
+    if (img.complete) shape(); else img.addEventListener('load', shape, { once: true });
     const mine = () => (overlay && overlay.frame === frame ? overlay : null);
     frame.addEventListener('pointermove', e => {
       const ov = mine();
@@ -616,8 +604,8 @@ export function mount(root) {
     }
   }
 
-  /** A read's box over the photo, placed in percentages of the photo so it scales with it.
-   *  Its corner brackets (the lock) and number tag are in the reader's colour for the read. */
+  /** A read's box over the photo, placed in percentages of the photo so it scales with it:
+   *  a rounded rectangle and a number pill, in the read's colour. */
   function boxEl(item, read, hi) {
     const { width: W, height: H } = item.result;
     const [x1, y1, x2, y2] = read.box;
@@ -632,19 +620,18 @@ export function mount(root) {
       style: {
         left: at(x1 / W), top: at(y1 / H), width: at(bw / W), height: at(bh / H),
         // The room between the box and each edge of the photo, in box widths or heights:
-        // the brackets and the tag stay inside the photo (scan.css clamps them with it).
+        // the outline and the tag stay inside the photo (scan.css clamps them with it).
         '--gl': gap(x1, bw), '--gr': gap(W - x2, bw), '--gt': gap(y1, bh), '--gb': gap(H - y2, bh),
       },
     },
-    h('span', { class: 'box-num' }, String(read.n)),
-    h('span', { class: 'lock' }, h('i'), h('i'), h('i'), h('i')));
+    h('span', { class: 'box-num' }, String(read.n)));
     overlay.boxFor.set(read.n, box);
     return box;
   }
 
-  /** Once the stage is in the page: the scan line while the server reads; when the result
-   *  has just arrived, "the read" (boxes lock on left to right, rows rise with their plates
-   *  flipping in, badges pop in last); on switching to a photo read earlier, a quick settle. */
+  /** Once the stage is in the page: the dim and spinner while the server reads; when the
+   *  result has just arrived, "the read" (boxes settle left to right, rows rise with their
+   *  plates fading in, badges last); on switching to a photo read earlier, a quick settle. */
   function afterPhoto(ov, head, col, changed) {
     const { item } = ov;
     if (item.status === 'reading' && ov.frame) {
@@ -672,18 +659,18 @@ export function mount(root) {
     if (plates) countUp(plates, item.reads.length, { duration: 700 });
     if (took) countUp(took, item.result.ms, { duration: 700, format: fmtMs });
     const rows = [...ov.rowFor.values()];
-    // Box n locks on as row n rises beside it (both step left to right at about the same
-    // pace), so the reads column is never an empty panel while the boxes lock on. Each half
-    // keeps within readSequence's 1.2 s.
+    // Box n settles as row n rises beside it (both step left to right at about the same
+    // pace), so the reads column is never an empty card while the boxes appear. Each half
+    // keeps within readSequence's 0.9 s.
     Promise.all([
       readSequence({ boxes: [...ov.boxFor.values()] }),
       readSequence({ rows: rows.slice(0, READ_ROWS) }),
     ]).then(() => {
       if (disposed || overlay !== ov) return;
-      // A read that raised an alert rings once, in the alert's colour.
+      // A read that raised an alert pulses once, in the alert's colour.
       for (const li of rows) {
         for (const badge of li.querySelectorAll('.alert-badges .alert-badge')) {
-          pulse(badge, { tone: badge.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)', times: 1 });
+          pulse(badge, { tone: badge.classList.contains('amber') ? 'var(--orange)' : 'var(--red)', times: 1 });
         }
       }
     });
@@ -701,8 +688,9 @@ export function mount(root) {
     if (item.status === 'queued' || item.status === 'reading') {
       const reading = item.status === 'reading';
       return h('div', { class: ['reads-state', 'reads-wait', reading ? 'is-reading' : null], role: 'status' },
-        h('p', { class: 'wait-title' }, reading ? 'Reading plates…' : 'Waiting for the photos before it.'),
-        h('span', { class: 'road is-busy', 'aria-hidden': 'true' }, h('span', { class: 'road-track' }, h('span', { class: 'road-dashes' }))));
+        // the photo shows its own spinner; a photo this browser cannot show gets one here
+        reading && !pictureOf(item) ? spinner() : null,
+        h('p', { class: 'wait-title' }, reading ? 'Reading plates…' : 'Waiting for the photos before it.'));
     }
     if (item.status === 'failed') {
       const failedState = emptyState({
@@ -901,7 +889,7 @@ export function mount(root) {
       later(() => {
         const badges = next.querySelectorAll('.alert-badges .alert-badge');
         const last = badges[badges.length - 1];
-        if (last) pulse(last, { tone: last.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)', times: 1 });
+        if (last) pulse(last, { tone: last.classList.contains('amber') ? 'var(--orange)' : 'var(--red)', times: 1 });
       }, 200);
     }
   }
@@ -1094,13 +1082,13 @@ export function mount(root) {
     if (!disposed && sel && sel.v === v) pollVideo(v);
   }
 
-  // Uploading and reading are the reader at work: xenon, with a live dot.
+  // Uploading and reading are the reader at work: the accent badge.
   function statusOf(v) {
-    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'xenon live' };
+    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'xenon' };
     if (v.phase === 'error') return { label: 'Upload failed', tone: 'stop' };
     const s = v.job && v.job.status;
     if (s === 'queued') return { label: 'Waiting', tone: 'fog' };
-    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'xenon live' };
+    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'xenon' };
     if (s === 'done') return { label: 'Done', tone: 'go' };
     if (s === 'failed') return { label: 'Failed', tone: 'stop' };
     if (s === 'cancelled') return { label: 'Stopped', tone: 'fog' };
@@ -1124,33 +1112,31 @@ export function mount(root) {
     return el;
   }
 
-  /** The video's progress as a stretch of road: the part read so far is lit xenon, with lane
-   *  dashes running along it and a headlight at its front; a big percentage beside it rolls
-   *  as the polls come in. `stop` is the Stop reading button, when the job can be stopped. */
+  /** The video's progress: a title and what has been read so far, the percentage beside it
+   *  (it counts up as the polls come in), and a native progress bar under them. `stop` is the
+   *  Stop reading button, when the job can be stopped. */
   function progressCard(v, stop) {
     const t = progressText(v);
     const f = clamp01(t.f);
     const pctEl = h('span', { class: 'vp-pct num', 'aria-hidden': 'true', 'data-v': String(Math.round(f * 100)), hidden: !t.showPct },
       `${Math.round(f * 100)}%`);
-    const road = h('div', {
-      class: 'road', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
+    const bar = h('div', {
+      class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
       'aria-valuenow': String(Math.round(f * 100)), 'aria-label': t.label, style: { '--p': String(f) },
-    },
-    h('span', { class: 'road-track' }, h('span', { class: 'road-fill' }, h('span', { class: 'road-dashes' }))),
-    h('span', { class: 'road-beam', 'aria-hidden': 'true' }));
+    }, h('span', { class: 'progress-fill' }));
     return h('div', { class: 'video-progress' },
       h('div', { class: 'vp-text' }, h('p', { class: 'vp-title' }, t.title), h('p', { class: 'vp-sub' }, t.sub || '')),
-      pctEl, stop || null, road);
+      pctEl, stop || null, bar);
   }
 
   function updateProgress(v) {
     const t = progressText(v);
     const f = clamp01(t.f);
     const now = Math.round(f * 100);
-    const road = v.topEl.querySelector('.road');
-    road.setAttribute('aria-valuenow', String(now));
-    road.setAttribute('aria-label', t.label);
-    road.style.setProperty('--p', String(f));
+    const bar = v.topEl.querySelector('.progress');
+    bar.setAttribute('aria-valuenow', String(now));
+    bar.setAttribute('aria-label', t.label);
+    bar.style.setProperty('--p', String(f));
     v.topEl.querySelector('.vp-title').textContent = t.title;
     v.topEl.querySelector('.vp-sub').textContent = t.sub || '';
     const pctEl = v.topEl.querySelector('.vp-pct');
@@ -1215,9 +1201,9 @@ export function mount(root) {
       const top = [];
       if (state === 'uploading' || state === 'queued' || state === 'running') {
         top.push(progressCard(v, state === 'uploading' ? null : h('button', {
-          type: 'button', class: 'btn sm danger', 'data-action': 'stop-video',
+          type: 'button', class: 'btn sm', 'data-action': 'stop-video',
           onClick: e => cancelVideo(v, e.currentTarget),
-        }, icon('stop'), 'Stop reading')));
+        }, 'Stop reading')));
       } else if (state === 'error') {
         top.push(h('div', { class: 'reads-state failed', role: 'alert' },
           h('h3', null, 'This video did not upload'), h('p', null, v.error)));

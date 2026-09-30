@@ -2,14 +2,14 @@
 // Frames go one at a time to POST /api/live/<session>; the next frame leaves only after
 // the previous answer is back, so the rate adapts to how fast this Mac reads.
 //
-// The viewfinder is a camera screen, night in both themes: corner brackets, a slow xenon
-// scan line and a "Live" light while it runs. Plates still being read have dashed xenon
-// boxes; a confirmed plate's amber brackets lock on (drawn on the overlay canvas, which
-// animates only while a lock is closing in). The plate in the readout flips in on each
-// new confirmed read, and new rows in the session log arrive with the light read.
+// The viewfinder is the iPhone Camera: black in both themes, with a "Live" pill while it
+// runs. Plates still being read have dashed white boxes; a confirmed plate's yellow rounded
+// box settles onto it (drawn on the overlay canvas, which animates only while a box is
+// settling). The plate in the readout fades in on each new confirmed read, and new rows in
+// the session log arrive with the light read.
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, drawLockBrackets, flipIn, glint, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep, sequence } from '../motion.js';
+import { EASE, countUp, drawLockBrackets, flipIn, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep, sequence } from '../motion.js';
 import {
   alertBadge, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip,
   readDiffers, tickKind, vehicleNode,
@@ -79,16 +79,10 @@ function darken(hex, amount) {
   return rgb ? `rgb(${rgb.map(v => Math.round(v * (1 - amount))).join(' ')})` : hex;
 }
 
-/** '#0b1026' at an alpha, for the canvas (which does not take color-mix()). */
-function withAlpha(hex, alpha, fallback) {
-  const rgb = rgbOf(hex);
-  return rgb ? `rgb(${rgb.join(' ')} / ${alpha})` : fallback;
-}
-
 /** The text of every badge in `el`, to tell which ones are new after a rebuild. */
 const badgeKeys = el => new Set(el ? [...el.querySelectorAll('.badge')].map(b => b.textContent) : []);
 
-/** Badges that were not there before pop in with the spring; a new alert rings once.
+/** Badges that were not there before fade in from a slight scale; a new alert pulses once.
  *  `timers` collects the delayed rings, so the view's cleanup can cancel them. `seq` joins
  *  a caller's motion.js sequence() (which the caller plays). */
 function popBadges(el, before, delay = 0, timers = null, seq = null) {
@@ -98,10 +92,10 @@ function popBadges(el, before, delay = 0, timers = null, seq = null) {
   for (const b of el.querySelectorAll('.badge')) {
     if (before && before.has(b.textContent)) continue;
     if (typeof b.animate !== 'function') continue;
-    pops.add(b, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }],
-      { at: delay + k * 50, dur: 340, easing: EASE.spring });
+    pops.add(b, [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none' }],
+      { at: delay + k * 40, dur: 250, easing: EASE.out });
     if (before && b.classList.contains('alert-badge')) {
-      const tone = b.classList.contains('amber') ? 'var(--amber)' : 'var(--stop)';
+      const tone = b.classList.contains('amber') ? 'var(--orange)' : 'var(--red)';
       const timer = setTimeout(() => {
         if (timers) timers.delete(timer);
         if (b.isConnected) pulse(b, { tone, times: 1 });
@@ -120,13 +114,6 @@ function ghostPlate() {
     h('span', { class: 'ghost-ticks' }));
 }
 
-/** The session log's empty state: three open slots, fading down, where rows will arrive. */
-function ghostRows() {
-  return h('div', { class: 'log-ghost', 'aria-hidden': 'true' },
-    [0, 1, 2].map(() => h('span', { class: 'ghost-row' },
-      h('span', { class: 'ghost-crop' }), h('span', { class: 'ghost-chip' }), h('span', { class: 'ghost-time' }))));
-}
-
 /** The list status in words, for the announcement of a new plate (the badge's wording). */
 function listText(kind, display) {
   if (kind === 'exact') return 'on your list';
@@ -134,7 +121,7 @@ function listText(kind, display) {
   return 'not on your list';
 }
 
-/** The alert badges of one sighting: amber for a lookalike read, red for the rest. */
+/** The alert badges of one sighting: orange for a lookalike read, red for the rest. */
 function alertBadges(alerts) {
   return (alerts || []).map(alertBadge);
 }
@@ -180,8 +167,8 @@ export function mount(root, params) {
   let lastStatusAt = 0;
   let logged = 0;              // every plate this session, including rows trimmed past LOG_LIMIT
   let shownCount = 0;          // the log count on screen, which rolls on from here
-  let sweep = null;            // the scan sweep while the reader loads (first answer pending)
-  let raf = 0;                 // the overlay's frame while a lock-on is closing in
+  let sweep = null;            // the dim and spinner while the reader loads (first answer pending)
+  let raf = 0;                 // the overlay's frame while a box is settling
   let tok = null;              // the overlay's colours, read from the stage
   const lockAt = new Map();    // track -> performance.now() when it was first seen confirmed
   const arrived = [];          // log rows added by the answer being handled, animated together
@@ -209,25 +196,26 @@ export function mount(root, params) {
   });
   const overlay = h('canvas', { class: 'live-overlay', 'aria-hidden': 'true' });
   const message = h('div', { class: 'live-message' });
-  // The viewfinder's furniture: corner brackets, the scan line, and the "Live" light.
+  // The viewfinder's one piece of furniture: the "Live" pill while the camera runs.
   const hud = h('div', { class: 'vf', 'aria-hidden': 'true' },
-    h('span', { class: 'vf-scan' }),
-    h('span', { class: 'vf-corners' }, h('i'), h('i'), h('i'), h('i')),
     h('span', { class: 'vf-rec' }, h('span', { class: 'vf-rec-dot' }), 'Live'));
   const stage = h('div', { class: 'live-stage night', 'data-state': 'idle', 'data-reveal': '' }, video, overlay, hud, message);
 
   const readoutCount = h('p', { class: 'readout-count' });
   const readoutBody = h('div', { class: 'readout-body' });
-  const readoutStreak = h('span', { class: 'readout-streak', 'aria-hidden': 'true' });
   const readout = h('section', { class: 'panel live-readout', 'aria-labelledby': 'live-readout-title', 'data-reveal': '' },
-    readoutStreak,
     h('div', { class: 'readout-head' }, h('h2', { id: 'live-readout-title' }, 'In view'), readoutCount),
     readoutBody);
 
   const logCount = h('p', { class: 'log-count' });
   const logList = h('ol', { class: 'log-list', 'aria-labelledby': 'live-log-title' });
-  const logEmpty = h('div', { class: 'log-empty' }, ghostRows(),
-    h('p', null, 'Nothing yet. Each plate the camera confirms appears here with its crop, and is saved to your history.'));
+  const logEmpty = emptyState({
+    title: 'No plates yet',
+    body: 'Each plate the camera confirms appears here with its crop, and is saved to your history.',
+    icon: 'plates',
+    level: 3,
+  });
+  logEmpty.classList.add('log-empty');
   const log = h('section', { class: 'panel live-log', 'aria-labelledby': 'live-log-title', 'data-reveal': '' },
     h('div', { class: 'log-head' }, h('h2', { id: 'live-log-title' }, 'Seen this session'), logCount),
     logEmpty, logList);
@@ -253,8 +241,8 @@ export function mount(root, params) {
     toggle.disabled = !secure; // never disabled mid-start: focus would drop to the page
   }
 
-  // The stage's message is the shared empty state: the night road running on to a camera
-  // sign, or stopped in tail-light red when the camera could not start.
+  // The stage's message is the shared empty state, white on the black viewfinder: the camera
+  // icon, or a cross when the camera could not start.
   function showMessage(kind, title, body) {
     message.replaceChildren(emptyState({
       title,
@@ -311,13 +299,13 @@ export function mount(root, params) {
         text = fps > 0 ? `Reading ${fps.toFixed(1)} frames a second, ${ms} ms each` : `Reading frames, ${ms} ms each`;
       }
     }
-    // reading and loading are live signals: their dots pulse
+    // reading and loading are live signals: their dots get a still halo
     statusDot.className = `dot ${tone}${tone === 'go' || tone === 'xenon' ? ' pulse' : ''}`;
     statusText.textContent = text;
-    stage.dataset.health = tone; // the viewfinder's "Live" light follows it
+    stage.dataset.health = tone; // the viewfinder's "Live" pill follows it
   }
 
-  // The scan sweep plays over the picture while the reader loads (until the first answer).
+  // The picture dims under a spinner while the reader loads (until the first answer).
   function syncSweep() {
     const want = state === 'running' && waiting && !paused && !disposed;
     if (want && !sweep) sweep = scanSweep(stage, { duration: 1400 });
@@ -537,7 +525,7 @@ export function mount(root, params) {
       // wake the paused loop (a pending sleep() just runs early, which is harmless)
       wakeAll();
     } else {
-      stopFrames(); // a lock-on still closing in simply shows settled on the next answer
+      stopFrames(); // a box still settling simply shows settled on the next answer
     }
   }
 
@@ -546,7 +534,7 @@ export function mount(root, params) {
   function handle(data, frame) {
     lastSent = { w: frame.w, h: frame.h };
     inView = Array.isArray(data && data.in_view) ? data.in_view : [];
-    // A plate locks on when its track is first seen confirmed; tracks that left are dropped.
+    // A plate's box settles when its track is first seen confirmed; tracks that left are dropped.
     const now = performance.now();
     const sureTracks = new Set();
     for (const t of inView) {
@@ -596,27 +584,28 @@ export function mount(root, params) {
 
   // ---- overlay ----
 
-  // The overlay's colours, from the stage (a night screen in both themes). Read once each
-  // time the camera starts, never per frame.
+  // The overlay's colours, from the stage (a black camera view in both themes). Read once
+  // each time the camera starts, never per frame.
   function tokens() {
     const cs = getComputedStyle(stage);
     const read = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
-    const stop = read('--beam-stop', '#FF4D6A');
+    const red = read('--box-red', '#FF453A');
     return {
-      sure: read('--beam-amber', '#FFB224'),     // a confirmed plate: sodium amber
-      sureInk: read('--amber-ink', '#1F1400'),
-      scan: read('--beam', '#45D4FF'),           // still reading: xenon, dashed
-      scanInk: read('--beam-core', '#D4F6FF'),
-      scanFill: withAlpha(read('--road', '#0B1026'), 0.8, 'rgb(11 16 38 / .8)'),
-      // the chip's red "unsure" tick: darkened on the amber label, bright on the dark one
-      unsure: darken(stop, 0.5),
-      unsureLit: stop,
-      halo: read('--emboss', 'rgba(0, 0, 0, .55)'), // keeps a box visible on a bright scene
+      sure: read('--box-yellow', '#FFD60A'),    // a confirmed plate: the Camera app's yellow
+      sureInk: read('--box-ink', '#1D1D1F'),
+      scan: 'rgb(255 255 255 / .85)',           // still reading: dashed white
+      scanInk: '#FFFFFF',
+      scanFill: 'rgb(0 0 0 / .6)',
+      // the chip's red "unsure" tick: darkened on the yellow label, bright on the dark one
+      unsure: darken(red, 0.5),
+      unsureLit: red,
+      halo: 'rgb(0 0 0 / .3)',                  // keeps a box visible on a bright scene
+      font: read('--font', 'system-ui, sans-serif'),
     };
   }
 
-  // The overlay redraws on every answer; between answers it animates only while a lock-on
-  // is closing in, and never while the tab is hidden or the camera is off.
+  // The overlay redraws on every answer; between answers it animates only while a box is
+  // settling, and never while the tab is hidden or the camera is off.
   function frames() {
     if (raf || disposed || state !== 'running' || document.hidden || reducedMotion()) return;
     raf = requestAnimationFrame(() => { raf = 0; drawOverlay(); });
@@ -676,14 +665,14 @@ export function mount(root, params) {
     const sx = (vw * fit) / lastSent.w;
     const sy = (vh * fit) / lastSent.h;
     const c = tok || (tok = tokens());
-    const fontPx = cw < 520 ? 11 : 14; // a phone-sized stage gets smaller labels
-    const textH = fontPx + 6;
+    const fontPx = cw < 520 ? 11 : 13; // a phone-sized stage gets smaller labels
+    const textH = fontPx + 7;
     const lh = textH + 4; // and a row for the confidence ticks
-    ctx.font = `600 ${fontPx}px "Barlow Condensed", "Arial Narrow", sans-serif`;
+    ctx.font = `600 ${fontPx}px ${c.font}`;
     ctx.textBaseline = 'middle';
 
     const items = [];
-    let closing = false; // a lock-on still closing in: draw the next frame too
+    let closing = false; // a box still settling: draw the next frame too
     for (const t of inView) {
       if (!Array.isArray(t.box) || t.box.length < 4) continue;
       const sure = !!t.confirmed;
@@ -695,35 +684,28 @@ export function mount(root, params) {
         t, sure, main, elapsed, lock,
         x: ox + t.box[0] * sx, y: oy + t.box[1] * sy,
         w: (t.box[2] - t.box[0]) * sx, h: (t.box[3] - t.box[1]) * sy,
-        line: main ? 4 : sure ? 3 : 1.5, // the bracket weight (a pending box's dashed line)
+        line: main ? 3 : sure ? 2 : 1.5, // the outline's weight (a pending box's dashed line)
       });
     }
 
     // Boxes: pending first, so confirmed ones sit on top. A plate still being read has a
-    // dashed xenon outline, like the chip's "look again" ticks. A confirmed one gets amber
-    // corner brackets that close in from 1.4x (motion.js lockOnAt) over a thin outline;
-    // the readout's plate gets heavier ones.
+    // dashed white outline, like the chip's "look again" ticks. A confirmed one gets the
+    // Camera app's yellow rounded box, settling from 1.06x (motion.js lockOnAt); the
+    // readout's plate gets a heavier one.
     for (const b of [...items].sort((a, z) => Number(a.sure) - Number(z.sure))) {
       if (!b.sure) {
+        const r = Math.min(b.w / 4, b.h / 4, 6);
         ctx.setLineDash([5, 4]);
-        ctx.lineWidth = b.line + 2;
-        ctx.strokeStyle = c.halo;
-        ctx.strokeRect(b.x, b.y, b.w, b.h);
-        ctx.lineWidth = b.line;
-        ctx.strokeStyle = c.scan;
-        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        for (const [lw, color] of [[b.line + 2, c.halo], [b.line, c.scan]]) {
+          ctx.lineWidth = lw;
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(b.x, b.y, b.w, b.h, r); else ctx.rect(b.x, b.y, b.w, b.h);
+          ctx.stroke();
+        }
         ctx.setLineDash([]);
         continue;
       }
-      ctx.save();
-      ctx.globalAlpha = b.lock.alpha;
-      ctx.lineWidth = b.main ? 4 : 3;
-      ctx.strokeStyle = c.halo;
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.lineWidth = b.main ? 2 : 1.25;
-      ctx.strokeStyle = c.sure;
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.restore();
       const pad = b.line / 2 + 2;
       const at = [b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2];
       drawLockBrackets(ctx, ...at, { elapsed: b.elapsed, color: c.halo, lineWidth: b.line + 2 });
@@ -733,7 +715,7 @@ export function mount(root, params) {
     // Labels: the readout's plate first, then confirmed by confidence, then pending. A label
     // goes above its box, else below; if both spots overlap a label already drawn, it is
     // left out (the box stays, and the log and readout carry the text). A confirmed label
-    // pops in on the spring once its brackets have landed.
+    // fades in once its box has settled.
     const rank = b => (b.main ? 2 : b.sure ? 1 : 0);
     const placed = [];
     const hits = r => placed.some(q => r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h);
@@ -761,7 +743,7 @@ export function mount(root, params) {
       }
       ctx.fillStyle = b.sure ? c.sure : c.scanFill;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(spot.x, spot.y, spot.w, spot.h, 4); else ctx.rect(spot.x, spot.y, spot.w, spot.h);
+      if (ctx.roundRect) ctx.roundRect(spot.x, spot.y, spot.w, spot.h, 6); else ctx.rect(spot.x, spot.y, spot.w, spot.h);
       ctx.fill();
       const ink = b.sure ? c.sureInk : c.scanInk;
       ctx.fillStyle = ink;
@@ -794,8 +776,8 @@ export function mount(root, params) {
     const sure = inView.filter(t => t.confirmed).length;
     const reading = inView.length - sure;
 
-    // The count doubles as the overlay's key: an amber box for each plate read, a dashed
-    // xenon one for each still being read.
+    // The count doubles as the overlay's key: a yellow box for each plate read, a dashed
+    // one for each still being read.
     let count = '';
     const parts = [];
     if (state === 'running' && inView.length) {
@@ -813,7 +795,7 @@ export function mount(root, params) {
     if (!top) {
       const text = state !== 'running' ? 'Plates appear here while the camera runs.'
         : reading ? 'A plate shows here once it is confirmed.' : 'No plate in view.';
-      // the plate's outline waits in xenon while one is being read
+      // the plate's outline waits in the accent while one is being read
       const tone = state === 'running' && reading ? 'reading' : 'none';
       const sig = `${tone}|${text}`;
       if (sig !== emptySig) {
@@ -824,7 +806,6 @@ export function mount(root, params) {
         chipEl = null;
         factsEl = null;
         dwellEl = null;
-        readout.classList.remove('has-plate');
         readoutBody.replaceChildren(h('div', { class: 'readout-empty', 'data-tone': tone }, ghostPlate(), h('p', null, text)));
       }
       return;
@@ -885,7 +866,6 @@ export function mount(root, params) {
     if (landed) {
       readoutBody.replaceChildren(chipEl, next);
       factsEl = next;
-      readout.classList.add('has-plate');
       land();
     } else {
       factsEl.replaceWith(next);
@@ -894,22 +874,18 @@ export function mount(root, params) {
     }
   }
 
-  // A new plate lands in the readout: the amber read line streaks across the panel, the
-  // characters flip in left to right with their ticks drawing, a glint crosses the plate,
-  // and the facts and badges follow. About 1.2 s, and every word is already in place.
+  // A new plate lands in the readout: the plate fades in from a slight scale with its ticks
+  // following, then the facts and badges. Well under a second; every word is already there.
   function land() {
     if (reducedMotion()) return;
     const chip = chipEl;
     const facts = factsEl;
-    readoutStreak.animate([{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 1 }],
-      { duration: 620, easing: EASE.out });
-    const seq = sequence(); // the flip, the facts and the badges: one moment
+    const seq = sequence(); // the plate, the facts and the badges: one moment
     flipIn(chip, { stagger: 40, seq });
     const dl = facts.querySelector('dl');
-    if (dl) seq.add(dl, [{ opacity: 0, transform: 'translateX(-8px)' }, { opacity: 1, transform: 'none' }], { at: 180, dur: 360 });
-    popIn(facts.querySelector('.readout-badges'), null, 360, seq);
+    if (dl) seq.add(dl, [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { at: 150, dur: 300 });
+    popIn(facts.querySelector('.readout-badges'), null, 250, seq);
     seq.play();
-    glint(chip, { delay: 520 });
   }
 
   // ---- log ----
