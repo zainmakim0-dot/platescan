@@ -169,12 +169,13 @@ function flipRows(list, mutate) {
 
 /** A live count moving on (the page rolled it up once already): the new number nudges in
  *  from the side it moved to, up for more and down for fewer. One animation, no odometer:
- *  these counts change every few seconds on a busy camera. */
+ *  these counts change every few seconds on a busy camera. It starts at .6 opacity, so a
+ *  changing count never drops below the text contrast rule. */
 function setLive(el, value, prev) {
   el.textContent = Number(value).toLocaleString();
   if (!moving()) return;
   const dy = value > prev ? '35%' : '-35%';
-  sequence().add(el, [{ opacity: 0.3, transform: `translateY(${dy})` }, { opacity: 1, transform: 'none' }], { dur: 300 }).play();
+  sequence().add(el, [{ opacity: 0.6, transform: `translateY(${dy})` }, { opacity: 1, transform: 'none' }], { dur: 300 }).play();
 }
 
 /** A picture fading up when its first frame arrives. */

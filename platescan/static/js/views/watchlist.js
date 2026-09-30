@@ -276,6 +276,7 @@ export function mount(root) {
       const word = rule[field] ? onWord : offWord;
       const changed = text.textContent !== '' && text.textContent !== word;
       text.textContent = word;
+      input.setAttribute('aria-label', name(rule)); // the name starts with the visible word
       if (field === 'active') input.closest('.wl-rule')?.classList.toggle('is-paused', !rule.active);
       if (changed) popText(text);
     };
@@ -333,7 +334,7 @@ export function mount(root) {
           rule.last_hit ? [', last ', h('time', { title: fmtTime(rule.last_hit) }, timeAgo(rule.last_hit))] : null)),
       h('div', { class: 'wl-toggles' },
         toggleCell(rule, 'fuzzy', ['Lookalikes', 'Lookalikes'], r => `Lookalikes for ${shown(r)}`),
-        toggleCell(rule, 'active', ['Watching', 'Paused'], r => `Watching ${shown(r)}`)),
+        toggleCell(rule, 'active', ['Watching', 'Paused'], r => `${r.active ? 'Watching' : 'Paused'} ${shown(r)}`)),
       h('div', { class: 'wl-actions' }, del));
     return row;
   }

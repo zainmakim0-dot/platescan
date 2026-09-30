@@ -641,7 +641,7 @@ export function mount(root, params = {}) {
     const bars = [];
     const hits = [];
     const uidBase = `ov-b${Math.random().toString(36).slice(2, 7)}`;
-    // Columns are the accent at 35%; the bucket still running is the solid accent. A pointed
+    // Columns are the accent at --bar-alpha (74%, 3:1 on the card); the bucket still running is the solid accent. A pointed
     // or focused column deepens (overview.css).
     const cols = [];
     buckets.forEach((b, i) => {

@@ -71,7 +71,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
-  scroll-margin-top: calc(88px + var(--banner-space, 0px));
+  scroll-margin-top: calc(var(--top-h) + 12px + var(--banner-space, 0px));
 }
 .v-settings .s-intro {
   display: grid;

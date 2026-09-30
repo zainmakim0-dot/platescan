@@ -256,7 +256,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em; 
    changes. Only the body and the big surfaces fade (not every element: that is slow);
    everything else follows at once. Off under reduced motion. ---- */
 .theme-fade :is(body, .rail, .top, .tabs, .panel, .rows, .table-wrap, .card, .dialog, .sheet, .toast, .alert-banner) {
-  transition: background-color .4s ease, color .3s ease, border-color .4s ease, box-shadow .4s ease;
+  transition: background-color .4s var(--ease), color var(--dur) var(--ease), border-color .4s var(--ease), box-shadow .4s var(--ease);
 }
 
 /* ---- layout: phone first (tab bar), the sidebar at 900px ---- */
