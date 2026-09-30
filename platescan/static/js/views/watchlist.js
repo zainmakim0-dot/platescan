@@ -266,10 +266,10 @@ export function mount(root) {
 
   /** A labelled switch in a rule's row. `words` gives the caption for on and off (the same
    *  word twice for a caption that only names the switch). */
-  function toggleCell(rule, field, [onWord, offWord], name) {
+  function toggleCell(rule, field, [onWord, offWord], name) { // name(rule): the switch's accessible name
     const text = h('span', { class: 'wl-toggle-text', 'aria-hidden': 'true' });
     const input = guard(h('input', {
-      type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': `${name} for ${shown(rule)}`,
+      type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': name(rule),
       'data-focus': `${field}-${rule.id}`,
     }));
     const setText = () => {
@@ -332,8 +332,8 @@ export function mount(root) {
           hits ? h('span', { class: 'wl-hits' }, hitsText(hits)) : h('span', { class: 'wl-hits' }, 'No hits yet'),
           rule.last_hit ? [', last ', h('time', { title: fmtTime(rule.last_hit) }, timeAgo(rule.last_hit))] : null)),
       h('div', { class: 'wl-toggles' },
-        toggleCell(rule, 'fuzzy', ['Lookalikes', 'Lookalikes'], 'Lookalike reads'),
-        toggleCell(rule, 'active', ['Watching', 'Paused'], 'Active')),
+        toggleCell(rule, 'fuzzy', ['Lookalikes', 'Lookalikes'], r => `Lookalikes for ${shown(r)}`),
+        toggleCell(rule, 'active', ['Watching', 'Paused'], r => `Watching ${shown(r)}`)),
       h('div', { class: 'wl-actions' }, del));
     return row;
   }

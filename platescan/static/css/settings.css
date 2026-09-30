@@ -87,6 +87,7 @@
 .v-settings .s-box + .s-box,
 .v-settings .s-foot + .s-box,
 .v-settings .s-error + .s-box { margin-top: 16px; }
+.v-settings .s-box-title h3 { font: inherit; color: inherit; }
 .v-settings .s-box-title {
   display: flex;
   flex-wrap: wrap;
@@ -371,7 +372,9 @@
   letter-spacing: -.01em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+  text-decoration: none;
 }
+.v-settings .s-url-link:hover { text-decoration: underline; }
 .v-settings .s-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 6px; }
 /* a code, not a read: no confidence marks */
 .v-settings .s-code-chip .tick { visibility: hidden; }

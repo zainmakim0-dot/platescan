@@ -355,9 +355,9 @@ export function mount(root) {
 
   /** A box of rows, as in System Settings: an optional title above it, the rows on an inset
    *  grouped card, and an optional footer under it. */
-  function box(rows, { title = null, titleId = null, foot = null, className = null, attrs = {} } = {}) {
+  function box(rows, { title = null, titleId = null, aside = null, foot = null, className = null, attrs = {} } = {}) {
     return h('div', { class: 's-box' },
-      title ? h('h3', { class: 's-box-title', id: titleId }, title) : null,
+      title ? h('div', { class: 's-box-title' }, h('h3', { id: titleId }, title), aside) : null,
       h('div', { class: ['s-panel', className], ...attrs }, rows),
       foot ? h('p', { class: 's-foot' }, foot) : null);
   }
@@ -465,7 +465,7 @@ export function mount(root) {
 
   const recognition = group('recognition', 'scan', 'Recognition', 'How plates are read and written.',
     box([regionsList], {
-      title: [h('span', null, 'Home regions'), regionsSaved], titleId: regionsTitleId,
+      title: 'Home regions', titleId: regionsTitleId, aside: regionsSaved,
       attrs: { role: 'group', 'aria-labelledby': regionsTitleId },
     }),
     regionsError,
@@ -478,9 +478,9 @@ export function mount(root) {
             h('div', { class: 's-range-scale', 'aria-hidden': 'true' }, h('span', null, '30%'), h('span', null, '90%'))),
           confOut),
         confError),
-      attrs.el,
     ]),
-    confHint);
+    confHint,
+    box([attrs.el]));
 
   // ---- camera visits -----------------------------------------------------------------
   const minutes = s => { const m = s / 60; return String(Math.round(m * 100) / 100); };
@@ -552,7 +552,7 @@ export function mount(root) {
     }));
   }
 
-  const deleteBtn = h('button', { type: 'button', class: 'btn danger', 'aria-label': 'Delete all history' }, 'Delete…');
+  const deleteBtn = h('button', { type: 'button', class: 'btn danger' }, 'Delete all history…');
   deleteBtn.addEventListener('click', confirmDeleteAll);
 
   function confirmDeleteAll() {
@@ -640,7 +640,7 @@ export function mount(root) {
   });
   const hookSaved = savedSlot();
   const hookError = errorLine();
-  const hookHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'platescan posts each alert here as JSON. Leave it empty to turn it off.');
+  const hookHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'platescan posts each alert here as JSON. Leave it empty to turn the webhook off.');
   describe(hookInput, hookHint.id, hookError.id);
   let hookCommitted = '';
   // The server's own rule (http or https, with a host), checked here first so a typo
@@ -830,7 +830,7 @@ export function mount(root) {
         ? h('div', { class: 's-code' }, codeChip(code), copyButton(code, 'the access code', { label: 'Copy code' }))
         : h('p', { class: 's-error' }, 'No access code is set. Restart platescan to make one.')));
     const rows = [
-      h('div', { class: ['s-row', 'is-block', 's-phone', qr ? null : 'no-qr'] },
+      h('div', { class: ['s-row', 's-phone', qr ? null : 'no-qr'] },
         qr ? h('div', { class: 's-qr' }, qr) : null,
         h('ol', { class: 's-steps' }, steps)),
     ];

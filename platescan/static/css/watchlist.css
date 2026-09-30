@@ -101,7 +101,7 @@
 }
 .v-watchlist .wl-plate-input[aria-invalid="true"],
 .v-watchlist .wl-plate-input[aria-invalid="true"]:focus-visible {
-  box-shadow: inset 0 0 0 2px #D70015, var(--shadow-sm);
+  box-shadow: inset 0 0 0 2px var(--red-fill), var(--shadow-sm); /* #D70015 in both themes: the plate face does not change */
 }
 .v-watchlist .field .error:empty { display: none; }
 .v-watchlist .wl-add-foot { display: grid; gap: 8px; }
