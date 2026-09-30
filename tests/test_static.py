@@ -2,7 +2,8 @@
 
 The served-route checks (SPA routes returning index.html, /static/* mounted) belong with
 the JSON API's tests; these guard the files themselves: the shell's references, every
-module the router loads, the vendored fonts, and the no-HTML-strings rule.
+module the router loads, the vendored plate font, the design tokens, and the no-HTML-strings
+rule.
 """
 import re
 from pathlib import Path
@@ -50,8 +51,9 @@ def test_motion_exports_the_helpers():
 
 
 def test_fonts_are_vendored_with_licence():
+    # The Apple look sets everything in the system font; only the plate face keeps its font.
     fonts = sorted(p.name for p in (STATIC / "fonts").glob("*.woff2"))
-    assert len(fonts) >= 4, fonts
+    assert fonts == ["barlow-condensed-700.woff2"], fonts
     for p in (STATIC / "fonts").glob("*.woff2"):
         assert p.read_bytes()[:4] == b"wOF2", p.name
     assert "SIL Open Font License" in (STATIC / "fonts" / "OFL.txt").read_text()
@@ -79,11 +81,22 @@ def _declarations(css: str, selector: str) -> list[str]:
     return [d.strip() for d in body.split(";") if d.strip()]
 
 
-def test_daylight_tokens_match_in_both_blocks():
-    # Daylight is defined twice (the system preference, and the toggle's data-theme); they
-    # must never drift apart.
+def test_dark_tokens_match_in_both_blocks():
+    # Dark is defined twice (the system preference, and the toggle's data-theme with the
+    # .night scope); they must never drift apart.
     css = (STATIC / "app.css").read_text()
-    assert _declarations(css, ':root:not([data-theme="dark"])') == _declarations(css, ':root[data-theme="light"]')
+    a = _declarations(css, ':root:not([data-theme="light"])')
+    assert a and a == _declarations(css, ':root[data-theme="dark"], .night')
+
+
+def test_shell_has_no_night_drive_layers():
+    html = (STATIC / "index.html").read_text()
+    css = (STATIC / "app.css").read_text()
+    for gone in ("atmos", "glow-", "nav-lane", "tabs-lane"):
+        assert gone not in html, gone
+    for gone in (".atmos", ".glow", ".nav-lane", ".tabs-lane", "alert-beacon", "feTurbulence", "streak", "drift-"):
+        assert gone not in css, gone
+    assert "alert-beacon" not in (STATIC / "js" / "app.js").read_text()
 
 
 def _contrast_script():
@@ -101,39 +114,28 @@ def test_colour_contrast_meets_targets(capsys):
 
 
 def test_contrast_check_reads_every_colour_from_the_css(capsys):
-    # The derived colours (mixes, glows, badges, the banner's tone, the danger fill) are read
-    # from app.css, not mirrored by hand: drift in any of them fails the gate.
+    # The tokens and the colours built from them (badge mixes, button fills, the banner's
+    # icon square, the row tint) are read from app.css, not mirrored by hand: drift in any of
+    # them fails the gate.
     mod = _contrast_script()
     css = (STATIC / "app.css").read_text()
     for old, new, reported in (
-        ("--dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));",
-         "--dusk-text: color-mix(in srgb, var(--dusk) 100%, var(--ink));", "night --dusk-text:"),
-        ("background: color-mix(in srgb, var(--tone) 16%, transparent);",
-         "background: color-mix(in srgb, var(--tone) 60%, transparent);", "badge text on stop badge:"),
-        ("--glow-xenon: 13%;", "--glow-xenon: 70%;", "road under xenon glow"),
-        ("--stop-fill: color-mix(in srgb, var(--stop) 76%, #000);",
-         "--stop-fill: color-mix(in srgb, var(--stop) 88%, #000);", "night white label on --stop-fill"),
-        # the daylight possible-match banner drawn in the bright amber fill: 1.7:1
-        (".alert-banner.is-possible { --alert-tone: var(--amber);",
-         ".alert-banner.is-possible { --alert-tone: var(--amber-fill);", "daylight alert banner border, possible match"),
-        # the daylight current-hour column, too pale to see on a white panel
-        ("\n  --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));",
-         "\n  --amber-bar: color-mix(in srgb, var(--amber-fill) 70%, var(--amber));", "daylight --amber-bar (amber data marks):"),
+        # the plugin's secondary text: 3.6:1 on white
+        ("--text-2: #6E6E73;", "--text-2: #86868B;", "light --text-2:"),
+        # the spec's first outline value: 1.7:1
+        ("--control-line: rgba(0, 0, 0, .42);", "--control-line: rgba(0, 0, 0, .22);", "light --control-line"),
+        ("background: color-mix(in srgb, var(--tone) 12%, transparent);",
+         "background: color-mix(in srgb, var(--tone) 60%, transparent);", "badge text on .badge.stop:"),
+        # white on the dark theme's bright blue: 3.0:1
+        ("--accent-fill: #0071E3;", "--accent-fill: #2997FF;", "white on .btn.primary:"),
+        (".alert-banner.is-possible { --alert-fill: #C93400;", ".alert-banner.is-possible { --alert-fill: var(--orange);",
+         "light alert banner icon, possible match"),
+        # (the dark block the toggle and .night read; the media block must equal it, above)
+        ("\n  --accent-tint: rgba(41, 151, 255, .12);", "\n  --accent-tint: rgba(41, 151, 255, .3);", "dark --accent-text:"),
     ):
         assert css.count(old) == 1, old
         assert mod.main([], css=css.replace(old, new)) == 1, new
         assert reported in capsys.readouterr().out, new
-
-
-# Every colour token the night theme sets, base and derived: a .night part of the page (Live's
-# viewfinder) must get all of them, or it mixes night colours with daylight ones.
-NIGHT_TOKENS = (
-    "road", "road-2", "road-3", "line", "ink", "fog", "amber", "amber-fill", "amber-ink", "go", "stop", "xenon",
-    "dusk", "plate", "plate-ink", "amber-text", "go-text", "stop-text", "xenon-text", "dusk-text", "line-strong",
-    "stop-fill", "amber-bar", "amber-core", "glow-amber", "glow-xenon", "glow-dusk", "hi", "scrim", "emboss",
-    "plate-drop", "shadow-dialog", "shadow-float", "beam", "beam-core", "beam-go", "beam-amber", "beam-stop",
-    "beam-ink", "tint", "fog-raised", "glass", "glass-3", "glass-bar",
-)
 
 
 def _rule_bodies(css: str) -> list[tuple[list[str], str]]:
@@ -141,23 +143,31 @@ def _rule_bodies(css: str) -> list[tuple[list[str], str]]:
     return [([x.strip() for x in sel.split(",")], body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
 
 
+# The Night drive names every page used; Tasks 2-4 move the pages to the new tokens and Task 5
+# removes these. Until then each must still be defined, on :root and on .night.
+ALIASES = (
+    "road", "road-2", "road-3", "line", "line-strong", "ink", "fog", "fog-raised", "tint", "amber", "amber-fill",
+    "amber-text", "amber-ink", "amber-bar", "amber-core", "go", "go-text", "stop", "stop-text", "stop-fill", "xenon",
+    "xenon-text", "dusk", "dusk-text", "beam", "beam-core", "beam-go", "beam-amber", "beam-stop", "beam-ink", "glass",
+    "glass-3", "glass-bar", "hi", "emboss", "glow-amber", "glow-xenon", "glow-dusk", "grain", "plate-drop",
+    "shadow-dialog", "shadow-float",
+)
+
+
 def test_night_scope_is_shared():
+    # A .night part of the page (Live's viewfinder) stays dark in both themes: it must get
+    # every colour the dark theme sets, and every colour built from them must be worked out
+    # again inside it (a custom property is computed where it is declared).
     css = (STATIC / "app.css").read_text()
-    night = [body for sels, body in _rule_bodies(css) if sorted(sels) == [".night", ":root"]]
-    assert len(night) == 1, "app.css needs one `:root, .night { ... }` block with the night colours"
-    declared = set(re.findall(r"--([a-z0-9-]+)\s*:", night[0]))
-    assert set(NIGHT_TOKENS) <= declared, sorted(set(NIGHT_TOKENS) - declared)
-    # Both daylight blocks (the system preference, inside @media (prefers-color-scheme: light),
-    # and the toggle's data-theme) reach :root only, so a .night part keeps its night values;
-    # and every token either of them changes is one the night scope sets again.
-    daylight = (':root:not([data-theme="dark"])', ':root[data-theme="light"]')
-    blocks = [(sels, body) for sels, body in _rule_bodies(css) if any(d in sels for d in daylight)]
-    assert len(blocks) == 2, [sels for sels, _ in blocks]
-    for sels, body in blocks:
-        assert not any(".night" in x for x in sels), sels
-        changed = set(re.findall(r"--([a-z0-9-]+)\s*:", body))
-        assert changed and changed <= declared, (sels, sorted(changed - declared))
-    for sels, _ in _rule_bodies(css):
+    bodies = _rule_bodies(css)
+    light = [body for sels, body in bodies if sels == [":root"] and "--bg:" in body]
+    dark = [body for sels, body in bodies if sels == [':root[data-theme="dark"]', ".night"]]
+    built = [body for sels, body in bodies if sels == [":root", ".night"]]
+    assert len(light) == 1 and len(dark) == 1 and len(built) == 1
+    names = lambda body: set(re.findall(r"--([a-z0-9-]+)\s*:", body))  # noqa: E731
+    assert names(light[0]) == names(dark[0]), sorted(names(light[0]) ^ names(dark[0]))
+    assert set(ALIASES) <= names(built[0]), sorted(set(ALIASES) - names(built[0]))
+    for sels, _ in bodies:
         if any("light" in x for x in sels):
             assert not any(".night" in x for x in sels), sels
 
@@ -177,4 +187,4 @@ def test_pulse_bumps_take_over_instead_of_stacking():
     src = (STATIC / "js" / "motion.js").read_text()
     body = src[src.index("export function pulse("):src.index("export function headlight(")]
     assert "bump.id = BUMP" in body and "a.id !== BUMP" in body and "a.cancel()" in body
-    assert ":scope > .pulse-ring" in body  # one ring at a time too
+    assert ":scope > .pulse-tint" in body  # one tint at a time too

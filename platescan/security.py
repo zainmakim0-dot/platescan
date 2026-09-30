@@ -39,7 +39,7 @@ MAX_ADDRESSES = 4096  # distinct addresses tracked at once; a new one beyond thi
 PRUNE_EVERY = 30.0  # seconds between sweeps of quiet addresses (1 s while the table is full)
 MAX_LOGIN_BODY = 4096
 OPEN_PATHS = {"/login", "/favicon.ico"}
-OPEN_PREFIXES = ("/static/",)  # the login page's icon and fonts; nothing in it is private
+OPEN_PREFIXES = ("/static/",)  # the login page's icon and font; nothing in it is private
 # A request carrying one of these came through a proxy, so its TCP peer says nothing about
 # who sent it: a loopback peer then gets no exemption.
 FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
@@ -342,110 +342,71 @@ def safe_next(target: str) -> str:
     return target
 
 
-# The sign-in page's look: the app's "Night drive" (static/app.css), self-contained. It uses
-# only the vendored fonts and icon under /static/ (open before sign-in); no script, no CDN.
-# The colours are app.css's own values (tests/test_security.py checks they stay the same), so
-# scripts/check_contrast.py's ratios hold here too.
+# The sign-in page's look: the app's Apple look (static/app.css), self-contained. It follows
+# the Mac's light or dark setting and uses only the vendored plate font and the icon under
+# /static/ (open before sign-in); no script, no CDN. The colours are app.css's own values
+# (tests/test_security.py checks they stay the same), so scripts/check_contrast.py's ratios
+# hold here too. The access code is typed onto a plate, the app's hero object.
 LOGIN_CSS = """
-@font-face{font-family:"Barlow";src:url("/static/fonts/barlow-400.woff2") format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Barlow";src:url("/static/fonts/barlow-500.woff2") format("woff2");font-weight:500;font-display:swap}
 @font-face{font-family:"Barlow Condensed";src:url("/static/fonts/barlow-condensed-700.woff2") format("woff2");font-weight:700;font-display:swap}
-:root{color-scheme:dark;--road:#0B1026;--road-2:#131A3A;--road-3:#1B2450;--line:#2A3566;--ink:#E9EDFB;--fog:#9AA6CF;
---amber:#FFB224;--amber-fill:#FFB224;--amber-ink:#1F1400;--stop:#FF4D6A;--xenon:#45D4FF;--dusk:#8B6CFF;
---plate:#F4F0E2;--plate-ink:#1F3B8F;
---stop-text:color-mix(in srgb,var(--stop) 90%,var(--ink));--line-strong:color-mix(in srgb,var(--fog) 58%,var(--line));
---glow-amber:14%;--glow-xenon:13%;--glow-dusk:9%;--grain:.04;--hi:rgba(255,255,255,.07);
---plate-drop:0 3px 10px -3px rgba(0,0,0,.7);--shadow-dialog:0 28px 70px -12px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.03);
---glass:color-mix(in srgb,var(--road-2) 88%,transparent);
---font-body:"Barlow","Helvetica Neue",Arial,system-ui,sans-serif;
---font-display:"Barlow Condensed","Arial Narrow","Helvetica Neue",sans-serif;
---ease-out:cubic-bezier(.2,.8,.2,1)}
-@media (prefers-color-scheme:light){:root{color-scheme:light;--road:#F3F5FC;--road-2:#FFFFFF;--road-3:#F6F7FE;--line:#DCE1F2;
---ink:#0F1533;--fog:#505A80;--amber:#9A5B00;--stop:#C8233F;--xenon:#006FA8;--dusk:#5B3FD6;
---stop-text:color-mix(in srgb,var(--stop) 92%,var(--ink));--line-strong:color-mix(in srgb,var(--fog) 72%,var(--line));
---glow-amber:7%;--glow-xenon:6%;--glow-dusk:5%;--grain:.05;--hi:rgba(255,255,255,.95);
---plate-drop:0 2px 6px -2px rgba(15,21,51,.3);--shadow-dialog:0 28px 70px -16px rgba(15,21,51,.35)}}
+:root{color-scheme:light;--bg:#FFFFFF;--surface:#F5F5F7;--text:#1D1D1F;--text-2:#6E6E73;--accent:#0071E3;
+--red:#FF3B30;--red-text:#D70015;--control-line:rgba(0,0,0,.42);
+--shadow-sm:0 1px 3px rgba(0,0,0,.08);--shadow-md:0 4px 12px rgba(0,0,0,.08);
+--accent-fill:#0071E3;--plate:#F4F0E2;--plate-ink:#1F3B8F;
+--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;
+--font-plate:"Barlow Condensed","Arial Narrow","Helvetica Neue",sans-serif;--ease:cubic-bezier(.25,.1,.25,1)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000000;--surface:#1C1C1E;--text:#F5F5F7;--text-2:#A1A1A6;
+--accent:#2997FF;--red:#FF453A;--red-text:#FF7B73;--control-line:rgba(255,255,255,.36);
+--shadow-sm:0 1px 3px rgba(0,0,0,.3);--shadow-md:0 4px 12px rgba(0,0,0,.4)}}
 *,*::before,*::after{box-sizing:border-box}
-html{background:var(--road)}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:16px;
-color:var(--ink);font:15px/1.5 var(--font-body);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
-/* the night road behind: streetlight bottom left, headlights top right, dusk between; still */
-body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
-radial-gradient(70vmax 70vmax at 0 100%,color-mix(in srgb,var(--amber-fill) var(--glow-amber),transparent),
-color-mix(in srgb,var(--amber-fill) calc(var(--glow-amber)*.62),transparent) 28%,
-color-mix(in srgb,var(--amber-fill) calc(var(--glow-amber)*.26),transparent) 56%,transparent),
-radial-gradient(64vmax 64vmax at 100% 0,color-mix(in srgb,var(--xenon) var(--glow-xenon),transparent),
-color-mix(in srgb,var(--xenon) calc(var(--glow-xenon)*.62),transparent) 28%,
-color-mix(in srgb,var(--xenon) calc(var(--glow-xenon)*.26),transparent) 56%,transparent),
-radial-gradient(52vmax 38vmax at 50% 46%,color-mix(in srgb,var(--dusk) var(--glow-dusk),transparent),
-color-mix(in srgb,var(--dusk) calc(var(--glow-dusk)*.5),transparent) 45%,transparent)}
-body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:var(--grain);
-background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
-form{position:relative;width:min(400px,100%);display:grid;gap:16px;padding:28px 28px 30px;border:1px solid var(--line);
-border-radius:18px;background:radial-gradient(60% 40% at 0 100%,color-mix(in srgb,var(--amber-fill) 9%,transparent),transparent),var(--glass);
-background-clip:padding-box;box-shadow:var(--shadow-dialog),inset 0 1px 0 var(--hi);animation:rise .42s var(--ease-out) both}
-/* streetlight in the card's bottom corner (under the button only: no text sits on it), and an
-   amber light trail along its foot, like the Overview hero's */
-form::after{content:"";position:absolute;left:18px;right:18px;bottom:-1px;height:2px;border-radius:2px;pointer-events:none;
-background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--amber-fill) 22%,transparent) 30%,color-mix(in srgb,var(--amber-fill) 85%,transparent) 82%,transparent);
-box-shadow:0 0 14px 1px color-mix(in srgb,var(--amber-fill) 40%,transparent);transform-origin:0 50%;animation:streak .9s .2s var(--ease-out) both}
-.brand{display:flex;align-items:center;gap:10px;margin:0 0 4px;color:var(--ink);font:700 22px/1 var(--font-display);letter-spacing:.015em}
-.brand img{width:26px;height:26px;filter:drop-shadow(0 2px 6px color-mix(in srgb,var(--amber-fill) 35%,transparent))}
-h1{position:relative;margin:0;padding-bottom:10px;font:700 30px/1.1 var(--font-display);letter-spacing:.01em}
-/* the amber streak under the title, like every page's */
-h1::after{content:"";position:absolute;left:1px;bottom:0;width:56px;height:3px;border-radius:2px;
-background:linear-gradient(90deg,var(--amber-fill),color-mix(in srgb,var(--amber-fill) 0%,transparent));
-box-shadow:0 0 10px color-mix(in srgb,var(--amber-fill) 55%,transparent);transform-origin:0 50%;
-animation:streak .7s .12s var(--ease-out) both}
-p{margin:0;color:var(--fog)}
-.err{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;font-weight:500;
-background:color-mix(in srgb,var(--stop) 16%,transparent);color:color-mix(in srgb,var(--stop) 70%,var(--ink));
-box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--stop) 22%,transparent)}
-.err::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--stop);
-box-shadow:0 0 8px color-mix(in srgb,var(--stop) 70%,transparent)}
-/* the access code is typed onto a plate; its rivets sit well inside the plate's rim, clear of
-   the rim ring and the focus outline around it */
-.plate{position:relative;display:block;margin-top:4px}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:var(--bg);
+color:var(--text);font:400 15px/1.47 var(--font);letter-spacing:-.01em;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+form{width:min(360px,100%);display:grid;justify-items:center;gap:12px;text-align:center;animation:rise .3s var(--ease) both}
+.brand{display:grid;justify-items:center;gap:14px;margin:0 0 6px;color:var(--text-2);font-size:15px;font-weight:500}
+.brand img{width:64px;height:64px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.18))}
+h1{margin:0;font-size:28px;font-weight:700;line-height:1.14;letter-spacing:-.02em}
+p{margin:0;color:var(--text-2)}
+.err{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;font-weight:500;text-align:left;
+background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red-text)}
+.err::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--red)}
+/* the plate the code is typed onto; its rivets sit inside the rim, clear of the focus ring */
+.plate{position:relative;display:block;width:100%;margin-top:14px}
 .plate::before,.plate::after{content:"";position:absolute;top:10px;width:5px;height:5px;border-radius:50%;z-index:1;pointer-events:none;
 background:radial-gradient(circle at 35% 30%,#ffffff 0 18%,#b7b09a 55%,#7a7461 100%)}
 .plate::before{left:24%}.plate::after{right:24%}
-.code{display:block;width:100%;margin:0;padding:16px 8px 12px;border:0;border-radius:10px;
-font:700 34px/1.1 var(--font-display);letter-spacing:.16em;text-transform:uppercase;text-align:center;color:var(--plate-ink);
-background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,0) 38%,rgba(0,0,0,0) 70%,rgba(31,59,143,.06)),var(--plate);
-box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--plate-ink) 26%,var(--plate)),inset 0 -1px 0 2px rgba(31,59,143,.06),var(--plate-drop)}
+.code{display:block;width:100%;margin:0;padding:18px 8px 14px;border:0;border-radius:10px;
+font:700 34px/1.1 var(--font-plate);letter-spacing:.16em;text-transform:uppercase;text-align:center;color:var(--plate-ink);
+background:var(--plate);box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--plate-ink) 22%,var(--plate)),var(--shadow-md);
+transition:box-shadow .15s var(--ease)}
 .code::placeholder{color:color-mix(in srgb,var(--plate-ink) 75%,var(--plate));opacity:1}
-button{position:relative;margin-top:4px;padding:14px;border:1px solid color-mix(in srgb,var(--amber-fill) 70%,#000);border-radius:10px;
-font:700 18px/1 var(--font-display);letter-spacing:.04em;color:var(--amber-ink);cursor:pointer;
-background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.06) 48%,rgba(0,0,0,0) 52%,rgba(120,60,0,.1)),var(--amber-fill);
-box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 1px 2px rgba(0,0,0,.25),0 8px 24px -10px color-mix(in srgb,var(--amber-fill) 80%,transparent);
-transition:transform .16s var(--ease-out)}
-button:hover{transform:translateY(-1px)}
+/* focus: an accent outline around the plate, on the page (3:1 in both themes) */
+.code:focus{outline:2px solid var(--accent);outline-offset:3px}
+button{width:100%;min-height:44px;margin-top:8px;padding:0 16px;border:0;border-radius:8px;background:var(--accent-fill);color:#fff;
+font:500 17px/1 var(--font);letter-spacing:-.01em;cursor:pointer;transition:background-color .15s var(--ease),transform .15s var(--ease)}
+button:hover{background:color-mix(in srgb,#000 9%,var(--accent-fill))}
 button:active{transform:scale(.98)}
-/* the amber outline is the keyboard focus; the xenon halo on the plate is only light */
-:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-.code:focus{outline:2px solid var(--amber);outline-offset:3px;
-box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--plate-ink) 26%,var(--plate)),var(--plate-drop),0 0 0 7px color-mix(in srgb,var(--xenon) 16%,transparent),0 0 26px 2px color-mix(in srgb,var(--xenon) 24%,transparent)}
-@keyframes rise{from{opacity:0;transform:translateY(10px)}}
-@keyframes streak{from{opacity:0;transform:scaleX(0)}35%{opacity:1}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-@media (max-width:420px){form{padding:24px 20px 26px}.code{font-size:30px;letter-spacing:.12em}}
+@media (max-width:420px){.code{font-size:30px;letter-spacing:.12em}h1{font-size:26px}}
 """
 
 
 def login_page(error: str | None = None, next_path: str = "/", status_code: int = 200) -> HTMLResponse:
-    """The sign-in page: self-contained apart from the app's vendored fonts and icon.
+    """The sign-in page: self-contained apart from the app's vendored plate font and icon.
 
     Referrer policy same-origin, not no-referrer: no-referrer makes the browser send the form's
     POST with `Origin: null`, which the CSRF check (server.SameOriginWrites) refuses as another
     site, so nobody could sign in. same-origin still sends no referrer to any other site."""
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
 <meta name="referrer" content="same-origin">
 <title>Enter access code · platescan</title><link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <style>{LOGIN_CSS}</style></head><body>
 <form method="post" action="/login">
-<p class="brand"><img src="/static/favicon.svg" alt="" width="26" height="26">platescan</p>
+<p class="brand"><img src="/static/favicon.svg" alt="" width="64" height="64">platescan</p>
 <h1>Enter the access code</h1>
 <p>It is shown on the Mac running platescan: in the window where it started, and under Settings.</p>{err}
 <span class="plate"><input class="code" name="code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"

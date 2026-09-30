@@ -1,21 +1,23 @@
-"""Check the web app's colour contrast: every text token and control outline, both themes.
+"""Check the web app's colour contrast: every text token, badge and control outline, both themes.
 
 usage: uv run python scripts/check_contrast.py [--markdown]
 
-Everything is read from platescan/static/app.css: the base tokens (the night block in
-":root, .night", the daylight block in :root[data-theme="light"]), the derived colours (the
-*-text mixes, --line-strong, --amber-bar, --glass, --glass-3, --stop-fill, the --beam tones
-laid over photos), the atmosphere glows (.glow-*), the badge
-mixes (.badge), the alert banner's tones (.alert-banner, .alert-icon) and the solid danger
-button (.btn.primary.danger). A small evaluator understands the CSS these use: hex, rgb(a),
-transparent, var() and color-mix(in srgb, ...), mixed in gamma-encoded sRGB with
-premultiplied alpha, as browsers do. So a change to any of them in the CSS is checked
-here; nothing is mirrored by hand.
+Everything is read from platescan/static/app.css: the light tokens (every `:root` block),
+the dark ones (`:root[data-theme="dark"], .night`), the colours built from them, the badge
+mixes (.badge and its tones), the button fills (.btn.primary, .btn.primary.danger and their
+hover mixes, the secondary .btn), the alert count (.count) and the alert banner's icon
+square (.alert-banner, .alert-banner.is-possible). A small evaluator understands the CSS
+these use: hex, rgb(a), transparent, var() and color-mix(in srgb, ...), mixed in
+gamma-encoded sRGB with premultiplied alpha, as browsers do. So a change to any of them in
+the CSS is checked here; nothing is mirrored by hand.
 
-Surfaces checked: --road, --road-2, --road-3 (the spec's requirement), plus the worst case
-the page can produce: the page base under the brightest point of each atmosphere glow, and
-glass panels (--glass) and raised glass (--glass-3) over those. Text needs 4.5:1; control
-outlines, amber data marks (--amber-bar), the focus ring, the alert banner's border and bell
+Surfaces: --bg, --surface, --elevated and --elevated-2, plus what the page puts on them:
+the hover --fill and the row --accent-tint on the cards and the page (lists sit on cards,
+never on the bare --surface), and the translucent materials (the sidebar, the header, the
+tab bar) over the page; the sidebar's hover and --selected grey carry only --text and the
+accent icons. Text needs
+4.5:1 (--text-3 only 3:1: it is kept for text of 17 px or more and non-essential hints);
+control outlines, the focus ring, the sidebar's accent icons and the alert banner's icon
 need 3:1. Exits 1 when a required pair falls short.
 """
 from __future__ import annotations
@@ -28,11 +30,6 @@ CSS = Path(__file__).resolve().parent.parent / "platescan" / "static" / "app.css
 
 RGB = tuple[float, float, float]
 RGBA = tuple[float, float, float, float]
-
-# A button's label sits in the middle: its glyph tops were measured at 34.7% of the height
-# or lower (.btn 38.8%, .btn.sm 34.7%, both at 37.8% or lower on coarse pointers). A top
-# highlight gradient is checked a little higher, at 30%, where it is stronger.
-LABEL_TOP = 0.30
 
 
 def hex_rgb(h: str) -> RGB:
@@ -211,100 +208,74 @@ class Env:
         return c[:3]  # type: ignore[return-value]
 
 
-def gradient_alpha_white(text: str, y: float) -> float:
-    """The alpha of a white linear-gradient(180deg, rgba(255,255,255,a0), ... stop%) at height
-    fraction `y`. Stops without a position get 0% (first) and 100% (last)."""
-    m = re.fullmatch(r"linear-gradient\((.*)\)", text.strip(), re.S)
-    if not m:
-        raise ValueError(f"not a linear-gradient: {text}")
-    args = split_top(m.group(1))
-    if args[0].endswith("deg") or args[0].startswith("to "):
-        args = args[1:]
-    stops = []
-    for i, arg in enumerate(args):
-        pieces = split_top(arg, " ")
-        pos = float(pieces[-1][:-1]) / 100 if len(pieces) > 1 and pieces[-1].endswith("%") else None
-        col = Env({}).color(" ".join(pieces[:-1]) if pos is not None else arg)
-        if col[:3] != (1.0, 1.0, 1.0) and col[3] > 0:
-            raise ValueError(f"only a white highlight is supported: {arg}")
-        if pos is None:
-            pos = 0.0 if i == 0 else 1.0  # (the only unpositioned stops here are the first and last)
-        stops.append((pos, col[3]))
-    if y <= stops[0][0]:
-        return stops[0][1]
-    for (p0, a0), (p1, a1) in zip(stops, stops[1:]):
-        if p0 <= y <= p1:
-            return a0 + (a1 - a0) * ((y - p0) / (p1 - p0) if p1 > p0 else 1)
-    return stops[-1][1]
-
-
 def themes(css: str | None = None) -> dict[str, dict]:
     css = CSS.read_text() if css is None else css
-    night = tokens(rules(css, ":root"))
-    day = {**night, **tokens(rules(css, ':root[data-theme="light"]'))}
+    light = tokens(rules(css, ":root"))
+    dark = {**light, **tokens(rules(css, ':root[data-theme="dark"]'))}
     badge = rules(css, ".badge")
+    tones = {k: {**badge, **rules(css, f".badge.{k}")} for k in ("go", "amber", "stop", "xenon", "fog")}
+    btn = rules(css, ".btn")
+    btn_hover = rules(css, ".btn:hover")
+    primary = rules(css, ".btn.primary")
+    primary_hover = rules(css, ".btn.primary:hover")
+    danger = rules(css, ".btn.primary.danger")
+    danger_hover = rules(css, ".btn.primary.danger:hover")
+    count = rules(css, ".count")
     banner = rules(css, ".alert-banner")
     possible = {**banner, **rules(css, ".alert-banner.is-possible")}
-    icon = rules(css, ".alert-icon")
-    red_icon = rules(css, ".alert-banner:not(.is-possible) .alert-icon")
-    danger = rules(css, ".btn.primary.danger")
+    alert_icon = rules(css, ".alert-icon")
     out = {}
-    for name, props in (("night", night), ("daylight", day)):
+    for name, props in (("light", light), ("dark", dark)):
         env = Env(props)
-        c = {k: env.opaque(f"var(--{k})") for k in ("road", "road-2", "road-3", "line", "ink", "fog", "amber", "amber-fill",
-                                                   "amber-ink", "go", "stop", "xenon", "dusk", "plate", "plate-ink")}
-        text = {k: env.opaque(f"var(--{k}-text)") for k in ("amber", "go", "stop", "xenon", "dusk")}
-        glass, glass3 = env.color("var(--glass)"), env.color("var(--glass-3)")
-        # the brightest point of each glow: the radial gradient's first stop
-        glows = {}
-        for g in ("amber", "xenon", "dusk"):
-            bg = rules(css, f".glow-{g}")["background"]
-            first = split_top(re.fullmatch(r"radial-gradient\((.*)\)", bg, re.S).group(1))[1]
-            glows[g] = env.color(re.sub(r"\s+0%$", "", first))
-        bases = {"road": c["road"], **{f"road under {g} glow": over(col, c["road"]) for g, col in glows.items()}}
-        extra = {}
-        for k, v in bases.items():
-            extra[f"glass panel over {k}"] = over(glass, v)
-            extra[f"raised glass over {k}"] = over(glass3, v)
-        solid = {"road": c["road"], "road-2": c["road-2"], "road-3": c["road-3"]}
-        worst = {**bases, "road-2": c["road-2"], "road-3": c["road-3"], **extra}
+        op = lambda k: env.opaque(f"var(--{k})")  # noqa: E731
+        solid = {k: op(k) for k in ("bg", "surface", "elevated", "elevated-2")}
+        # what the page lays on those surfaces
+        layered = {}
+        for s_name, s_col in solid.items():
+            if s_name == "surface":  # lists sit on cards, never on the bare --surface
+                continue
+            layered[f"hover --fill on --{s_name}"] = over(env.color("var(--fill)"), s_col)
+            layered[f"--accent-tint row on --{s_name}"] = over(env.color("var(--accent-tint)"), s_col)
+        sidebar = over(env.color("var(--material-surface)"), solid["bg"])
+        layered["sidebar material"] = sidebar
+        selected = over(env.color("var(--selected)"), sidebar)
+        sidebar_hover = over(env.color("var(--fill)"), sidebar)
+        for s_name in ("bg", "elevated"):
+            layered[f"header material over --{s_name}"] = over(env.color("var(--material)"), solid[s_name])
+        surfaces = {**solid, **layered}
+        text = {k: op(k) for k in ("text", "text-2", "text-3", "accent-text", "green-text", "orange-text", "red-text")}
         badges = {}
-        for k in ("amber", "go", "stop", "xenon", "dusk", "fog"):
-            benv = env.with_(tone=f"var(--{k})")
-            badges[k] = (benv.opaque(badge["color"]), benv.color(badge["background"]))
-        # the alert banner is raised glass over whatever the page shows under it
-        under = {**solid, **worst}
-        banner_surf = {f"banner over {n}": over(env.color(banner["background"]), s) for n, s in under.items()}
+        for k, decls in tones.items():
+            benv = env.with_(tone=decls["--tone"], tone_text=decls["--tone-text"])
+            badges[k] = (benv.opaque(decls["color"]), benv.color(decls["background"]))
+        fills = {
+            "white on .btn.primary": (env.opaque(primary["color"]), {
+                "fill": env.opaque(primary["background"]), "hover": env.opaque(primary_hover["background"])}),
+            "white on .btn.primary.danger": (env.opaque(danger["color"]), {
+                "fill": env.opaque(danger["background"]), "hover": env.opaque(danger_hover["background"])}),
+            "white on .count (the alert count)": (env.opaque(count["color"]), {"fill": env.opaque(count["background"])}),
+            "accent text on .btn (secondary)": (env.opaque(btn["color"]), {
+                "fill": env.opaque(btn["background"]), "hover": env.opaque(btn_hover["background"])}),
+            "--plate-ink on --plate (plate chip)": (op("plate-ink"), {"--plate": op("plate")}),
+        }
+        for k in ("box-yellow", "box-green", "box-orange", "box-red"):
+            fills.setdefault("--box-ink on a box's label (over a photo)", (op("box-ink"), {}))[1][f"--{k}"] = op(k)
         alerts = {}
-        for kind, decls, bell_decl in (("alert", banner, red_icon), ("possible match", possible, {})):
-            aenv = env.with_(**{"alert-tone": decls["--alert-tone"], "alert-glow": decls["--alert-glow"]})
-            tone = aenv.opaque("var(--alert-tone)")
-            bell = aenv.opaque(bell_decl.get("color", icon["color"]))
-            disc = aenv.color(icon["background"])
-            # the border is outside the glass (background-clip: padding-box): it meets the
-            # banner's glass on one side and the page on the other
-            alerts[kind] = {"border": tone, "bell": bell, "surf": {**banner_surf, **under},
-                            "disc": {n: over(disc, s) for n, s in banner_surf.items()}}
-        # the solid danger button: its label on the fill, and on the fill under the top
-        # highlight where the highlight meets the label
-        layers = split_top(danger["background"])
-        fill = env.opaque(layers[-1])
-        hi = gradient_alpha_white(layers[0], LABEL_TOP) if len(layers) > 1 else 0.0
-        danger_btn = {"label": env.opaque(danger["color"]),
-                      "surf": {"--stop-fill": fill,
-                               f"--stop-fill under the highlight at {LABEL_TOP:.0%}": over((1.0, 1.0, 1.0, hi), fill)}}
-        # colours laid over photos: the same in both themes; a box's number tag is --beam-ink
-        # on the box's tone
-        beams = {k: env.opaque(f"var(--{k})") for k in ("beam", "beam-go", "beam-amber", "beam-stop")}
-        out[name] = {"c": c, "text": text, "line_strong": env.opaque("var(--line-strong)"),
-                     "amber_bar": env.opaque("var(--amber-bar)"), "beam_ink": env.opaque("var(--beam-ink)"),
-                     "beams": beams, "solid": solid, "worst": worst, "badges": badges, "alerts": alerts,
-                     "danger": danger_btn}
+        for kind, decls in (("alert", banner), ("possible match", possible)):
+            aenv = env.with_(alert_fill=decls["--alert-fill"])
+            alerts[kind] = (aenv.opaque(alert_icon["color"]), aenv.opaque(alert_icon["background"]))
+        out[name] = {"solid": solid, "surfaces": surfaces, "text": text, "badges": badges, "fills": fills,
+                     "alerts": alerts, "accent": op("accent"), "sidebar_selected": selected, "sidebar_hover": sidebar_hover,
+                     "control_line": {n: over(env.color("var(--control-line)"), c) for n, c in solid.items()},
+                     "hairline": {n: over(env.color("var(--hairline)"), c) for n, c in solid.items()}}
     return out
 
 
 def fmt(r: float | None) -> str:
     return "-" if r is None else f"{r:.2f}"
+
+
+SOLID = ("bg", "surface", "elevated", "elevated-2")
 
 
 def main(argv: list[str] | None = None, css: str | None = None) -> int:
@@ -313,50 +284,43 @@ def main(argv: list[str] | None = None, css: str | None = None) -> int:
     failures = []
     rows = []
 
-    def check(theme: str, label: str, fg: RGB, surfaces: dict[str, RGB], need: float):
-        solid = [ratio(fg, surfaces[k]) if k in surfaces else None for k in ("road", "road-2", "road-3")]
-        worst_name, worst = min(((n, ratio(fg, s)) for n, s in surfaces.items()), key=lambda x: x[1])
+    def check(theme: str, label: str, fg: RGB | dict, surfaces: dict[str, RGB], need: float):
+        """fg is a colour, or {surface name: colour} when the colour itself depends on the
+        surface (a translucent outline composited on it)."""
+        pair = lambda n: ratio(fg[n] if isinstance(fg, dict) else fg, surfaces[n])  # noqa: E731
+        solid = [pair(k) if k in surfaces else None for k in SOLID]
+        worst_name, worst = min(((n, pair(n)) for n in surfaces), key=lambda x: x[1])
         ok = worst >= need
         if not ok:
             failures.append(f"{theme} {label}: {worst:.2f} on {worst_name} (needs {need})")
         rows.append((theme, label, *solid, worst, worst_name, need, ok))
 
     for theme, t in themes(css).items():
-        c, text = t["c"], t["text"]
-        surf = {**t["solid"], **t["worst"]}
-        for k in ("ink", "fog"):
-            check(theme, f"--{k}", c[k], surf, 4.5)
-        for k in ("amber", "go", "stop", "xenon", "dusk"):
-            if theme == "night" and k == "dusk":
-                # 4.02 on --road-3: dusk text always uses --dusk-text
-                check(theme, "--dusk (raw; not used for text)", c[k], t["solid"], 0)
-            else:
-                check(theme, f"--{k} (raw token)", c[k], t["solid"], 4.5)
-            check(theme, f"--{k}-text", text[k], surf, 4.5)
+        surf = t["surfaces"]
+        for k, col in t["text"].items():
+            check(theme, f"--{k}", col, surf, 3.0 if k == "text-3" else 4.5)
         for k, (fg, bg) in t["badges"].items():
-            check(theme, f"badge text on {k} badge", fg, {n: over(bg, s) for n, s in surf.items()}, 4.5)
-        check(theme, "--line-strong (control outlines)", t["line_strong"], surf, 3.0)
-        check(theme, "--amber-bar (amber data marks)", t["amber_bar"], surf, 3.0)
-        check(theme, "--amber focus ring", c["amber"], surf, 3.0)
-        check(theme, "--line (decorative borders)", c["line"], t["solid"], 0)
-        check(theme, "--amber-ink on --amber-fill (primary button)", c["amber-ink"], {"--amber-fill": c["amber-fill"]}, 4.5)
-        d = t["danger"]
-        check(theme, "white label on --stop-fill (solid danger button)", d["label"], d["surf"], 4.5)
-        check(theme, "--plate-ink on --plate (plate chip)", c["plate-ink"], {"--plate": c["plate"]}, 4.5)
-        check(theme, "--beam-ink on a box's tag (over a photo)", t["beam_ink"], {f"--{k}": v for k, v in t["beams"].items()}, 4.5)
-        for kind, a in t["alerts"].items():
-            check(theme, f"alert banner border, {kind} (--alert-tone)", a["border"], a["surf"], 3.0)
-            check(theme, f"alert banner bell, {kind}, on its disc", a["bell"], a["disc"], 3.0)
+            check(theme, f"badge text on .badge.{k}", fg, {n: over(bg, s) for n, s in t["solid"].items()}, 4.5)
+        for label, (fg, fills) in t["fills"].items():
+            check(theme, label, fg, fills, 4.5)
+        for kind, (fg, bg) in t["alerts"].items():
+            check(theme, f"alert banner icon, {kind}, on its square", fg, {"square": bg}, 3.0)
+        check(theme, "--accent (focus ring, focused field outline)", t["accent"], t["solid"], 3.0)
+        check(theme, "--text on the sidebar's --selected and hover", t["text"]["text"],
+              {"sidebar --selected": t["sidebar_selected"], "sidebar hover": t["sidebar_hover"]}, 4.5)
+        check(theme, "--accent icon on the sidebar's --selected", t["accent"], {"sidebar --selected": t["sidebar_selected"]}, 3.0)
+        check(theme, "--control-line (outlines of fields, switches)", t["control_line"], t["solid"], 3.0)
+        check(theme, "--hairline (decorative dividers)", t["hairline"], t["solid"], 0)
 
     if md:
-        print("| Theme | Pair | on --road | on --road-2 | on --road-3 | Worst case | Where | Needs |")
-        print("|---|---|---|---|---|---|---|---|")
-        for theme, label, r1, r2, r3, worst, where, need, ok in rows:
+        print("| Theme | Pair | on --bg | on --surface | on --elevated | on --elevated-2 | Worst case | Where | Needs |")
+        print("|---|---|---|---|---|---|---|---|---|")
+        for theme, label, r1, r2, r3, r4, worst, where, need, ok in rows:
             needs = f"{need}:1" if need else "none"
-            print(f"| {theme} | {label} | {fmt(r1)} | {fmt(r2)} | {fmt(r3)} | {worst:.2f}{'' if ok else ' FAIL'} | {where} | {needs} |")
+            print(f"| {theme} | {label} | {fmt(r1)} | {fmt(r2)} | {fmt(r3)} | {fmt(r4)} | {worst:.2f}{'' if ok else ' FAIL'} | {where} | {needs} |")
     else:
-        for theme, label, r1, r2, r3, worst, where, need, ok in rows:
-            print(f"{'ok  ' if ok else 'FAIL'} {theme:8} {label:52} {fmt(r1):>5} {fmt(r2):>5} {fmt(r3):>5}  worst {worst:5.2f} ({where})")
+        for theme, label, r1, r2, r3, r4, worst, where, need, ok in rows:
+            print(f"{'ok  ' if ok else 'FAIL'} {theme:5} {label:48} {fmt(r1):>5} {fmt(r2):>5} {fmt(r3):>5} {fmt(r4):>5}  worst {worst:5.2f} ({where})")
     if failures:
         print("\n".join(["", "Short of the target:", *failures]))
         return 1

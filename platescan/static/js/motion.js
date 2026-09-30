@@ -1,17 +1,18 @@
-// Night drive motion: the helpers every view animates with. Colour comes from road light
-// and motion from what the camera does, so each helper stands for one act: something
-// arriving (reveal), a number settling (countUp), a plate being read (flipIn, glint), the
-// reader at work (scanSweep, lockOn), attention (pulse, headlight) and moving between pages
-// (routeTransition, slideIndicator, segPill), a switch flipped (springSwitch).
-// readSequence strings them into "the read"; sequence() is how any moment is played.
+// Motion for the Apple look: restrained. Motion only answers something that happened, and
+// then briefly: something arriving (reveal), a number settling (countUp), a plate read
+// landing (flipIn), the reader at work (scanSweep, lockOn), a nudge toward something new
+// (pulse, headlight), and moving between pages (routeTransition, segPill). The Apple ease
+// everywhere; the spring only for switches and small confirmations. 150 / 300 / 500 ms.
+// readSequence strings the helpers into "the read"; sequence() is how any moment is played.
 //
 // Rules every helper keeps:
 // - Data is never delayed. The text is in the DOM before a helper runs; a helper only
 //   changes how it is presented while it arrives.
 // - Only transform, opacity, filter and clip are animated, so nothing shifts the layout.
 // - Under prefers-reduced-motion: reduce, every helper shows the final state at once and
-//   resolves straight away; nothing loops.
-// - Loops (scanSweep, and the CSS loops through html.is-hidden) pause while the tab is hidden.
+//   resolves straight away; nothing moves.
+// - Loops (scanSweep's spinner, and CSS loops through html.is-hidden) pause while the tab
+//   is hidden.
 // - Keyframes are explicit, first and last, and the parts of one moment start together (a
 //   sequence()), so Chromium runs them on the compositor: see sequence() below.
 //
@@ -24,14 +25,15 @@ const RM = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motio
  *  the system setting applies to the next animation. */
 export const reducedMotion = () => RM.matches;
 
-/** The motion tokens, mirrored from app.css (--ease-out, --ease-spring, --t-*). */
+/** The motion tokens, mirrored from app.css (--ease, --spring, --dur-*). `out` is the Apple
+ *  ease (the default for everything); `spring` only for switches and small confirmations. */
 export const EASE = {
-  out: 'cubic-bezier(.2,.8,.2,1)',
+  out: 'cubic-bezier(.25,.1,.25,1)',
   spring: 'cubic-bezier(.34,1.56,.64,1)',
-  inOut: 'cubic-bezier(.45,0,.55,1)',
-  settle: 'cubic-bezier(.3,1.18,.5,1)', // a spring with a small overshoot, for things inside a frame
+  inOut: 'cubic-bezier(.42,0,.58,1)',
+  settle: 'cubic-bezier(.25,.1,.25,1)', // was a small overshoot; now the Apple ease too
 };
-export const DUR = { fast: 160, base: 260, slow: 480, hero: 900 };
+export const DUR = { fast: 150, base: 300, slow: 500, hero: 500 };
 
 const canAnimate = el => Boolean(el) && typeof el.animate === 'function';
 const settle = anim => (anim ? anim.finished.then(() => undefined, () => undefined) : Promise.resolve());
@@ -63,8 +65,7 @@ function sweepLoops() {
 
 function syncHidden() {
   const off = document.hidden;
-  // CSS loops (atmosphere drift, status pulses, the alert beacon, empty-state lanes) pause
-  // through this class; WAAPI loops are paused one by one.
+  // CSS loops (a .spinner.spin) pause through this class; WAAPI loops are paused one by one.
   document.documentElement.classList.toggle('is-hidden', off);
   sweepLoops();
   for (const a of loops.keys()) {
@@ -211,23 +212,23 @@ function restOf(el, id) {
 
 const revealed = new WeakSet();
 const REVEAL = {
-  rise: { from: { opacity: 0, transform: 'translateY(10px)' }, easing: EASE.out },
-  pop: { from: { opacity: 0, transform: 'scale(.6)' }, easing: EASE.spring, dur: 340 },
-  fade: { from: { opacity: 0 }, easing: EASE.out },
+  rise: { from: { opacity: 0, transform: 'translateY(8px)' } },
+  pop: { from: { opacity: 0, transform: 'scale(.92)' }, dur: 250 },
+  fade: { from: { opacity: 0 } },
 };
 
 /** One element's entrance in a sequence: rise (default), pop or fade (its data-reveal). */
-function addReveal(seq, el, { at = 0, duration = 420, kind } = {}) {
+function addReveal(seq, el, { at = 0, duration = 300, kind } = {}) {
   const k = REVEAL[kind || el.dataset.reveal] ? kind || el.dataset.reveal : 'rise';
-  const { from, easing, dur } = REVEAL[k];
+  const { from, dur } = REVEAL[k];
   const rest = restOf(el, 'reveal');
   const to = k === 'fade' ? { opacity: rest.opacity } : rest;
-  seq.add(el, [from, to], { at, dur: dur || duration, easing, id: 'reveal' });
+  seq.add(el, [from, to], { at, dur: dur || duration, easing: EASE.out, id: 'reveal' });
 }
 
-/** A badge (or any small thing) pops in on the spring, in a sequence. */
+/** A badge (or any small thing) settles in: a fade and a slight scale, in a sequence. */
 function addPop(seq, el, at) {
-  seq.add(el, [{ opacity: 0, transform: 'scale(.6)' }, restOf(el, 'pop')], { at, dur: 320, easing: EASE.spring, id: 'pop' });
+  seq.add(el, [{ opacity: 0, transform: 'scale(.92)' }, restOf(el, 'pop')], { at, dur: 250, easing: EASE.out, id: 'pop' });
 }
 
 function targetsOf(root, selector) {
@@ -241,17 +242,17 @@ function targetsOf(root, selector) {
   return out;
 }
 
-/** Elements rise 10 px and fade in, one after another. `root` is an element (it and its
- *  descendants matching `selector` animate) or a list of elements. `data-reveal="pop"` pops
- *  with the spring instead (badges), `data-reveal="fade"` only fades. An element animates
- *  once: run reveal again after inserting rows and only the new ones arrive
- *  ({again: true} replays them all). The stagger stops growing after `max` elements, so a
- *  long list never takes long. `{seq}` adds the entrances to a caller's sequence() instead
- *  of playing them (the caller plays it; `delay` is then the time within it).
+/** Elements fade in rising 8 px, 300 ms, 30 ms apart. `root` is an element (it and its
+ *  descendants matching `selector` animate) or a list of elements. `data-reveal="pop"`
+ *  settles in with a slight scale instead (badges), `data-reveal="fade"` only fades. An
+ *  element animates once: run reveal again after inserting rows and only the new ones
+ *  arrive ({again: true} replays them all). The stagger stops growing after `max` elements,
+ *  so a long list never takes long. `{seq}` adds the entrances to a caller's sequence()
+ *  instead of playing them (the caller plays it; `delay` is then the time within it).
  *    reveal(view)                                  // every [data-reveal] in the view
  *    reveal(newRows, null)                         // these rows themselves
- *    reveal(tbody, 'tr', {stagger: 30})            */
-export function reveal(root, selector = '[data-reveal]', { stagger = 45, delay = 0, duration = 420, max = 12, again = false, seq } = {}) {
+ *    reveal(tbody, 'tr', {stagger: 20})            */
+export function reveal(root, selector = '[data-reveal]', { stagger = 30, delay = 0, duration = 300, max = 12, again = false, seq } = {}) {
   const els = targetsOf(root, selector).filter(el => again || !revealed.has(el));
   for (const el of els) revealed.add(el);
   if (!els.length || reducedMotion()) return seq ? seq.finished : Promise.resolve();
@@ -260,22 +261,22 @@ export function reveal(root, selector = '[data-reveal]', { stagger = 45, delay =
   return seq ? s.finished : s.play();
 }
 
-// ---- countUp: an odometer -------------------------------------------------------------------
+// ---- countUp: digits settle into place ----------------------------------------------------
 
 const counting = new WeakMap(); // el -> finish(apply)
 const isDigit = ch => ch >= '0' && ch <= '9';
 
-/** A number rolls into place like an odometer: each digit is a strip of numerals that
- *  slides (transform only) to its value, the right-hand digits spinning further. The
- *  element's box has its final width from the first frame, and its final text replaces the
- *  odometer when it stops. Screen readers get the final value at once (a visually hidden
- *  copy, and aria-label while it rolls). While it rolls, the element's textContent and
- *  innerText are the wheels (every numeral on them): code and tests that read the number
- *  mid-roll read aria-label, or await the promise first.
+/** A number counts to its value on arrival, as SwiftUI's numeric text transition does: each
+ *  digit slides (transform only) from where it was to its new value, the shortest way, in
+ *  600 ms with the Apple ease. Plain digits: no extra turns. The element's box has its final
+ *  width from the first frame, and its final text replaces the moving digits when they stop.
+ *  Screen readers get the final value at once (a visually hidden copy, and aria-label while
+ *  it moves). While it moves, the element's textContent and innerText are the digit strips:
+ *  code and tests that read the number mid-count read aria-label, or await the promise.
  *    countUp(el, 1284)                                  // "1,284"
- *    countUp(el, 0.9, {format: v => pct(v)})            // "90%": only the digits roll
+ *    countUp(el, 0.9, {format: v => pct(v)})            // "90%": only the digits move
  *    countUp(el, n, {from: previous})                   // a live count moving on */
-export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } = {}) {
+export function countUp(el, to, { from = 0, duration = 600, format, delay = 0 } = {}) {
   if (!el) return Promise.resolve();
   const fmt = typeof format === 'function' ? format : n => Number(n).toLocaleString();
   const finalText = String(fmt(to));
@@ -286,8 +287,6 @@ export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } 
   const startDigits = [...String(fmt(from))].filter(isDigit);
   const chars = [...finalText];
   const up = !(Number(to) < Number(from));
-  const delta = Math.abs(Number(to) - Number(from));
-  const known = Number.isFinite(delta);
   let right = chars.filter(isDigit).length; // digits from here to the right, this one included
   const odo = hidden(span('odo'));
   const anims = [];
@@ -298,10 +297,7 @@ export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } 
     const end = Number(ch);
     const si = startDigits.length - 1 - right;
     const start = si >= 0 ? Number(startDigits[si]) : 0;
-    const d = up ? (end - start + 10) % 10 : (start - end + 10) % 10;
-    // How far this wheel turns: the real distance in its unit, at most two extra turns.
-    const units = known ? Math.floor(delta / 10 ** right) : d + 10;
-    const travel = d + 10 * Math.min(2, Math.max(0, Math.floor((units - d) / 10)));
+    const travel = up ? (end - start + 10) % 10 : (start - end + 10) % 10;
     if (!travel) { odo.append(span('odo-digit', ch)); continue; }
     const strip = span('odo-strip');
     const first = up ? start : end;
@@ -337,115 +333,66 @@ export function countUp(el, to, { from = 0, duration = 900, format, delay = 0 } 
   return settleAll(anims).then(() => finish(true));
 }
 
-// ---- flipIn: a split-flap read --------------------------------------------------------------
+// ---- flipIn: a plate read lands -------------------------------------------------------------
 
-/** The plate's characters flip in left to right like a split-flap board: a blank card
- *  drops, then the character lands on it. Then the confidence ticks draw in, lane-line
- *  style (scaleX from the left). The chip's text is already there; only its presentation
- *  moves. `{glint: true}` ends with a glint (the plate detail hero). `{seq}` joins a
- *  caller's sequence() so the flip starts with the rest of that moment (a row sliding in,
- *  its badges popping); the caller plays it, and `delay` is the time within it.
+/** A plate read lands: the chip fades in with a slight scale (.97 -> 1, 300 ms), then its
+ *  confidence ticks fade in. The name is the Night drive's (it was a split-flap); the
+ *  signature and promise are unchanged. `stagger` spaces the ticks (at most 20 ms apart),
+ *  `ticks: false` leaves them still, `glint` is accepted and ignored. `{seq}` joins a
+ *  caller's sequence() so the chip lands with the rest of that moment; the caller plays
+ *  it, and `delay` is the time within it.
  *    flipIn(plateChip({display: 'AXJL-595', chars}))            // after inserting it
- *    flipIn(chip, {delay: 200, stagger: 40})                    */
-export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: shine = false, seq } = {}) {
+ *    flipIn(chip, {delay: 120})                                 */
+export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: _shine = false, seq } = {}) {
   if (!chip || reducedMotion() || !canAnimate(chip)) return seq ? seq.finished : Promise.resolve();
   const s = seq || sequence();
-  const landed = addFlip(s, chip, { at: delay, stagger, ticks });
-  const done = seq ? s.finished : s.play();
-  if (!shine) return done;
-  // the light catches the plate as its last characters settle, so a hero flip and its
-  // glint end within about 1.2 s
-  return Promise.all([done, glint(chip, { delay: Math.max(0, landed - 160) })]).then(() => undefined);
+  addFlip(s, chip, { at: delay, stagger, ticks });
+  return seq ? s.finished : s.play();
 }
 
-const FLIP_MS = 300; // one character: the card drops, then the glyph lands on it
+const LAND_MS = 300; // the chip's fade and settle
 
-/** The split-flap flip of one chip, added to `seq` from `at` ms. For each character a blank
- *  card with a hinge drops (linear), then the glyph lands on it (each keyframe segment
- *  eased, so the card has landed before the character shows); separators fade in. Then
- *  the ticks draw, `min(28, stagger / 2)` ms apart. Returns when the last glyph has landed
- *  (ms into the sequence). The cards go once the sequence ends. */
+/** A chip landing, added to `seq` from `at` ms: the chip fades in from .97, then the ticks
+ *  fade in. Returns when the chip has landed (ms into the sequence). */
 function addFlip(seq, chip, { at = 0, stagger = 55, ticks = true } = {}) {
-  if (seq.started) return at; // too late to join: no cards that nothing would take away
-  for (const old of chip.querySelectorAll('.plate-text > .flip-card')) old.remove(); // a flip cut short
-  const glyphs = [...chip.querySelectorAll('.plate-text > span')];
-  const fs = parseFloat(getComputedStyle(chip).fontSize) || 28;
-  const p = `perspective(${Math.round(fs * 7)}px)`;
-  const cards = [];
-  let i = 0;
-  for (const g of glyphs) {
-    const t = at + i * stagger;
-    if (g.classList.contains('sep')) {
-      seq.add(g, [{ opacity: 0 }, { opacity: 1 }], { at: t, dur: 140, easing: 'linear' });
-      continue;
-    }
-    i += 1;
-    const card = hidden(span('flip-card'));
-    card.style.gridArea = `1 / ${g.style.gridColumnStart || i}`;
-    g.before(card);
-    cards.push(card);
-    seq.add(card, [
-      { transform: `${p} rotateX(-90deg)`, opacity: 1 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.38 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 0.55 },
-      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 0.8 },
-      { transform: `${p} rotateX(0deg)`, opacity: 0, offset: 1 },
-    ], { at: t, dur: FLIP_MS, easing: 'linear', fill: 'forwards' });
-    seq.add(g, [
-      { transform: `${p} rotateX(-95deg)`, opacity: 0 },
-      { transform: `${p} rotateX(-95deg)`, opacity: 0, offset: 0.42 },
-      { transform: `${p} rotateX(10deg)`, opacity: 1, offset: 0.82 },
-      { transform: `${p} rotateX(0deg)`, opacity: 1, offset: 1 },
-    ], { at: t, dur: FLIP_MS, easing: EASE.out });
-  }
-  const landed = at + Math.max(0, i - 1) * stagger + FLIP_MS * 0.8;
+  if (seq.started) return at;
+  const rest = restOf(chip, 'land');
+  const base = rest.transform === 'none' ? '' : `${rest.transform} `;
+  seq.add(chip, [{ opacity: 0, transform: `${base}scale(.97)` }, rest], { at, dur: LAND_MS, easing: EASE.out, id: 'land' });
   if (ticks) {
-    const tickStep = Math.min(28, stagger / 2); // the ticks keep pace with a tighter flip
+    const step = Math.min(20, stagger / 3);
     chip.querySelectorAll('.tick').forEach((tk, k) => {
-      seq.add(tk, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { at: landed - 120 + k * tickStep, dur: 200 });
+      seq.add(tk, [{ opacity: 0 }, { opacity: 1 }], { at: at + 160 + k * step, dur: 200, easing: EASE.out });
     });
   }
-  if (cards.length) seq.then(() => { for (const c of cards) c.remove(); });
-  return landed;
+  return at + LAND_MS;
 }
 
-// ---- glint: retroreflective sheen ------------------------------------------------------------
+// ---- glint ------------------------------------------------------------------------------------
 
-/** One light sweep across a plate chip, like headlights catching retroreflective sheeting.
- *  Hover and keyboard focus play it through CSS alone; call glint() for a read that lands.
- *  Works on any element with rounded corners (it adds a .plate-sheen layer when missing). */
-export function glint(el, { delay = 0 } = {}) {
-  if (!el || reducedMotion()) return Promise.resolve();
-  let sheen = el.querySelector(':scope > .plate-sheen');
-  if (!sheen) {
-    sheen = hidden(span('plate-sheen'));
-    if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
-    el.append(sheen);
-  }
-  return new Promise(resolve => {
-    setTimeout(() => {
-      sheen.classList.remove('run');
-      void sheen.offsetWidth; // restart the CSS animation
-      sheen.classList.add('run');
-      setTimeout(() => { sheen.classList.remove('run'); resolve(); }, 820);
-    }, delay);
-  });
+/** Kept for the views that call it: the Apple look has no sheen, so it does nothing and
+ *  resolves at once. */
+export function glint(_el, _opts = {}) {
+  return Promise.resolve();
 }
 
 // ---- scanSweep: the reader at work -----------------------------------------------------------
 
-/** A xenon scan line with a soft trailing glow sweeps down over an image or video box, and
- *  keeps sweeping until stop(). Use it while the server reads. The container becomes
- *  position: relative if it was static. Under reduced motion the box gets a still xenon
- *  tint and edge instead.
+/** While the server reads: the photo or video box dims, and a native-looking activity
+ *  spinner turns over "Reading plates…" until stop(), which fades it out (200 ms) and
+ *  removes it. The container becomes position: relative if it was static. Under reduced
+ *  motion: the same dim and text, and a still spinner.
  *    const sweep = scanSweep(photoBox);
- *    try { result = await upload(...) } finally { await sweep.stop(); }  */
-export function scanSweep(container, { duration = 1500 } = {}) {
+ *    try { result = await upload(...) } finally { await sweep.stop(); }
+ *  `duration` is accepted and ignored. If the container (or the layer) is removed without
+ *  stop(), the spinner's loop ends by itself within about a second. */
+export function scanSweep(container, _opts = {}) {
   const noop = { el: null, stop: () => Promise.resolve() };
   if (!container) return noop;
   const layer = hidden(span('scan-sweep'));
-  const line = span('scan-line');
-  layer.append(line);
+  const spinner = span('spinner');
+  for (let k = 0; k < 8; k++) spinner.append(document.createElement('i'));
+  layer.append(spinner, span('scan-label', 'Reading plates…'));
   const restorePosition = getComputedStyle(container).position === 'static';
   if (restorePosition) container.style.position = 'relative';
   container.append(layer);
@@ -457,15 +404,11 @@ export function scanSweep(container, { duration = 1500 } = {}) {
     layer.remove();
     if (restorePosition) container.style.position = '';
   };
-  if (reducedMotion() || !canAnimate(line)) {
-    layer.classList.add('is-still');
-  } else {
+  if (!reducedMotion() && canAnimate(spinner)) {
     layer.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DUR.fast, easing: EASE.out });
-    // The line box is 30% of the container: -100% is just above it, 334% just below.
-    // A container removed without stop() ends the loop by itself (within about a second).
-    anim = loop(line.animate(
-      [{ transform: 'translateY(-100%)' }, { transform: 'translateY(334%)' }],
-      { duration, iterations: Infinity, easing: EASE.inOut }),
+    // eight spokes, turning a spoke at a time, as the macOS activity indicator
+    anim = loop(spinner.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+      { duration: 800, iterations: Infinity, easing: 'steps(8, end)' }),
     { alive: () => layer.isConnected, end: () => { stopping = stopping || Promise.resolve(); teardown(); } });
   }
 
@@ -479,39 +422,30 @@ export function scanSweep(container, { duration = 1500 } = {}) {
   return { el: layer, stop };
 }
 
-// ---- lockOn: boxes lock onto plates ----------------------------------------------------------
+// ---- lockOn: a detection box settles onto a plate ------------------------------------------
 
-/** A detection box locks on: its corner brackets close in from 1.4x to the box, then the
- *  box's number (`.box-num` or `[data-box-num]` inside it) pops with the spring. The
- *  brackets stay as the box's corners (colour: --lock-color, default xenon). The box
- *  should be positioned (absolute over the photo); a static one becomes relative.
- *    boxes.sort(byLeft).forEach((b, i) => lockOn(b, {delay: i * 70}));
+/** A detection box (a rounded rectangle, drawn by the view) settles onto its plate: it fades
+ *  in from 1.06x to its place (250 ms), then the box's number (`.box-num` or
+ *  `[data-box-num]` inside it) fades in. No corner brackets. The box should be positioned
+ *  (absolute over the photo).
+ *    boxes.sort(byLeft).forEach((b, i) => lockOn(b, {delay: i * 40}));
  *  Several boxes are cheaper as one moment: pass the same sequence() as `{seq}` to each
  *  (then play it). For a <canvas> overlay, see lockOnAt() and drawLockBrackets(). */
 export function lockOn(boxEl, { delay = 0, number = '.box-num, [data-box-num]', seq } = {}) {
-  if (!boxEl) return seq ? seq.finished : Promise.resolve();
-  let lock = boxEl.querySelector(':scope > .lock');
-  if (!lock) {
-    lock = hidden(span('lock'));
-    for (let k = 0; k < 4; k++) lock.append(document.createElement('i'));
-    if (getComputedStyle(boxEl).position === 'static') boxEl.style.position = 'relative';
-    boxEl.append(lock);
-  }
-  if (reducedMotion() || !canAnimate(lock)) return seq ? seq.finished : Promise.resolve();
+  if (!boxEl || reducedMotion() || !canAnimate(boxEl)) return seq ? seq.finished : Promise.resolve();
   const s = seq || sequence();
-  addLock(s, boxEl, lock, { at: delay, number });
+  addLock(s, boxEl, { at: delay, number });
   return seq ? s.finished : s.play();
 }
 
-function addLock(seq, boxEl, lock, { at = 0, number = '.box-num, [data-box-num]' } = {}) {
-  seq.add(boxEl, [{ opacity: 0 }, { opacity: restOf(boxEl).opacity }], { at, dur: 120, easing: 'linear' });
-  seq.add(lock, [
-    { transform: 'scale(1.4)', opacity: 0 },
-    { opacity: 1, offset: 0.35 },
-    { transform: 'scale(1)', opacity: 1 },
-  ], { at, dur: 320 });
+const LOCK_MS = 250;
+
+function addLock(seq, boxEl, { at = 0, number = '.box-num, [data-box-num]' } = {}) {
+  const rest = restOf(boxEl, 'lock');
+  const base = rest.transform === 'none' ? '' : `${rest.transform} `;
+  seq.add(boxEl, [{ opacity: 0, transform: `${base}scale(1.06)` }, rest], { at, dur: LOCK_MS, easing: EASE.out, id: 'lock' });
   const num = number ? boxEl.querySelector(number) : null;
-  if (num) seq.add(num, [{ transform: 'scale(.3)', opacity: 0 }, restOf(num)], { at: at + 220, dur: 320, easing: EASE.spring });
+  if (num) seq.add(num, [{ opacity: 0 }, { opacity: restOf(num).opacity }], { at: at + 150, dur: 200, easing: EASE.out });
 }
 
 function cubicBezier(x1, y1, x2, y2) {
@@ -526,89 +460,79 @@ function cubicBezier(x1, y1, x2, y2) {
     return by((lo + hi) / 2);
   };
 }
-const easeOut = cubicBezier(0.2, 0.8, 0.2, 1);
-const easeSpring = cubicBezier(0.34, 1.56, 0.64, 1);
+const easeApple = cubicBezier(0.25, 0.1, 0.25, 1);
 
-/** lockOn for canvas overlays: where the lock stands `elapsed` ms after a box appeared.
- *  {scale} goes 1.4 -> 1 (the brackets), {alpha} 0 -> 1, {pop} 0 -> 1 with the spring's
- *  overshoot (the box number), {done} once all have settled. Reduced motion: settled. */
+/** lockOn for canvas overlays: where a box stands `elapsed` ms after it appeared. {scale}
+ *  goes 1.06 -> 1, {alpha} 0 -> 1 (250 ms, the Apple ease), {pop} 0 -> 1 (the box number's
+ *  opacity, from 150 ms), {done} once all have settled. Reduced motion: settled. */
 export function lockOnAt(elapsed) {
   if (reducedMotion() || !(elapsed >= 0)) return { scale: 1, alpha: 1, pop: 1, done: true };
-  const t = Math.min(1, elapsed / 320);
+  const t = easeApple(Math.min(1, elapsed / LOCK_MS));
   return {
-    scale: 1.4 - 0.4 * easeOut(t),
-    alpha: Math.min(1, elapsed / 112),
-    pop: easeSpring(Math.min(1, Math.max(0, (elapsed - 220) / 320))),
-    done: elapsed >= 540,
+    scale: 1.06 - 0.06 * t,
+    alpha: t,
+    pop: easeApple(Math.min(1, Math.max(0, (elapsed - 150) / 200))),
+    done: elapsed >= 350,
   };
 }
 
-/** Draw the four corner brackets of a box on a 2D canvas, closing in as lockOnAt(elapsed)
- *  says. Call it from the overlay's draw loop with the ms since the box first appeared.
- *    drawLockBrackets(ctx, x, y, w, h, {elapsed: now - box.seenAt, color: '#45D4FF'}) */
-export function drawLockBrackets(ctx, x, y, w, h, { elapsed = Infinity, color = '#45D4FF', lineWidth = 2, len } = {}) {
+/** Draw a detection box on a 2D canvas: a rounded rectangle (2 px by default, in the
+ *  Camera app's yellow), settling as lockOnAt(elapsed) says. The name is the Night drive's
+ *  (it drew corner brackets); the signature is unchanged and `len` is ignored.
+ *    drawLockBrackets(ctx, x, y, w, h, {elapsed: now - box.seenAt, color: '#FFD60A'}) */
+export function drawLockBrackets(ctx, x, y, w, h, { elapsed = Infinity, color = '#FFD60A', lineWidth = 2, len: _len } = {}) {
   const { scale, alpha } = lockOnAt(elapsed);
-  const cx = x + w / 2;
-  const cy = y + h / 2;
   const sw = w * scale;
   const sh = h * scale;
-  const l = len || Math.max(6, Math.min(16, Math.min(sw, sh) * 0.3));
-  const x0 = cx - sw / 2;
-  const y0 = cy - sh / 2;
-  const x1 = cx + sw / 2;
-  const y1 = cy + sh / 2;
+  const x0 = x + w / 2 - sw / 2;
+  const y0 = y + h / 2 - sh / 2;
+  const r = Math.max(0, Math.min(sw / 4, sh / 4, 4 * lineWidth));
   ctx.save();
   ctx.globalAlpha *= alpha;
   ctx.strokeStyle = color;
   ctx.lineWidth = lineWidth;
-  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(x0, y0 + l); ctx.lineTo(x0, y0); ctx.lineTo(x0 + l, y0);
-  ctx.moveTo(x1 - l, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + l);
-  ctx.moveTo(x1, y1 - l); ctx.lineTo(x1, y1); ctx.lineTo(x1 - l, y1);
-  ctx.moveTo(x0 + l, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - l);
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x0, y0, sw, sh, r);
+  else {
+    ctx.moveTo(x0 + r, y0);
+    ctx.arcTo(x0 + sw, y0, x0 + sw, y0 + sh, r);
+    ctx.arcTo(x0 + sw, y0 + sh, x0, y0 + sh, r);
+    ctx.arcTo(x0, y0 + sh, x0, y0, r);
+    ctx.arcTo(x0, y0, x0 + sw, y0, r);
+    ctx.closePath();
+  }
   ctx.stroke();
   ctx.restore();
 }
 
-// ---- pulse: attention -----------------------------------------------------------------------
+// ---- pulse: a nudge toward something new ---------------------------------------------------
 
-/** An attention pulse for something new that needs a look (a new alert, a count going up):
- *  a ring swells out of the element and fades, `times` times. Small elements (a count
- *  pill, a badge) also bump. A table row tints its cells instead. `tone` is any CSS
- *  colour (default tail-light red). A new pulse on an element that is still pulsing takes
- *  over (one ring, one bump), so a burst never swells it further.
- *    pulse(alertRow)                       pulse(countEl, {tone: 'var(--amber)'}) */
-export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
+/** A nudge toward something new that needs a look (a new alert, a count going up), once by
+ *  default. A small element (a count pill, a badge, under 120 x 60) scales 1 -> 1.04 -> 1;
+ *  a larger one, and a table row, gets a soft tint of `tone` that fades in and out. `tone`
+ *  is any CSS colour (default the red). A new pulse on an element that is still pulsing
+ *  takes over (one tint, one bump), so a burst never swells it further.
+ *    pulse(alertRow)                       pulse(countEl, {tone: 'var(--orange)'}) */
+export function pulse(el, { tone = 'var(--red)', times = 1 } = {}) {
   if (!el || reducedMotion() || !canAnimate(el)) return Promise.resolve();
-  const rect = el.getBoundingClientRect();
+  const n = Math.max(1, Math.round(Number(times) || 1));
   if (el instanceof HTMLTableRowElement) {
     el.style.setProperty('--pulse-tone', tone);
     const cells = [...el.cells].map(td => {
+      for (const old of td.querySelectorAll(':scope > .pulse-tint')) old.remove();
       const tint = hidden(span('pulse-tint'));
       if (getComputedStyle(td).position === 'static') td.style.position = 'relative';
       td.append(tint);
       return tint;
     });
     const anims = cells.map(t => t.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }],
-      { duration: 900, iterations: times, easing: EASE.inOut }));
+      { duration: 900, iterations: n, easing: EASE.inOut }));
     return settleAll(anims).then(() => { for (const t of cells) t.remove(); });
   }
-  // A pulse that arrives while one is still running (a burst of alerts) takes over from it:
-  // its ring replaces the old one, and the bump carries on from the scale it has reached, so
-  // bumps never stack up past 1.12.
-  for (const old of el.querySelectorAll(':scope > .pulse-ring')) old.remove();
-  const ring = hidden(span('pulse-ring'));
-  ring.style.setProperty('--pulse-tone', tone);
-  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
-  el.append(ring);
-  const sx = 1 + 20 / Math.max(rect.width, 1);
-  const sy = 1 + 20 / Math.max(rect.height, 1);
-  const anims = [ring.animate([
-    { transform: 'scale(1)', opacity: 0.9 },
-    { transform: `scale(${sx}, ${sy})`, opacity: 0 },
-  ], { duration: 900, iterations: times, easing: EASE.out })];
+  const rect = el.getBoundingClientRect();
   if (rect.width < 120 && rect.height < 60) {
+    // A pulse that arrives while one is still running (a burst of alerts) takes over from
+    // it: the bump carries on from the scale it has reached, so bumps never stack up.
     let from = 1;
     for (const a of el.getAnimations()) {
       if (a.id !== BUMP) continue;
@@ -619,30 +543,36 @@ export function pulse(el, { tone = 'var(--stop)', times = 2 } = {}) {
     }
     const bump = el.animate([
       { transform: `scale(${from})` }, { transform: `scale(${BUMP_SCALE})`, offset: BUMP_PEAK }, { transform: 'scale(1)' },
-    ], { duration: 900, iterations: times, easing: EASE.out, composite: 'add' });
+    ], { duration: 500, iterations: n, easing: EASE.out, composite: 'add' });
     bump.id = BUMP;
     bumpFrom.set(bump, from);
-    anims.push(bump);
+    return settle(bump);
   }
-  return settleAll(anims).then(() => ring.remove());
+  for (const old of el.querySelectorAll(':scope > .pulse-tint')) old.remove();
+  const tint = hidden(span('pulse-tint'));
+  tint.style.setProperty('--pulse-tone', tone);
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  el.append(tint);
+  const a = tint.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }],
+    { duration: 900, iterations: n, easing: EASE.inOut });
+  return settle(a).then(() => tint.remove());
 }
 const BUMP = 'pulse-bump';
 const bumpFrom = new WeakMap(); // a running bump -> the scale it started from
-const BUMP_SCALE = 1.12;
-const BUMP_PEAK = 0.3;
+const BUMP_SCALE = 1.04;
+const BUMP_PEAK = 0.4;
 
-/** A brief headlight sweep across a row: a soft xenon band passes left to right once.
- *  Use it to point at a row that just arrived (Overview's latest reads). */
+/** A row that just arrived gets a soft accent tint that fades out (1.2 s). The name is the
+ *  Night drive's (it was a light sweep). Pass a `.row` or `li`, not a `<tr>`. */
 export function headlight(el, { delay = 0 } = {}) {
   if (!el || reducedMotion() || !canAnimate(el)) return Promise.resolve();
-  const band = hidden(span('headlight'));
+  for (const old of el.querySelectorAll(':scope > .headlight')) old.remove();
+  const tint = hidden(span('headlight'));
   if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
-  el.append(band);
-  const beam = span('headlight-beam');
-  band.append(beam);
-  const a = beam.animate([{ transform: 'translateX(-100%)' }, { transform: 'translateX(400%)' }],
-    { duration: 900, delay, easing: EASE.inOut, fill: 'backwards' });
-  return settle(a).then(() => band.remove());
+  el.append(tint);
+  const a = tint.animate([{ opacity: 1 }, { opacity: 1, offset: 0.25 }, { opacity: 0 }],
+    { duration: 1200, delay, easing: EASE.out, fill: 'backwards' });
+  return settle(a).then(() => tint.remove());
 }
 
 // ---- moving between pages -------------------------------------------------------------------
@@ -661,13 +591,13 @@ async function runSwap(swap) {
 }
 
 /** The page change. With `swap`: the outgoing view fades out (120 ms), `await swap()`
- *  replaces the content, then the incoming view rises in (240 ms); resolves with swap's
- *  result. Without `swap`: only the rise in, for content a view replaces by itself. Only
- *  opacity and transform move, so focus, scroll and the view's own listeners are untouched.
- *  A newer call on the same element takes over: the older one stops animating it, and the
- *  fade carries on from wherever the view is (never back up to full opacity first). If
- *  swap() throws, the error is logged, the view still rises in, and the promise resolves
- *  with undefined.
+ *  replaces the content, then the incoming view fades in (200 ms, rising 4 px); resolves
+ *  with swap's result. Without `swap`: only the fade in, for content a view replaces by
+ *  itself. Only opacity and transform move, so focus, scroll and the view's own listeners
+ *  are untouched. A newer call on the same element takes over: the older one stops
+ *  animating it, and the fade carries on from wherever the view is (never back up to full
+ *  opacity first). If swap() throws, the error is logged, the view still fades in, and the
+ *  promise resolves with undefined.
  *    await routeTransition(viewEl, async () => { unmount(); mount(viewEl) });  */
 export async function routeTransition(viewEl, swap) {
   if (!viewEl) return runSwap(swap);
@@ -676,7 +606,7 @@ export async function routeTransition(viewEl, swap) {
   const gen = ++state.gen;
   const mine = () => state.gen === gen;
   const still = reducedMotion() || !canAnimate(viewEl);
-  // Where the view stands now: mid-fade, faded out while an older swap waits, or mid-rise.
+  // Where the view stands now: mid-fade, faded out while an older swap waits, or mid-fade-in.
   let from = { opacity: 1, transform: 'none' };
   if (state.anim) {
     const cs = getComputedStyle(viewEl);
@@ -687,8 +617,8 @@ export async function routeTransition(viewEl, swap) {
   if (swap && !still && viewEl.childElementCount) {
     // A fresh fade takes 120 ms; one that carries on takes only what is left of it.
     const left = Math.max(0, Math.min(1, Number.isFinite(from.opacity) ? from.opacity : 1));
-    const out = viewEl.animate([from, { opacity: 0, transform: 'translateY(-4px)' }],
-      { duration: Math.max(1, Math.round(120 * left)), easing: left < 1 ? 'linear' : 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+    const out = viewEl.animate([from, { opacity: 0, transform: 'none' }],
+      { duration: Math.max(1, Math.round(120 * left)), easing: left < 1 ? 'linear' : 'cubic-bezier(.42,0,1,1)', fill: 'forwards' });
     state.anim = out;
     await settle(out);
     if (!mine()) return undefined; // a newer page change owns the view now
@@ -697,8 +627,8 @@ export async function routeTransition(viewEl, swap) {
   if (!mine()) return result;
   if (state.anim) { state.anim.cancel(); state.anim = null; }
   if (!still) {
-    const inn = viewEl.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
-      { duration: 240, easing: EASE.out });
+    const inn = viewEl.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 200, easing: EASE.out });
     state.anim = inn;
     settle(inn).then(() => { if (state.anim === inn) state.anim = null; });
   }
@@ -707,11 +637,11 @@ export async function routeTransition(viewEl, swap) {
 
 const indicatorAt = new WeakMap(); // indicator -> {pos, size, anim}
 
-/** Slide a marker (the rail's amber lane line, the tab bar's) onto `target` along `axis`
- *  ('y' or 'x'): the final place is set at once and the move is played from the old place
- *  (FLIP), stretching like a light streak on the way. A new target mid-slide carries on
- *  from where the marker is now. `null` hides it. The marker is absolutely positioned in
- *  the same offset parent as the targets' container. */
+/** Move a marker onto `target` along `axis` ('y' or 'x'): the final place is set at once and
+ *  the move plays from the old place (FLIP), 150 ms with the Apple ease. A new target
+ *  mid-move carries on from where the marker is now. `null` hides it. The marker is
+ *  absolutely positioned in the same offset parent as the targets' container. (The shell no
+ *  longer uses one: the sidebar's current page simply highlights.) */
 export function slideIndicator(indicator, target, { axis = 'y', animate = true } = {}) {
   if (!indicator) return;
   if (!target || !target.getClientRects().length) { indicator.hidden = true; return; }
@@ -724,8 +654,6 @@ export function slideIndicator(indicator, target, { axis = 'y', animate = true }
   const was = indicatorAt.get(indicator);
   const wasHidden = indicator.hidden;
   if (was && was.pos === pos && was.size === size && !wasHidden) return; // already there (or on its way)
-  // Mid-slide, the marker is where its animation has it, not at the last target: read that
-  // before the new place is set, then take over from it.
   let now = null;
   if (was && was.anim && was.anim.playState === 'running') {
     const t = getComputedStyle(indicator).transform;
@@ -745,19 +673,15 @@ export function slideIndicator(indicator, target, { axis = 'y', animate = true }
     fromPos = axis === 'y' ? m.f : m.e;
   }
   if (Math.abs(fromPos - pos) < 0.5) return; // only the size changed
-  const stretch = axis === 'y' ? 'scaleY(1.5)' : 'scaleX(1.35)';
-  at.anim = indicator.animate([
-    { transform: now || move(fromPos) },
-    { transform: `${move((fromPos + pos) / 2)} ${stretch}`, offset: 0.45 },
-    { transform: move(pos) },
-  ], { duration: 380, easing: EASE.out });
+  at.anim = indicator.animate([{ transform: now || move(fromPos) }, { transform: move(pos) }],
+    { duration: DUR.fast, easing: EASE.out });
 }
 
 const pills = new WeakMap(); // group -> its segPill controller
 
-/** Give a segmented control a sliding pill: `group` holds items (`item` selector, default
+/** Give a segmented control its sliding thumb (the "pill"): `group` holds items (`item` selector, default
  *  '.seg-item') that each wrap a radio. The pill sits under the checked item and slides to
- *  a new one with the spring (FLIP: the new size and place are set at once, the move is a
+ *  a new one (FLIP: the new size and place are set at once, the move is a
  *  transform). The group gets .has-pill, which turns off the per-item checked background of
  *  .seg (a view's own markup needs its own .has-pill rule), and becomes position: relative
  *  if it was static. Items must be position: relative (or z-index above the pill) to sit on
@@ -809,7 +733,7 @@ export function segPill(group, { item = '.seg-item' } = {}) {
     const from = moving ? `translate(${m.e}px, ${m.f}px) scaleX(${(m.a * prev.w) / w})`
       : `translate(${prev.x}px, ${prev.y}px) scaleX(${prev.w / w})`;
     pill.animate([{ transform: from }, { transform: `translate(${x}px, ${y}px) scaleX(1)` }],
-      { duration: 380, easing: EASE.settle }); // a softer spring: the pill never leaves the control
+      { duration: 250, easing: EASE.out }); // the macOS thumb slides; no overshoot
   };
   let live = true;
   let queued = false;
@@ -869,54 +793,44 @@ export function segPill(group, { item = '.seg-item' } = {}) {
 
 // ---- the read -------------------------------------------------------------------------------
 
-const READ_CAP = 1200; // "the read" ends by then, however many boxes and rows
+const READ_CAP = 900; // "the read" ends by then, however many boxes and rows
 
-/** "The read", the signature sequence, once the server has answered (stop the scanSweep
- *  first): boxes lock on left to right, each result row rises with its plate flipping in
- *  and its ticks drawing, and the rows' badges pop in last. It ends by 1.2 s whatever the
- *  count: a large read shortens every delay and stagger by one factor (the animations
+/** "The read", once the server has answered (stop the scanSweep first): boxes settle onto
+ *  their plates left to right, then each result row fades in rising with its plate landing
+ *  and its ticks appearing, and the rows' badges settle in last. It ends by 0.9 s whatever
+ *  the count: a large read shortens every delay and stagger by one factor (the animations
  *  themselves keep their length). All the data is already in the DOM. `light: true` skips
  *  the boxes and tightens the timing (Live, Overview's latest reads, the plate detail).
- *  `delay` starts the whole read later (after a view's own entrance); the 1.2 s cap is
- *  counted from there. It all plays as one sequence(), so it costs the main thread about
- *  as much as a single animation.
+ *  `delay` starts the whole read later (after a view's own entrance); the cap is counted
+ *  from there. It all plays as one sequence().
  *    await sweep.stop();
  *    readSequence({boxes: [...frame.querySelectorAll('.box')], rows: [...list.children]});  */
 export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = '.badge', light = false, delay = 0 } = {}) {
-  if (reducedMotion()) {
-    for (const b of boxes) lockOn(b);
-    return Promise.resolve();
-  }
+  if (reducedMotion()) return Promise.resolve();
   const ordered = [...boxes].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-  const boxStep = ordered.length > 1 ? Math.min(70, 280 / (ordered.length - 1)) : 0;
-  const rowsAt = ordered.length ? 160 + Math.min(280, (ordered.length - 1) * boxStep) : 0;
+  const boxStep = ordered.length > 1 ? Math.min(40, 160 / (ordered.length - 1)) : 0;
+  const rowsAt = ordered.length ? 120 + Math.min(160, (ordered.length - 1) * boxStep) : 0;
   const list = [...rows];
-  const rowStep = list.length > 1 ? Math.min(light ? 60 : 90, 300 / (list.length - 1)) : 0;
-  const flipStep = light ? 40 : 55;
-  const badgeAt = light ? 420 : 560;
+  const rowStep = list.length > 1 ? Math.min(light ? 30 : 40, 200 / (list.length - 1)) : 0;
+  const badgeAt = light ? 180 : 240;
   const plan = list.map((row, i) => {
     const plate = chip ? (row.matches(chip) ? row : row.querySelector(chip)) : null;
     return {
       row,
       plate,
       at: rowsAt + i * rowStep,
-      glyphs: plate ? plate.querySelectorAll('.plate-text > span:not(.sep):not(.flip-card)').length : 0,
-      ticks: plate ? plate.querySelectorAll('.tick').length : 0,
       pops: badges ? [...row.querySelectorAll(badges)].filter(canAnimate) : [],
     };
   });
 
   // When each part ends, as [the part that scales, the part that does not] (ms). The
-  // delays and staggers scale; each animation's own length does not. (A part whose own
-  // length alone passed READ_CAP would squeeze every delay to 0; the longest here is 540.)
+  // delays and staggers scale; each animation's own length does not.
   const ends = [];
-  if (ordered.length) ends.push([(ordered.length - 1) * boxStep, 540]); // lockOn: 220 + 320
+  if (ordered.length) ends.push([(ordered.length - 1) * boxStep, 350]); // lockOn: 150 + 200
   for (const p of plan) {
-    ends.push([p.at, 360]);
-    if (p.plate) { // flipIn: the last card lands, then the last tick draws (ticks step at half the stagger)
-      ends.push([p.at + 60 + Math.max(0, p.glyphs - 1) * flipStep + Math.max(0, p.ticks - 1) * (flipStep / 2), 320]);
-    }
-    if (p.pops.length) ends.push([p.at + badgeAt + (p.pops.length - 1) * 50, 320]);
+    ends.push([p.at, 300]);
+    if (p.plate) ends.push([p.at + 60, 360 + 200]); // the chip lands; its ticks follow
+    if (p.pops.length) ends.push([p.at + badgeAt + (p.pops.length - 1) * 30, 250]);
   }
   const k = Math.min(1, ...ends.map(([s, f]) => (s > 0 ? Math.max(0, READ_CAP - f) / s : 1)));
 
@@ -925,24 +839,17 @@ export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = 
   ordered.forEach((b, i) => lockOn(b, { delay: d + i * boxStep * k, seq }));
   for (const p of plan) {
     const at = d + p.at * k;
-    reveal(p.row, null, { delay: at, again: true, duration: 360, seq });
-    if (p.plate) addFlip(seq, p.plate, { at: at + 60 * k, stagger: flipStep * k });
-    p.pops.forEach((badge, j) => addPop(seq, badge, at + (badgeAt + j * 50) * k));
+    reveal(p.row, null, { delay: at, again: true, duration: 300, seq });
+    if (p.plate && p.plate !== p.row) addFlip(seq, p.plate, { at: at + 60 * k, stagger: 40 });
+    p.pops.forEach((badge, j) => addPop(seq, badge, at + (badgeAt + j * 30) * k));
   }
   return seq.play();
 }
 
 // ---- switches -------------------------------------------------------------------------------
 
-/** A switch that was just flipped gives a small spring: the track squashes and settles
- *  (the knob's own slide is CSS). Call it from the input's change handler.
- *    input.addEventListener('change', () => springSwitch(input));  */
-export function springSwitch(input) {
-  if (!input || reducedMotion() || !canAnimate(input)) return Promise.resolve();
-  return settle(input.animate([
-    { transform: 'scale(1)' },
-    { transform: 'scale(1.14, .86)', offset: 0.3 },
-    { transform: 'scale(.97, 1.04)', offset: 0.62 },
-    { transform: 'scale(1)' },
-  ], { duration: 460, easing: EASE.out }));
+/** Kept for the views that call it from a switch's change handler: the knob's spring slide
+ *  is CSS (app.css .switch), so this adds nothing and resolves at once. */
+export function springSwitch(_input) {
+  return Promise.resolve();
 }

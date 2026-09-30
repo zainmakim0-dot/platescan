@@ -1,225 +1,281 @@
-/* platescan: "Night drive" design tokens and shared components.
-   The world is a road at night. Colour comes from road light (sodium streetlight amber,
-   xenon headlights, tail-light red, highway-sign green, dusk violet) and motion comes from
-   what the camera does. Night (dark) is the default theme; daylight is the light one.
-   Motion helpers live in js/motion.js; their CSS parts are at the end of this file.
-   Views own their styles in css/<view>.css and build on the classes here. */
+/* platescan: the Apple look. Design tokens and shared components.
+   A native Mac app in a browser (Finder, Music, System Settings, Photos): clarity,
+   deference, depth. The content (photos, plates, numbers) is the colour; the interface is
+   white or black, soft grey and one blue. Green, orange and red appear only as status.
+   Hierarchy comes from type size and weight, not boxes and glows; motion only answers
+   something that happened. Motion helpers live in js/motion.js; their CSS is at the end.
+   Views own their styles in css/<view>.css and build on the classes here.
+   Spec: docs/superpowers/specs/2026-09-29-apple-look.md. */
 
-/* ---- fonts (vendored, OFL; see fonts/OFL.txt) ---- */
-@font-face { font-family: "Barlow"; src: url("/static/fonts/barlow-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Barlow"; src: url("/static/fonts/barlow-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
-@font-face { font-family: "Barlow Condensed"; src: url("/static/fonts/barlow-condensed-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+/* ---- the plate face's font (vendored, OFL; see fonts/OFL.txt) ----
+   Everything else is set in the system font (San Francisco on Apple devices). Only the
+   plate face keeps its condensed, embossed-letter font: the chip's sizes are built on it. */
 @font-face { font-family: "Barlow Condensed"; src: url("/static/fonts/barlow-condensed-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
 
-/* ---- tokens ----
-   Base colours are the spec's table, exactly. The *-text colours are for text in that tone:
-   each reaches 4.5:1 on --road, --road-2 and --road-3 and on glass panels over the
-   brightest part of the atmosphere (the ratios are in the Task 1 report). --line is for
-   decorative borders; --line-strong (3:1) outlines controls that must be seen to be used. */
+/* ---- tokens that do not change with the theme ---- */
 :root {
-  --font-body: "Barlow", "Helvetica Neue", Arial, system-ui, sans-serif;
-  --font-display: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
-  --blur: blur(12px) saturate(1.3);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-plate: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
 
-  /* motion (mirrored in js/motion.js) */
-  --ease-out: cubic-bezier(.2, .8, .2, 1);
-  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
-  --t-fast: 160ms;
-  --t: 260ms;
-  --t-slow: 480ms;
-  --t-hero: 900ms;
+  /* radii: 8 buttons, inputs, badges; 12 cards; 18 dialogs and large photos; pills */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-pill: 980px;
 
-  --rail-w: 208px;
-  --tabs-h: 64px;
+  /* motion (mirrored in js/motion.js): the Apple ease; the spring only for toggles and small
+     confirmations; 150 / 300 / 500 ms */
+  --ease: cubic-bezier(.25, .1, .25, 1);
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  --dur-fast: 150ms;
+  --dur: 300ms;
+  --dur-slow: 500ms;
+
+  /* the translucent material of the sidebar, the sticky header, the tab bar and floating
+     surfaces (never on cards that scroll) */
+  --material-blur: saturate(180%) blur(20px);
+
+  --rail-w: 220px;
+  --tabs-h: 54px;
   --safe-b: env(safe-area-inset-bottom, 0px);
-  --gutter: 24px;
+  --gutter: 20px;
+
+  /* ---- transition aliases (Task 5 removes them): the Night drive's non-colour names ---- */
+  --font-body: var(--font);
+  --font-display: var(--font);
+  --ease-out: var(--ease);
+  --ease-spring: var(--spring);
+  --t-fast: var(--dur-fast);
+  --t: var(--dur);
+  --t-slow: var(--dur-slow);
+  --t-hero: var(--dur-slow);
+  --blur: var(--material-blur);
 }
 
-/* Night: the default theme, and any part of the page marked .night, which stays night in
-   daylight too (a camera screen: Live's viewfinder). The derived colours are declared here
-   with the base ones, so inside .night they are worked out from the night values; the
-   daylight blocks below only reach :root. */
-:root, .night {
-  color-scheme: dark;
-  --road: #0B1026;
-  --road-2: #131A3A;
-  --road-3: #1B2450;
-  --line: #2A3566;
-  --ink: #E9EDFB;
-  --fog: #9AA6CF;
-  --amber: #FFB224;
-  --amber-fill: #FFB224;
-  --amber-ink: #1F1400;
-  --go: #2FD07F;
-  --stop: #FF4D6A;
-  --xenon: #45D4FF;
-  --dusk: #8B6CFF;
-  --plate: #F4F0E2;
-  --plate-ink: #1F3B8F;
-
-  --amber-text: var(--amber);
-  --go-text: var(--go);
-  --stop-text: color-mix(in srgb, var(--stop) 90%, var(--ink));
-  --xenon-text: var(--xenon);
-  --dusk-text: color-mix(in srgb, var(--dusk) 85%, var(--ink));
-  --line-strong: color-mix(in srgb, var(--fog) 58%, var(--line));
-  --stop-fill: color-mix(in srgb, var(--stop) 76%, #000); /* a solid red button under a white label */
-  /* amber data marks (the current hour's column, a "maybe" meter): 3:1 on every surface */
-  --amber-bar: var(--amber-fill);
-  --amber-core: #FFE9B8;                    /* the white-hot head of an amber light trail */
-
-  --glow-amber: 14%;
-  --glow-xenon: 13%;
-  --glow-dusk: 9%;
-  --grain: .04;
-  --hi: rgba(255, 255, 255, .07);           /* the top inner highlight of glass */
-  --scrim: rgba(4, 6, 18, .6);
-  --emboss: rgba(0, 0, 0, .55);
-  --plate-drop: 0 3px 10px -3px rgba(0, 0, 0, .7);
-  --shadow-dialog: 0 28px 70px -12px rgba(0, 0, 0, .7), 0 0 0 1px rgba(255, 255, 255, .03);
-  --shadow-float: 0 18px 40px -16px rgba(0, 0, 0, .8);
-
-  /* Over photos and video the colours stay headlight bright in both themes: the scan beam
-     and lock-on brackets, and a read's box in its tone (Scan's boxes, Live's overlay, the
-     camera zone, a sighting's frame). --beam-ink is the dark text on a box's number tag. */
-  --beam: #45D4FF;
-  --beam-core: #D4F6FF;
-  --beam-go: #2FD07F;
-  --beam-amber: #FFB224;
-  --beam-stop: #FF4D6A;
-  --beam-ink: #0B1026;
-
-  --tint: color-mix(in srgb, var(--ink) 6%, transparent);
-  --fog-raised: var(--fog);                 /* --fog already reaches 4.5:1 on raised surfaces */
-
-  --glass: color-mix(in srgb, var(--road-2) 88%, transparent);
-  --glass-3: color-mix(in srgb, var(--road-3) 92%, transparent);
-  --glass-bar: color-mix(in srgb, var(--road-2) 72%, transparent);
+/* ---- light: the default, and the theme whenever the Mac is light ---- */
+:root {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --surface: #F5F5F7;
+  --elevated: #FBFBFD;            /* cards on --bg */
+  --elevated-2: #FFFFFF;          /* cards on --surface; dialogs, popovers, toasts */
+  --text: #1D1D1F;
+  --text-2: #6E6E73;
+  --text-3: #86868B;              /* only text of 17 px or more, or hints that need 3:1 */
+  --accent: #0071E3;              /* fills, icons, the focus ring, selection */
+  --accent-text: #0066CC;         /* text in the accent: links, secondary and plain buttons */
+  --separator: rgba(0, 0, 0, .06); /* card borders */
+  --hairline: rgba(0, 0, 0, .1);  /* dividers, table rules */
+  --control-line: rgba(0, 0, 0, .42); /* outlines of inputs and switches: 3:1 */
+  --fill: rgba(0, 0, 0, .035);    /* hover */
+  --selected: rgba(0, 0, 0, .08); /* the macOS grey selection: the sidebar's current page */
+  --accent-tint: rgba(0, 113, 227, .06); /* the selected or new row, on a card */
+  --thumb: #FFFFFF;               /* a segmented control's raised thumb */
+  --green: #34C759;
+  --green-text: #1C7A34;
+  --orange: #FF9500;
+  --orange-text: #C93400;
+  --red: #FF3B30;
+  --red-text: #D70015;
+  --scrim: rgba(0, 0, 0, .32);
+  --material: rgba(255, 255, 255, .72);
+  --material-surface: rgba(245, 245, 247, .82);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, .08);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, .08);
+  --shadow-lg: 0 8px 30px rgba(0, 0, 0, .12);
+  --shadow-xl: 0 20px 60px rgba(0, 0, 0, .12);
 }
-.night { color: var(--ink); }
 
-/* daylight: the same road under a clear sky */
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    color-scheme: light;
-    --road: #F3F5FC;
-    --road-2: #FFFFFF;
-    --road-3: #F6F7FE;
-    --line: #DCE1F2;
-    --ink: #0F1533;
-    --fog: #505A80;
-    --amber: #9A5B00;
-    --go: #0B7D46;
-    --stop: #C8233F;
-    --xenon: #006FA8;
-    --dusk: #5B3FD6;
-    --amber-text: color-mix(in srgb, var(--amber) 92%, var(--ink));
-    --go-text: color-mix(in srgb, var(--go) 92%, var(--ink));
-    --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
-    --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
-    --dusk-text: var(--dusk);
-    --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));
-    --amber-core: var(--amber-bar);
-    --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
-    --glow-amber: 7%;
-    --glow-xenon: 6%;
-    --glow-dusk: 5%;
-    --grain: .05;
-    --hi: rgba(255, 255, 255, .95);
-    --scrim: rgba(15, 21, 51, .34);
-    --emboss: rgba(15, 21, 51, .28);
-    --plate-drop: 0 2px 6px -2px rgba(15, 21, 51, .3);
-    --shadow-dialog: 0 28px 70px -16px rgba(15, 21, 51, .35);
-    --shadow-float: 0 16px 36px -14px rgba(15, 21, 51, .28);
+/* ---- dark: when the Mac is dark (unless the toggle chose light), when the toggle chose
+   dark, and inside any .night part of the page, which stays dark in both themes (a camera
+   view: Live's viewfinder). The two blocks must stay identical (tests/test_static.py). ---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #000000;
+    --surface: #1C1C1E;
+    --elevated: #2C2C2E;
+    --elevated-2: #2C2C2E;
+    --text: #F5F5F7;
+    --text-2: #A1A1A6;
+    --text-3: #8E8E93;
+    --accent: #2997FF;
+    --accent-text: #4BA6FF;
+    --separator: rgba(255, 255, 255, .08);
+    --hairline: rgba(255, 255, 255, .12);
+    --control-line: rgba(255, 255, 255, .36);
+    --fill: rgba(255, 255, 255, .06);
+    --selected: rgba(255, 255, 255, .1);
+    --accent-tint: rgba(41, 151, 255, .12);
+    --thumb: #636366;
+    --green: #30D158;
+    --green-text: #30D158;
+    --orange: #FF9F0A;
+    --orange-text: #FF9F0A;
+    --red: #FF453A;
+    --red-text: #FF7B73;
+    --scrim: rgba(0, 0, 0, .5);
+    --material: rgba(0, 0, 0, .72);
+    --material-surface: rgba(28, 28, 30, .82);
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, .3);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, .4);
+    --shadow-lg: 0 8px 30px rgba(0, 0, 0, .5);
+    --shadow-xl: 0 20px 60px rgba(0, 0, 0, .5);
   }
 }
-:root[data-theme="light"] {
-  color-scheme: light;
-  --road: #F3F5FC;
-  --road-2: #FFFFFF;
-  --road-3: #F6F7FE;
-  --line: #DCE1F2;
-  --ink: #0F1533;
-  --fog: #505A80;
-  --amber: #9A5B00;
-  --go: #0B7D46;
-  --stop: #C8233F;
-  --xenon: #006FA8;
-  --dusk: #5B3FD6;
-  --amber-text: color-mix(in srgb, var(--amber) 92%, var(--ink));
-  --go-text: color-mix(in srgb, var(--go) 92%, var(--ink));
-  --stop-text: color-mix(in srgb, var(--stop) 92%, var(--ink));
-  --xenon-text: color-mix(in srgb, var(--xenon) 92%, var(--ink));
-  --dusk-text: var(--dusk);
-  --amber-bar: color-mix(in srgb, var(--amber-fill) 25%, var(--amber));
-  --amber-core: var(--amber-bar);
-  --line-strong: color-mix(in srgb, var(--fog) 72%, var(--line));
-  --glow-amber: 7%;
-  --glow-xenon: 6%;
-  --glow-dusk: 5%;
-  --grain: .05;
-  --hi: rgba(255, 255, 255, .95);
-  --scrim: rgba(15, 21, 51, .34);
-  --emboss: rgba(15, 21, 51, .28);
-  --plate-drop: 0 2px 6px -2px rgba(15, 21, 51, .3);
-  --shadow-dialog: 0 28px 70px -16px rgba(15, 21, 51, .35);
-  --shadow-float: 0 16px 36px -14px rgba(15, 21, 51, .28);
+:root[data-theme="dark"], .night {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #1C1C1E;
+  --elevated: #2C2C2E;
+  --elevated-2: #2C2C2E;
+  --text: #F5F5F7;
+  --text-2: #A1A1A6;
+  --text-3: #8E8E93;
+  --accent: #2997FF;
+  --accent-text: #4BA6FF;
+  --separator: rgba(255, 255, 255, .08);
+  --hairline: rgba(255, 255, 255, .12);
+  --control-line: rgba(255, 255, 255, .36);
+  --fill: rgba(255, 255, 255, .06);
+  --selected: rgba(255, 255, 255, .1);
+  --accent-tint: rgba(41, 151, 255, .12);
+  --thumb: #636366;
+  --green: #30D158;
+  --green-text: #30D158;
+  --orange: #FF9F0A;
+  --orange-text: #FF9F0A;
+  --red: #FF453A;
+  --red-text: #FF7B73;
+  --scrim: rgba(0, 0, 0, .5);
+  --material: rgba(0, 0, 0, .72);
+  --material-surface: rgba(28, 28, 30, .82);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, .3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, .4);
+  --shadow-lg: 0 8px 30px rgba(0, 0, 0, .5);
+  --shadow-xl: 0 20px 60px rgba(0, 0, 0, .5);
+}
+.night { color: var(--text); }
+
+/* ---- colours that are the same in both themes, and every colour built from the ones
+   above. Declared on :root and .night together: a custom property is worked out where it
+   is declared, so a .night part needs its own copy to build on its dark values. ---- */
+:root, .night {
+  --accent-fill: #0071E3;         /* a primary button's fill: white on it is 4.7:1 in both themes */
+  --red-fill: #D70015;            /* a destructive button's fill: white on it is 5.4:1 */
+  --yellow: #FFD60A;              /* detection boxes over photos and video, as the Camera app */
+  --plate: #F4F0E2;
+  --plate-ink: #1F3B8F;
+  /* a read's colour over a photo or video: the same bright tones in both themes, and the
+     dark text on a box's label pill */
+  --box-yellow: var(--yellow);
+  --box-green: #30D158;
+  --box-orange: #FF9F0A;
+  --box-red: #FF453A;
+  --box-ink: #1D1D1F;
+
+  /* ---- transition aliases (Task 5 removes them): every Night drive colour name, mapped
+     onto the new tokens so a page not yet restyled still renders sensibly. amber was the
+     old accent and the "possible match" tone; it maps to orange (the status meaning). ---- */
+  --road: var(--bg);
+  --road-2: var(--elevated);
+  --road-3: var(--surface);
+  --line: var(--hairline);
+  --line-strong: var(--control-line);
+  --ink: var(--text);
+  --fog: var(--text-2);
+  --fog-raised: var(--text-2);
+  --tint: var(--fill);
+  --amber: var(--orange-text);
+  --amber-fill: var(--orange);
+  --amber-text: var(--orange-text);
+  --amber-ink: #1D1D1F;
+  --amber-bar: var(--orange);
+  --amber-core: var(--orange);
+  --go: var(--green);
+  --go-text: var(--green-text);
+  --stop: var(--red);
+  --stop-text: var(--red-text);
+  --stop-fill: var(--red-fill);
+  --xenon: var(--accent);
+  --xenon-text: var(--accent-text);
+  --dusk: var(--accent);
+  --dusk-text: var(--accent-text);
+  --beam: var(--box-yellow);
+  --beam-core: var(--box-yellow);
+  --beam-go: var(--box-green);
+  --beam-amber: var(--box-orange);
+  --beam-stop: var(--box-red);
+  --beam-ink: var(--box-ink);
+  --glass: var(--elevated);
+  --glass-3: var(--elevated-2);
+  --glass-bar: var(--material-surface);
+  --hi: transparent;
+  --emboss: transparent;
+  --glow-amber: 0%;
+  --glow-xenon: 0%;
+  --glow-dusk: 0%;
+  --grain: 0;
+  --plate-drop: var(--shadow-sm);
+  --shadow-dialog: var(--shadow-xl);
+  --shadow-float: var(--shadow-lg);
 }
 
 /* ---- base ---- */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--road); }
-/* The page colour sits on <html>, so the fixed .atmos layer (z-index -1) paints over it
-   and the body stays transparent above both. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--bg); }
 body {
   margin: 0;
   min-height: 100vh;
   min-height: 100dvh;
-  color: var(--ink);
-  font: 15px/1.5 var(--font-body);
+  background: var(--bg);
+  color: var(--text);
+  font: 400 15px/1.47 var(--font);
+  letter-spacing: -.01em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-h1, h2, h3, h4 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-weight: 600;
-  letter-spacing: .01em;
-  line-height: 1.15;
-}
-h1 { font-size: 30px; }
-h2 { font-size: 22px; }
-h3 { font-size: 17px; }
-h4 { font-size: 15px; }
+/* type scale: a Mac app's, smaller than a landing page's */
+h1, h2, h3, h4 { margin: 0; font-family: var(--font); line-height: 1.2; }
+h1 { font-size: 34px; font-weight: 700; letter-spacing: -.02em; line-height: 1.12; }
+h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; }
+h3 { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+h4 { font-size: 15px; font-weight: 600; }
+.t-large { font-size: 34px; font-weight: 700; letter-spacing: -.02em; line-height: 1.12; }
+.t-title { font-size: 22px; font-weight: 600; letter-spacing: -.015em; line-height: 1.2; }
+.t-headline { font-size: 17px; font-weight: 600; letter-spacing: -.012em; line-height: 1.3; }
+.t-body { font-size: 15px; font-weight: 400; line-height: 1.47; }
+.t-callout { font-size: 13px; font-weight: 400; line-height: 1.38; letter-spacing: 0; }
+.t-caption { font-size: 12px; font-weight: 400; line-height: 1.33; letter-spacing: 0; }
+/* big numbers: Overview's counts, a plate's facts */
+.big-num { font-size: 40px; font-weight: 600; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) { h1, .t-large { font-size: 28px; } }
 p { margin: 0; max-width: 72ch; }
 a { color: inherit; }
-a:not([class]) {
-  color: var(--ink);
-  text-decoration-color: color-mix(in srgb, var(--xenon) 55%, transparent);
-  text-underline-offset: 3px;
-}
-a:not([class]):hover { color: var(--xenon-text); text-decoration-color: currentColor; }
+a:not([class]) { color: var(--accent-text); text-decoration: none; }
+a:not([class]):hover { text-decoration: underline; text-underline-offset: 2px; }
 img, video, canvas { max-width: 100%; }
 /* In a table cell or a list row the column is sized by its content, so a percentage
    max-width has nothing to resolve against and collapses a thumbnail to 0 px. Images there
    keep their own size; the element-level specificity lets any class rule override it. */
 :where(.table, .row) :is(img, video, canvas) { max-width: none; }
-button, input, select, textarea { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 kbd {
   display: inline-block;
   min-width: 20px;
   padding: 0 5px;
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
   border-radius: 5px;
-  font: 500 13px/17px var(--font-body);
-  color: var(--fog);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font: 500 12px/18px var(--font);
+  color: var(--text-2);
   text-align: center;
 }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em; }
 .num, time, .tabular { font-variant-numeric: tabular-nums; }
-.muted { color: var(--fog); }
-.small { font-size: 13px; }
+.muted { color: var(--text-2); }
+.small { font-size: 13px; letter-spacing: 0; }
 .sr-only {
   position: absolute !important;
   width: 1px; height: 1px;
@@ -229,97 +285,32 @@ kbd {
   white-space: nowrap;
   border: 0;
 }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-::selection { background: color-mix(in srgb, var(--amber-fill) 40%, transparent); }
+/* Keyboard focus: the accent ring, 3:1 or more on every surface in both themes. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 
 .skip {
   position: fixed;
   top: 8px; left: 8px;
   z-index: 100;
   padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--amber-fill);
-  color: var(--amber-ink);
+  border-radius: var(--r-sm);
+  background: var(--accent-fill);
+  color: #fff;
   font-weight: 500;
   text-decoration: none;
   transform: translateY(-160%);
 }
 .skip:focus { transform: none; }
-.skip:focus-visible { outline-color: var(--ink); }
 
-/* ---- atmosphere: the night road behind everything ----
-   Three soft glows (streetlight bottom left, headlights top right, dusk in the middle)
-   drift over 60 to 90 s, transform only. The drift steps about three times a second: a
-   step is under half a pixel, too small to see on a glow this soft, and the glass panels
-   over it only re-blur on a step rather than every frame. */
-.atmos {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
-  contain: strict;
-}
-.glow {
-  position: absolute;
-  display: block;
-  border-radius: 50%;
-  will-change: transform;
-}
-.glow-amber {
-  width: 96vmax; height: 96vmax;
-  left: -40vmax; bottom: -50vmax;
-  background: radial-gradient(closest-side,
-    color-mix(in srgb, var(--amber-fill) var(--glow-amber), transparent) 0%,
-    color-mix(in srgb, var(--amber-fill) calc(var(--glow-amber) * .62), transparent) 28%,
-    color-mix(in srgb, var(--amber-fill) calc(var(--glow-amber) * .26), transparent) 56%,
-    transparent 100%);
-  animation: drift-amber 84s steps(260) infinite alternate;
-}
-.glow-xenon {
-  width: 90vmax; height: 90vmax;
-  right: -38vmax; top: -48vmax;
-  background: radial-gradient(closest-side,
-    color-mix(in srgb, var(--xenon) var(--glow-xenon), transparent) 0%,
-    color-mix(in srgb, var(--xenon) calc(var(--glow-xenon) * .62), transparent) 28%,
-    color-mix(in srgb, var(--xenon) calc(var(--glow-xenon) * .26), transparent) 56%,
-    transparent 100%);
-  animation: drift-xenon 72s steps(220) infinite alternate;
-}
-.glow-dusk {
-  width: 76vmax; height: 56vmax;
-  left: 22vw; top: 18vh;
-  background: radial-gradient(closest-side,
-    color-mix(in srgb, var(--dusk) var(--glow-dusk), transparent) 0%,
-    color-mix(in srgb, var(--dusk) calc(var(--glow-dusk) * .5), transparent) 45%,
-    transparent 100%);
-  animation: drift-dusk 90s steps(280) infinite alternate;
-}
-/* film grain: fractal noise, still, a few percent */
-.atmos::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: var(--grain);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-@keyframes drift-amber { to { transform: translate3d(7vmax, -5vmax, 0) scale(1.08); } }
-@keyframes drift-xenon { to { transform: translate3d(-6vmax, 6vmax, 0) scale(1.1); } }
-@keyframes drift-dusk { to { transform: translate3d(-8vw, 6vh, 0) scale(.92); } }
-
-/* ---- glass ----
-   Every surface is slightly translucent (--glass is --road-2 at 88%), so the atmosphere
-   reads through at the edges. The 12 px backdrop blur is only on surfaces that float over
-   content or stay put: the rail, the tab bar, toasts, the alert banner, and the dialog and
-   sheet backdrops. On panels and lists that scroll with the page it was measured to cost
-   frames (p50 21 ms against 16.7 ms while scrolling Cameras and Settings, headless) and,
-   over glows this soft, it changes nothing you can see. */
-.rail, .tabs, .toast, .alert-banner {
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
+/* ---- the theme cross-fade: app.js sets .theme-fade on <html> for the moment the theme
+   changes. Only the body and the big surfaces fade (not every element: that is slow);
+   everything else follows at once. Off under reduced motion. ---- */
+.theme-fade :is(body, .rail, .top, .tabs, .panel, .rows, .table-wrap, .card, .dialog, .sheet, .toast, .alert-banner) {
+  transition: background-color .4s ease, color .3s ease, border-color .4s ease, box-shadow .4s ease;
 }
 
-/* ---- layout: phone first (tab bar), rail at 900px ---- */
+/* ---- layout: phone first (tab bar), the sidebar at 900px ---- */
 body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -327,58 +318,55 @@ body {
   grid-template-areas: "top" "main";
 }
 .rail { display: none; }
+/* The header: the large title left, search and the theme control right. It sticks under
+   the alert banner (when one shows) and takes the material once the page scrolls under it
+   (app.js sets .is-scrolled). */
 .top {
   grid-area: top;
+  position: sticky;
+  top: var(--banner-space, 0px);
+  z-index: 15;
   margin-top: var(--banner-space, 0px); /* room for the fixed alert banner while it shows */
   display: flex;
   align-items: center;
   gap: 4px;
   width: 100%;
-  min-height: 60px;
-  padding: 8px 8px 0 16px;
+  min-height: 56px;
+  padding: 8px 8px 8px var(--gutter);
+  border-bottom: 1px solid transparent;
 }
+.top::before { /* the material, faded in when content scrolls under the header */
+  content: "";
+  position: absolute;
+  inset: 0 0 -1px;
+  z-index: -1;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+  pointer-events: none;
+}
+.top.is-scrolled::before { opacity: 1; }
 .top h1 {
-  position: relative;
   flex: 1;
   min-width: 0;
-  margin-top: 7px; /* matches the streak's room below, so the title stays centred */
-  padding-bottom: 7px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: .012em;
+  font-size: 28px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* the amber streak under the title: a road marking caught in the streetlight. It draws in
-   on every route change (app.js adds .is-new). */
-.top h1::after {
-  content: "";
-  position: absolute;
-  left: 1px;
-  bottom: 1px;
-  width: 44px;
-  height: 3px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--amber-fill), color-mix(in srgb, var(--amber-fill) 0%, transparent));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--amber-fill) 55%, transparent);
-  transform-origin: 0 50%;
-}
-.top h1.is-new::after { animation: streak-in 700ms var(--ease-out) both; }
-@keyframes streak-in {
-  from { transform: scaleX(0); opacity: 0; }
-  35% { opacity: 1; }
-  to { transform: scaleX(1); opacity: 1; }
 }
 #view {
   grid-area: main;
   width: 100%;
   min-width: 0;
-  padding: 8px 16px calc(var(--tabs-h) + var(--safe-b) + 24px);
+  padding: 8px var(--gutter) calc(var(--tabs-h) + var(--safe-b) + 32px);
 }
 #view:focus { outline: none; }
 
 @media (min-width: 900px) {
+  :root { --gutter: 32px; }
   body {
     grid-template-columns: var(--rail-w) minmax(0, 1fr);
     grid-template-areas: "rail top" "rail main";
@@ -392,196 +380,156 @@ body {
     height: 100vh;
     height: 100dvh;
     overflow-y: auto;
-    padding: 18px 12px 12px;
-    border-right: 1px solid var(--line);
-    background: var(--glass-bar);
-    box-shadow: inset -1px 0 0 var(--hi);
+    padding: 18px 10px 12px;
+    border-right: 1px solid var(--hairline);
+    background: var(--material-surface);
+    -webkit-backdrop-filter: var(--material-blur);
+    backdrop-filter: var(--material-blur);
   }
+  /* The header spans the whole column (its material too); its padding keeps the title and
+     controls over the content's 1240 px. */
   .top {
-    max-width: calc(1240px + 2 * var(--gutter));
-    min-height: 84px;
-    gap: 8px;
-    padding: 22px var(--gutter) 4px;
+    min-height: 76px;
+    gap: 10px;
+    padding: 16px max(var(--gutter), calc(100% - 1240px - var(--gutter))) 12px var(--gutter);
   }
-  .top h1 { font-size: 34px; margin-top: 8px; padding-bottom: 8px; }
-  .top h1::after { width: 56px; }
+  .top h1 { font-size: 34px; }
   #view {
     max-width: calc(1240px + 2 * var(--gutter));
-    padding: 20px var(--gutter) 48px;
+    padding: 12px var(--gutter) 56px;
   }
   .tabs { display: none !important; }
   .conn-mini { display: none !important; }
 }
 
-/* ---- rail ---- */
+/* ---- the sidebar: a macOS source list ----
+   Items 32 px tall with 8 px corners. The icons wear the accent, as in Finder and Music;
+   the current page gets the macOS grey selection (text stays --text, 500 weight). */
 .wordmark {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 12px 24px;
-  color: var(--ink);
-  font: 700 24px/1 var(--font-display);
-  letter-spacing: .015em;
+  padding: 2px 10px 22px;
+  color: var(--text);
+  font: 600 17px/1 var(--font);
+  letter-spacing: -.012em;
   text-decoration: none;
 }
-.wordmark img {
-  width: 28px; height: 28px; flex: none;
-  filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--amber-fill) 35%, transparent));
-}
+.wordmark img { width: 26px; height: 26px; flex: none; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .18)); }
 .nav { position: relative; list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-/* each page has a colour its icon lights up in */
-[data-route="overview"] { --hue: var(--dusk-text); }
-[data-route="scan"] { --hue: var(--amber-text); }
-[data-route="live"] { --hue: var(--xenon-text); }
-[data-route="cameras"] { --hue: var(--go-text); }
-[data-route="plates"] { --hue: var(--xenon-text); }
-[data-route="watchlist"] { --hue: var(--stop-text); }
-[data-route="settings"] { --hue: var(--ink); }
-.nav a, .sheet-nav a {
-  position: relative;
-  z-index: 1;
+.nav a {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 8px;
-  color: var(--fog);
-  font-weight: 500;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: -.005em;
   text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease);
 }
-.nav a .icon, .sheet-nav a .icon { transition: transform var(--t) var(--ease-spring); }
-.nav a:hover, .sheet-nav a:hover { color: var(--ink); background: var(--tint); }
-.nav a:hover .icon, .sheet-nav a:hover .icon, .nav a:focus-visible .icon {
-  color: var(--hue, var(--amber));
-  transform: scale(1.1);
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--amber)) 55%, transparent));
-}
-.nav a[aria-current="page"], .sheet-nav a[aria-current="page"] { color: var(--ink); }
-.nav a[aria-current="page"] .icon, .sheet-nav a[aria-current="page"] .icon {
-  color: var(--hue, var(--amber));
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--amber)) 50%, transparent));
-}
-/* Without the script's lane line, the current item keeps a lit background. */
-.rail:not(.has-lane) .nav a[aria-current="page"] { background: var(--road-3); }
-.sheet-nav a[aria-current="page"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 16%, transparent), transparent 80%);
-  box-shadow: inset 3px 0 0 var(--amber-fill);
-}
-/* The amber lane line: one marker that slides (motion.js slideIndicator) from item to item
-   on a route change, casting its light across the current item. */
-.nav-lane {
-  position: absolute;
-  top: 0;
-  left: 12px;
-  right: 12px;
-  height: 40px;
-  border-radius: 8px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 17%, transparent), color-mix(in srgb, var(--amber-fill) 4%, transparent) 60%, transparent);
-  pointer-events: none;
-  will-change: transform;
-}
-.nav-lane::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--amber-fill);
-  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--amber-fill) 80%, transparent), 0 0 20px 2px color-mix(in srgb, var(--amber-fill) 40%, transparent);
-}
+.nav a .icon, .sheet-nav a .icon { width: 18px; height: 18px; color: var(--accent); }
+.nav a:hover { background: var(--fill); }
+.nav a[aria-current="page"] { background: var(--selected); font-weight: 500; }
+.nav a:focus-visible { outline-offset: -2px; }
+/* the alert count: a small red pill, as a Mail badge */
 .count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: 18px;
+  height: 18px;
   margin-left: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--stop) 82%, #000);
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--red-fill);
   color: #fff;
-  box-shadow: 0 0 12px color-mix(in srgb, var(--stop) 55%, transparent);
-  font: 600 13px/1 var(--font-display);
+  font: 600 12px/1 var(--font);
   font-variant-numeric: tabular-nums;
-  letter-spacing: .02em;
+  letter-spacing: 0;
 }
-.rail .conn { margin-top: auto; padding: 12px; }
+.rail .conn { margin-top: auto; padding: 10px; }
 
 .conn {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0;
-  color: var(--fog);
+  color: var(--text-2);
   font-size: 13px;
+  letter-spacing: 0;
 }
-.conn .dot { background: var(--fog); }
-.conn[data-state="live"] .dot { background: var(--xenon); }
-.conn[data-state="reconnecting"] .dot { background: var(--amber); }
+.conn .dot { background: var(--text-3); }
+.conn[data-state="live"] .dot { background: var(--green); }
+.conn[data-state="reconnecting"] .dot { background: var(--orange); }
 .conn-mini { flex: none; margin-right: 4px; }
 
-/* ---- header ---- */
+/* ---- header controls ---- */
 .icon-btn {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--fog);
+  color: var(--text-2);
   cursor: pointer;
-  transition: transform var(--t-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.icon-btn:hover { color: var(--ink); background: var(--tint); }
-.icon-btn:active { transform: scale(.94); }
-.icon-btn.sm { width: 32px; height: 32px; border-radius: 8px; }
-.icon-btn.sm .icon { width: 18px; height: 18px; }
+.icon-btn:hover { color: var(--text); background: var(--fill); }
+.icon-btn:active { transform: scale(.96); }
+.icon-btn.sm { width: 30px; height: 30px; }
+.icon-btn.sm .icon { width: 16px; height: 16px; }
+@media (pointer: coarse) { .icon-btn { width: 44px; height: 44px; } }
+/* The search field (a button that opens the search dialog): a rounded --surface field with
+   the magnifier and the shortcut. On a phone, the magnifier alone. */
 .search-btn {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--fog);
+  color: var(--text-2);
   cursor: pointer;
 }
-.search-btn:hover { color: var(--ink); background: var(--tint); }
+.search-btn:hover { color: var(--text); background: var(--fill); }
 .search-btn .search-label, .search-btn kbd { display: none; }
+@media (pointer: coarse) { .search-btn { width: 44px; height: 44px; } }
 @media (min-width: 900px) {
   .search-btn {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 10px;
-    width: 280px;
-    padding: 0 8px 0 12px;
-    border: 1px solid var(--line);
-    background: var(--glass);
-    box-shadow: inset 0 1px 0 var(--hi);
+    gap: 7px;
+    width: 240px;
+    height: 34px;
+    padding: 0 6px 0 9px;
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 14px;
+    transition: background-color var(--dur-fast) var(--ease);
   }
-  .search-btn:hover { background: var(--glass); border-color: var(--line-strong); color: var(--ink); }
-  .search-btn:hover .icon { color: var(--xenon-text); }
+  .search-btn .icon { width: 16px; height: 16px; }
+  .search-btn:hover { background: color-mix(in srgb, var(--text) 5%, var(--surface)); color: var(--text-2); }
   .search-btn .search-label { display: inline; }
   .search-btn kbd { display: inline-block; margin-left: auto; }
 }
 
-/* ---- icons ---- */
+/* ---- icons: SF Symbols-style line icons ---- */
 .icon { width: 20px; height: 20px; flex: none; display: block; }
 [data-icon] { display: inline-flex; }
-#theme-btn.spin .icon { animation: theme-spin var(--t-slow) var(--ease-spring) both; }
-@keyframes theme-spin { from { transform: rotate(-120deg) scale(.5); opacity: 0; } }
 
-/* ---- phone tab bar and More sheet ---- */
+/* ---- the phone tab bar and the More sheet (iOS) ---- */
 .tabs {
   position: fixed;
   left: 0; right: 0; bottom: 0;
@@ -590,11 +538,10 @@ body {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   height: calc(var(--tabs-h) + var(--safe-b));
   padding: 0 4px var(--safe-b);
-  background: color-mix(in srgb, var(--road-2) 80%, transparent);
-  border-top: 1px solid var(--line);
-  box-shadow: inset 0 1px 0 var(--hi);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
+  border-top: 1px solid var(--hairline);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
 }
 .tabs > a, .tabs > button {
   position: relative;
@@ -602,68 +549,27 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   background: none;
-  color: var(--fog);
-  font: 500 13px/1.1 var(--font-body);
+  color: var(--text-2);
+  font: 500 11px/1.1 var(--font);
+  letter-spacing: 0;
   text-decoration: none;
   cursor: pointer;
 }
 .tabs > :focus-visible { outline-offset: -2px; }
-.tab-icon {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 28px;
-  border-radius: 999px;
-}
-.tabs .icon { width: 22px; height: 22px; transition: transform var(--t) var(--ease-spring); }
-.tabs [aria-current="page"], .tabs .is-current { color: var(--ink); }
-.tabs [aria-current="page"] .tab-icon, .tabs .is-current .tab-icon {
-  background: color-mix(in srgb, var(--amber-fill) 14%, transparent);
-}
-.tabs [aria-current="page"] .icon, .tabs .is-current .icon { color: var(--amber); transform: translateY(-1px); }
+.tab-icon { display: grid; place-items: center; height: 28px; }
+.tabs .icon { width: 24px; height: 24px; }
+.tabs [aria-current="page"], .tabs .is-current { color: var(--accent-text); }
 .tabs .count {
   position: absolute;
-  top: 6px;
+  top: 4px;
   left: calc(50% + 6px);
   margin: 0;
-}
-/* the tab bar's lane line: an amber streak on the top edge over the current tab */
-.tabs-lane {
-  position: absolute;
-  top: -1px;
-  left: 0;
-  width: 20%;
-  height: 100%;
-  pointer-events: none;
-  will-change: transform;
-}
-.tabs-lane::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 50%;
-  width: 32px;
-  height: 3px;
-  margin-left: -16px;
-  border-radius: 0 0 3px 3px;
-  background: var(--amber-fill);
-  box-shadow: 0 0 10px 1px color-mix(in srgb, var(--amber-fill) 75%, transparent);
-}
-.tabs-lane::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 50%;
-  width: 64px;
-  height: 40px;
-  margin-left: -32px;
-  background: radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--amber-fill) 16%, transparent), transparent);
 }
 
 .sheet {
@@ -674,36 +580,69 @@ body {
   max-height: 80dvh;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--line);
-  border-bottom: 0;
-  border-radius: 18px 18px 0 0;
-  background: var(--road-3);
-  color: var(--ink);
-  box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--hi);
+  border: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xl);
 }
-.sheet[open] { animation: sheet-in var(--t-slow) var(--ease-out); }
+.sheet[open] { animation: sheet-in var(--dur) var(--ease); }
 .sheet::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-.sheet[open]::backdrop { animation: fade-in var(--t) var(--ease-out); }
+.sheet[open]::backdrop { animation: fade-in var(--dur) var(--ease); }
 @keyframes sheet-in { from { transform: translateY(100%); } }
 @keyframes fade-in { from { opacity: 0; } }
-.sheet-inner { display: grid; gap: 8px; padding: 12px 12px calc(16px + var(--safe-b)); }
-.sheet-inner::before {
+.sheet-inner { display: grid; gap: 12px; padding: 8px 16px calc(20px + var(--safe-b)); }
+.sheet-inner::before { /* the grabber */
   content: "";
   justify-self: center;
   width: 36px;
-  height: 4px;
-  margin-bottom: 2px;
-  border-radius: 2px;
-  background: var(--line-strong);
+  height: 5px;
+  border-radius: 3px;
+  background: var(--control-line);
+  opacity: .6;
 }
-.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 12px; }
-.sheet-head h2 { font-size: 17px; }
-.sheet-nav { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.sheet-nav a { min-height: 48px; font-size: 17px; }
-.sheet .conn { padding: 8px 12px 0; color: var(--fog-raised); }
-.alert-banner dl.pairs dt, .alert-more { color: var(--fog-raised); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 4px; }
+.sheet-head h2 { font-size: 17px; font-weight: 600; }
+/* an inset grouped list */
+.sheet-nav {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated-2);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.sheet-nav li + li a::before { /* the hairline, inset past the icon */
+  content: "";
+  position: absolute;
+  top: 0; right: 0; left: 46px;
+  border-top: 1px solid var(--hairline);
+}
+.sheet-nav a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 16px;
+  color: var(--text);
+  font-size: 17px;
+  text-decoration: none;
+}
+.sheet-nav a .icon { width: 20px; height: 20px; }
+.sheet-nav a:hover { background: var(--fill); }
+.sheet-nav a[aria-current="page"] { background: var(--selected); font-weight: 500; }
+.sheet-nav a:focus-visible { outline-offset: -2px; }
+.sheet .conn { padding: 0 4px; }
+.alert-banner dl.pairs dt, .alert-more { color: var(--text-2); }
 
-/* ---- the plate chip ---- */
+/* ---- the plate chip ----
+   The hero object: the cream plate face, its condensed letters and rivets, sizes as before.
+   A quiet shadow, no sheen. The confidence ticks under the characters read like lane
+   markings: sure characters join into one solid line, one to look at again breaks it into
+   dashes (red when unsure). */
 .plate {
   --fs: 28px;
   --gap: .07em;
@@ -717,16 +656,10 @@ body {
   column-gap: var(--gap);
   padding: .3em .44em .2em;
   border-radius: 6px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 38%, rgba(0, 0, 0, 0) 70%, rgba(31, 59, 143, .06)),
-    var(--plate);
+  background: var(--plate);
   color: var(--plate-ink);
-  box-shadow:
-    inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)),
-    inset 0 -1px 0 2px rgba(31, 59, 143, .06),
-    0 1px 0 var(--emboss),
-    var(--plate-drop);
-  font: 700 var(--fs)/1 var(--font-display);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 22%, var(--plate)), var(--shadow-sm);
+  font: 700 var(--fs)/1 var(--font-plate);
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   text-decoration: none;
@@ -738,8 +671,6 @@ body {
   grid-row: 1;
   min-width: .44em; /* near fixed pitch, like a real plate: I and 1 get a full cell */
   text-align: center;
-  text-shadow: 0 -1px 0 rgba(255, 255, 255, .85), 0 1px 0 rgba(15, 30, 80, .3);
-  transform-origin: 50% 40%;
 }
 .plate .sep { min-width: .26em; }
 /* rivets */
@@ -754,17 +685,14 @@ body {
 }
 .plate::before { left: 22%; }
 .plate::after { right: 22%; }
-/* Confidence ticks read like lane markings. Sure characters join into one solid line;
-   a character to look at again breaks it into dashes (red when unsure). They draw in from
-   the left when a read lands (motion.js flipIn). */
 .tick {
   grid-row: 2;
   justify-self: stretch;
   position: relative;
-  height: 3px;
+  height: 2px;
   margin: max(3px, .12em) calc(var(--gap) / -2 - .5px) 0; /* overlap: no seams between joined ticks */
+  border-radius: 1px;
   background: var(--tick);
-  transform-origin: 0 50%;
 }
 .tick.maybe, .tick.unsure { background: none; }
 .tick.maybe::before, .tick.maybe::after, .tick.unsure::before, .tick.unsure::after {
@@ -777,62 +705,18 @@ body {
 }
 .tick.maybe::before, .tick.unsure::before { left: 14%; }
 .tick.maybe::after, .tick.unsure::after { right: 14%; }
-.tick.unsure::before, .tick.unsure::after { background: color-mix(in srgb, var(--stop) 85%, #000); } /* 3:1+ on cream in both themes */
+.tick.unsure::before, .tick.unsure::after { background: #D70015; } /* 3:1+ on the cream face */
 .plate.sm { --fs: 18px; padding: .32em .5em .22em; border-radius: 5px; }
-.plate.sm .plate-text > span { text-shadow: 0 1px 0 rgba(15, 30, 80, .18); }
+.plate.sm .tick { height: 1.5px; }
 .plate.md { --fs: 28px; }
-.plate.lg { --fs: clamp(56px, 4vw + 40px, 92px); padding: .26em .4em .18em; border-radius: 10px; }
-.plate.lg .tick { height: 4px; }
-a.plate { cursor: pointer; transition: transform var(--t) var(--ease-out); }
-a.plate:hover {
-  box-shadow: inset 0 0 0 2px var(--amber-fill), 0 1px 0 var(--emboss), 0 6px 18px -6px color-mix(in srgb, var(--amber-fill) 55%, transparent);
-  transform: translateY(-1px);
-}
-/* The retroreflective sheen: a light band sweeps the face once on hover and on keyboard
-   focus (and when motion.js glint() runs), like headlights catching the sheeting. */
-.plate-sheen {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  overflow: hidden;
-  pointer-events: none;
-}
-.plate-sheen::before {
-  content: "";
-  position: absolute;
-  top: -30%;
-  bottom: -30%;
-  left: 0;
-  width: 42%;
-  background: linear-gradient(100deg,
-    rgba(255, 255, 255, 0) 8%, rgba(214, 246, 255, .35) 30%, rgba(255, 255, 255, .85) 48%,
-    rgba(255, 228, 170, .45) 60%, rgba(255, 255, 255, 0) 88%);
-  transform: translateX(-160%) skewX(-16deg);
-  mix-blend-mode: screen;
-}
-.plate:hover > .plate-sheen::before,
-.plate:focus-visible > .plate-sheen::before,
-.plate-sheen.run::before { animation: glint 780ms var(--ease-out); }
-@keyframes glint {
-  from { transform: translateX(-160%) skewX(-16deg); }
-  to { transform: translateX(320%) skewX(-16deg); }
-}
-/* the blank split-flap card a character lands on (motion.js flipIn) */
-.flip-card {
-  justify-self: stretch;
-  align-self: stretch;
-  margin: -.03em -.035em;
-  border-radius: 2px;
-  background: linear-gradient(180deg,
-    color-mix(in srgb, var(--plate-ink) 7%, var(--plate)) 0 48.5%,
-    color-mix(in srgb, var(--plate-ink) 34%, var(--plate)) 48.5% 51.5%,
-    color-mix(in srgb, var(--plate-ink) 11%, var(--plate)) 51.5%);
-  box-shadow: 0 1px 2px rgba(15, 30, 80, .25);
-  pointer-events: none;
-}
-/* the card drops from its top hinge (outranks .plate-text > span's 50% 40%) */
-.plate-text > .flip-card { transform-origin: 50% 0; }
-/* A small chip link is under 40 px tall: on touch screens an invisible box around it takes
+.plate.lg { --fs: clamp(56px, 4vw + 40px, 92px); padding: .26em .4em .18em; border-radius: 10px; box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--plate-ink) 22%, var(--plate)), var(--shadow-md); }
+.plate.lg .tick { height: 3px; }
+/* the old sheen layer (a view may still add one): gone */
+.plate-sheen { display: none; }
+a.plate { cursor: pointer; transition: box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
+a.plate:hover { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 34%, var(--plate)), var(--shadow-md); }
+a.plate:active { transform: scale(.98); }
+/* A small chip link is under 44 px tall: on touch screens an invisible box around it takes
    the tap (the rivets already use ::before and ::after). */
 .plate-hit { display: none; }
 @media (pointer: coarse) {
@@ -847,132 +731,91 @@ a.plate:hover {
   }
 }
 
-/* ---- buttons ---- */
+/* ---- buttons ----
+   One shape for the whole app: 8 px corners (a Mac app's controls, not a landing page's
+   pills). Default and .ghost are the secondary button (--surface fill, accent text);
+   .primary is the accent fill with a white label; .plain is text only; .danger is red
+   text, and .primary.danger the red fill for the final confirm. Hover darkens slightly;
+   a press scales to .98. No glows. */
 .btn {
   position: relative;
-  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 40px;
+  gap: 6px;
+  min-height: 36px;
   padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--road-3);
-  color: var(--ink);
-  box-shadow: inset 0 1px 0 var(--hi);
-  font: 500 15px/1.2 var(--font-body);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--accent-text);
+  font: 500 15px/1.2 var(--font);
+  letter-spacing: -.01em;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: transform var(--t-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease), filter var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.btn:hover { border-color: var(--line-strong); }
+.btn:hover { background: color-mix(in srgb, var(--text) 5%, var(--surface)); }
 .btn:active { transform: scale(.98); }
-.btn .icon { width: 18px; height: 18px; margin-left: -2px; }
-/* primary: the amber of a sodium streetlight, lit from above */
-.btn.primary {
-  border-color: color-mix(in srgb, var(--amber-fill) 70%, #000);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .06) 48%, rgba(0, 0, 0, 0) 52%, rgba(120, 60, 0, .1)),
-    var(--amber-fill);
-  color: var(--amber-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 1px 2px rgba(0, 0, 0, .25);
-  font-weight: 500;
-}
-.btn.primary::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  z-index: -1;
-  border-radius: inherit;
-  box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--amber-fill) 80%, transparent), 0 0 0 1px color-mix(in srgb, var(--amber-fill) 30%, transparent);
-  opacity: 0;
-  transition: opacity var(--t) var(--ease-out);
-  pointer-events: none;
-}
-.btn.primary:hover { border-color: color-mix(in srgb, var(--amber-fill) 70%, #000); transform: translateY(-1px); }
-.btn.primary:hover::after { opacity: 1; }
-.btn.primary:active { transform: translateY(0) scale(.98); }
-/* ghost: transparent with a line border; hover fills --road-3 */
-.btn.ghost { border-color: var(--line); background: transparent; box-shadow: none; }
-.btn.ghost::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--road-3);
-  box-shadow: inset 0 1px 0 var(--hi);
-  opacity: 0;
-  transition: opacity var(--t-fast) var(--ease-out);
-}
-.btn.ghost:hover::before { opacity: 1; }
-/* danger: tail-light red */
-.btn.danger {
-  border-color: color-mix(in srgb, var(--stop) 55%, var(--line));
-  background: transparent;
-  color: var(--stop-text);
-}
-.btn.danger:hover {
-  border-color: var(--stop);
-  background: color-mix(in srgb, var(--stop) 12%, transparent);
-  box-shadow: 0 0 16px -4px color-mix(in srgb, var(--stop) 50%, transparent);
-}
-/* Solid red: white label on --stop-fill (4.5:1+ in both themes). The top highlight fades
-   out by 32% of the height, above the label, so the label never sits on it. */
-.btn.primary.danger {
-  border-color: transparent;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, 0) 32%), var(--stop-fill);
-  color: #fff;
-}
-.btn.primary.danger::after { box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--stop) 70%, transparent); }
-.btn.sm { min-height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; transform: none; }
-.btn:disabled::after, .btn[aria-disabled="true"]::after { opacity: 0; }
+.btn .icon { width: 17px; height: 17px; margin-left: -2px; }
+.btn.primary { background: var(--accent-fill); color: #fff; }
+.btn.primary:hover { background: color-mix(in srgb, #000 9%, var(--accent-fill)); }
+.btn.ghost { background: var(--surface); }
+.btn.plain { min-height: 32px; padding: 0 8px; background: transparent; }
+.btn.plain:hover { background: var(--fill); }
+.btn.danger { color: var(--red-text); }
+.btn.primary.danger { background: var(--red-fill); color: #fff; }
+.btn.primary.danger:hover { background: color-mix(in srgb, #000 9%, var(--red-fill)); }
+.btn.sm { min-height: 30px; padding: 0 12px; font-size: 13px; letter-spacing: 0; }
+.btn.sm .icon { width: 15px; height: 15px; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; transform: none; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (pointer: coarse) {
+  .btn { min-height: 44px; }
   .btn.sm, .icon-btn.sm { min-height: 40px; min-width: 40px; }
 }
 
-/* ---- form controls ---- */
-/* :where() keeps these at element specificity, so any class rule can restyle a control. */
+/* ---- form controls ----
+   A filled field with a 3:1 outline; focus turns the outline accent and adds a soft 4 px
+   accent ring (the outline is the visible focus indicator: 3:1 on every surface).
+   :where() keeps these at element specificity, so any class rule can restyle a control. */
 input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])),
 select, textarea {
   width: 100%;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--road-3);
-  color: var(--ink);
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+  background: var(--elevated-2);
+  color: var(--text);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
-textarea { min-height: 96px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
+textarea { min-height: 96px; padding: 8px 11px; resize: vertical; line-height: 1.47; }
 select { padding-right: 32px; }
-input::placeholder, textarea::placeholder { color: var(--fog-raised); opacity: 1; }
-input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])):hover,
-select:hover, textarea:hover { border-color: color-mix(in srgb, var(--fog) 80%, var(--line)); }
-/* Focus: the amber outline is the keyboard focus indicator; the xenon halo around it is
-   headlight decoration only. */
+input::placeholder, textarea::placeholder { color: var(--text-2); opacity: 1; }
 input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])):focus-visible,
 select:focus-visible, textarea:focus-visible {
-  outline-offset: 1px;
-  border-color: var(--xenon);
-  box-shadow: 0 0 0 5px color-mix(in srgb, var(--xenon) 16%, transparent), 0 0 22px 2px color-mix(in srgb, var(--xenon) 22%, transparent);
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
 }
-input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--amber-fill); }
+input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--accent); }
+@media (pointer: coarse) {
+  input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])), select { min-height: 44px; }
+}
 .field { display: grid; gap: 6px; }
 .field > label, .field > .label { font-weight: 500; }
-.field .hint { color: var(--fog); font-size: 13px; }
-.field .error { color: var(--stop-text); font-size: 13px; }
+.field .hint { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.field .error { color: var(--red-text); font-size: 13px; letter-spacing: 0; }
 
-/* switch: the knob springs across; the track lights amber */
+/* the switch: an iOS switch. Green when on, grey when off, a white knob with a shadow that
+   slides on the spring. */
 .switch {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 36px;
   cursor: pointer;
 }
 .switch input {
@@ -980,53 +823,46 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   -webkit-appearance: none;
   position: relative;
   flex: none;
-  width: 38px;
-  height: 22px;
+  width: 42px;
+  height: 26px;
   margin: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--road);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-3) 26%, transparent);
+  box-shadow: inset 0 0 0 1px var(--control-line);
   cursor: pointer;
-}
-.switch input::before {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .3), rgba(255, 255, 255, 0) 60%), var(--amber-fill);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--amber-fill) 45%, transparent);
-  opacity: 0;
-  transition: opacity var(--t) var(--ease-out);
+  transition: background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 .switch input::after {
   content: "";
   position: absolute;
-  top: 3px; left: 3px;
-  width: 14px; height: 14px;
+  top: 2px; left: 2px;
+  width: 22px; height: 22px;
   border-radius: 50%;
-  background: var(--fog);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .35);
-  transition: transform var(--t) var(--ease-spring);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .25), 0 0 0 .5px rgba(0, 0, 0, .06);
+  transition: transform var(--dur) var(--spring), width var(--dur-fast) var(--ease);
 }
-.switch input:checked { border-color: transparent; }
-.switch input:checked::before { opacity: 1; }
-.switch input:checked::after { background: var(--amber-ink); transform: translateX(16px); }
-.switch input:active::after { transform: scaleX(1.2); }
-.switch input:checked:active::after { transform: translateX(14px) scaleX(1.2); }
-.switch input:disabled { opacity: .5; cursor: not-allowed; }
+.switch input:checked { background: var(--green); box-shadow: none; }
+.switch input:checked::after { transform: translateX(16px); }
+.switch input:active::after { width: 26px; }
+.switch input:checked:active::after { transform: translateX(12px); }
+.switch input:focus-visible { outline-offset: 2px; }
+.switch input:disabled { opacity: .45; cursor: not-allowed; }
 
-/* segmented control: .seg > .seg-item > input[type=radio] + span (motion.js segPill() slides the pill) */
+/* the segmented control, macOS style: a --surface track, the selected segment a raised
+   thumb (white; #636366 in dark) that slides (motion.js segPill()).
+   Markup: .seg > .seg-item > input[type=radio] + span */
 .seg {
   position: relative;
   display: inline-flex;
   gap: 2px;
   min-width: 0;
   margin: 0;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--road) 55%, transparent);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .18);
+  padding: 2px;
+  border: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 6%, var(--surface));
 }
 .seg-item {
   position: relative;
@@ -1034,11 +870,13 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 34px;
-  padding: 0 16px;
-  border-radius: 9px;
-  color: var(--fog);
+  min-height: 28px;
+  padding: 0 14px;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13px;
   font-weight: 500;
+  letter-spacing: 0;
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
@@ -1052,35 +890,36 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   border-radius: inherit;
   cursor: pointer;
 }
-.seg-item input:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.seg-item input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .seg-item span { position: relative; } /* above the input's box */
-.seg-item:hover { color: var(--ink); }
-.seg-item:has(input:checked) { color: var(--ink); }
-.seg:not(.has-pill) .seg-item:has(input:checked) { background: var(--road-3); box-shadow: inset 0 0 0 1px var(--line); }
+.seg:not(.has-pill) .seg-item:has(input:checked) { background: var(--thumb); box-shadow: var(--shadow-sm), 0 0 0 .5px var(--separator); }
 .seg-pill {
   position: absolute;
   top: 0;
   left: 0;
   z-index: 0;
-  border-radius: 9px;
-  background: var(--road-3);
-  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 var(--hi), 0 2px 10px -4px rgba(0, 0, 0, .4), 0 3px 0 -1px color-mix(in srgb, var(--amber-fill) 70%, transparent);
+  border-radius: 7px;
+  background: var(--thumb);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 .5px rgba(0, 0, 0, .06);
   transform-origin: 0 50%;
   pointer-events: none;
   will-change: transform;
 }
-@media (pointer: coarse) { .seg-item { min-height: 40px; } }
+@media (pointer: coarse) { .seg-item { min-height: 36px; } }
 
-/* ---- panels, rows, tables ---- */
-.panel {
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--glass);
+/* ---- cards, lists, tables ----
+   Cards: triple defense, always: a background step, a 1 px --separator border, and
+   shadow-sm. Lists are inset grouped lists, as in System Settings: rows on a card, hairlines
+   inset from the left, 44 px rows, hover --fill, the selected or new row a soft accent tint. */
+.panel, .card {
+  padding: 20px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
   background-clip: padding-box;
-  box-shadow: inset 0 1px 0 var(--hi);
+  box-shadow: var(--shadow-sm);
 }
-.panel > h2, .panel-head h2 { font-size: 22px; }
+.panel > h2, .panel-head h2 { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
 .panel-head {
   display: flex;
   align-items: center;
@@ -1088,66 +927,53 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   gap: 12px;
   margin-bottom: 12px;
 }
-/* Interactive panels (a link, or .is-link) lift on hover; the others stay put. */
-a.panel, .panel.is-link { transition: transform var(--t) var(--ease-out); }
-a.panel::after, .panel.is-link::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  box-shadow: 0 14px 34px -14px rgba(0, 0, 0, .55), 0 0 0 1px var(--line-strong);
-  opacity: 0;
-  transition: opacity var(--t) var(--ease-out);
-  pointer-events: none;
-}
-a.panel, .panel.is-link { position: relative; color: inherit; text-decoration: none; }
-a.panel:hover, .panel.is-link:hover { transform: translateY(-2px); }
-a.panel:hover::after, .panel.is-link:hover::after { opacity: 1; }
+/* a group title above a card (System Settings' section headers) */
+.group-title { margin: 0 0 8px 4px; font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+/* Interactive cards (a link, or .is-link): a slightly deeper shadow on hover, no lift. */
+a.panel, .panel.is-link { position: relative; color: inherit; text-decoration: none; transition: box-shadow var(--dur) var(--ease); }
+a.panel:hover, .panel.is-link:hover { box-shadow: var(--shadow-md); }
 
 .rows {
   display: grid;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--glass);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
   background-clip: padding-box;
-  box-shadow: inset 0 1px 0 var(--hi);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 .row {
+  --inset: 16px; /* where a row's hairline starts; a row with a thumbnail sets it past it */
   position: relative;
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
-  padding: 12px 16px;
+  min-height: 44px;
+  padding: 10px 16px;
   background: transparent;
 }
-.rows > .row + .row { border-top: 1px solid var(--line); }
-/* a row that is a link: the xenon edge of a passing headlight */
-a.row { color: inherit; text-decoration: none; }
-a.row::before {
+.rows > .row + .row::before { /* the inset hairline */
   content: "";
   position: absolute;
-  left: 0; top: 0; bottom: 0;
-  width: 3px;
-  background: var(--xenon);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--xenon) 60%, transparent);
-  transform: scaleY(0);
-  transition: transform var(--t) var(--ease-out);
+  top: 0; right: 0; left: var(--inset);
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
 }
-a.row:hover { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
-a.row:hover::before, a.row:focus-visible::before { transform: scaleY(1); }
+a.row { color: inherit; text-decoration: none; transition: background-color var(--dur-fast) var(--ease); }
+a.row:hover { background: var(--fill); }
 a.row:focus-visible { outline-offset: -2px; }
+.row.is-selected, .row[aria-current="true"], .row.is-new { background: var(--accent-tint); }
 .row .thumb {
   display: block;
   width: 96px;
-  height: 48px;
+  height: 54px;
   border-radius: 6px;
-  background: var(--road-3);
+  background: var(--surface);
   object-fit: cover;
 }
 .row .details { min-width: 0; display: grid; gap: 2px; }
-.row .meta { color: var(--fog); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.row .meta { color: var(--text-2); font-size: 13px; letter-spacing: 0; text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 599px) {
   .row {
     grid-template-columns: auto minmax(0, 1fr);
@@ -1165,59 +991,59 @@ a.row:focus-visible { outline-offset: -2px; }
   max-width: 100%;
   max-height: calc(100dvh - 180px);
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--glass);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
   background-clip: padding-box;
-  box-shadow: inset 0 1px 0 var(--hi);
+  box-shadow: var(--shadow-sm);
 }
-/* lists inside a panel sit on the panel's glass */
+/* lists inside a card sit on the card */
 .panel .rows, .panel .table-wrap {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
 }
-.table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 15px; }
+.table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; letter-spacing: -.005em; }
 .table th {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--road-2) 96%, transparent);
-  color: var(--fog);
-  font-size: 13px;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
   font-weight: 500;
+  letter-spacing: 0;
   text-align: left;
   white-space: nowrap;
 }
-.table td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+.table td { height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--hairline); vertical-align: middle; white-space: nowrap; }
 .table td.wrap { white-space: normal; min-width: 16ch; }
 .table tbody tr:last-child td { border-bottom: 0; }
-/* hover: a faint xenon wash and the xenon edge of a passing headlight (a shadow, so the
-   cells' own ::before and ::after stay free for views, like the watchlist's phone labels) */
-.table tbody tr:hover td { background: color-mix(in srgb, var(--xenon) 5%, transparent); }
-.table tbody tr:hover td:first-child, .table tbody tr:focus-within td:first-child {
-  box-shadow: inset 3px 0 0 var(--xenon), inset 12px 0 14px -10px color-mix(in srgb, var(--xenon) 60%, transparent);
-}
+.table tbody tr:hover td { background: var(--fill); }
+.table tbody tr.is-selected td, .table tbody tr.is-new td, .table tbody tr[aria-current="true"] td { background: var(--accent-tint); }
 .table .num { text-align: right; }
 
-/* ---- status and feedback ---- */
-/* Pill badges with a coloured dot: the token mixed about 16% into the surface, the text a
-   70/30 mix of the token and --ink (4.5:1 on every surface, both themes). */
+/* ---- badges and status dots ----
+   Small pills: the status colour at 12% behind text in a darker mix of its -text colour
+   (4.5:1 on every surface, both themes; scripts/check_contrast.py), a 6 px dot where it
+   helps. Neutral (.fog) badges are --surface with --text-2. */
 .badge {
-  --tone: var(--fog);
+  --tone: var(--text-3);
+  --tone-text: var(--text-2);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  padding: 0 10px 0 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tone) 16%, transparent);
-  color: color-mix(in srgb, var(--tone) 70%, var(--ink));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 22%, transparent);
-  font-size: 13px;
+  gap: 5px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  color: color-mix(in srgb, var(--tone-text) 86%, var(--text));
+  font-size: 12px;
   font-weight: 500;
+  letter-spacing: 0;
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -1228,50 +1054,30 @@ a.row:focus-visible { outline-offset: -2px; }
   height: 6px;
   border-radius: 50%;
   background: var(--tone);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--tone) 70%, transparent);
 }
 .badge:has(> .icon)::before, .badge:has(> .dot)::before, .badge.no-dot::before { display: none; }
-.badge:has(> .icon) { padding-left: 8px; }
-.badge.go { --tone: var(--go); }
-.badge.stop { --tone: var(--stop); }
-.badge.amber { --tone: var(--amber); }
-.badge.xenon { --tone: var(--xenon); }
-.badge.dusk { --tone: var(--dusk); }
-.badge.fog { --tone: var(--fog); }
-/* a live badge: its dot pulses */
-.badge.live::before { animation: dot-pulse-dot 2.4s var(--ease-out) infinite; }
+.badge:has(> .icon) { padding-left: 6px; }
+.badge.go { --tone: var(--green); --tone-text: var(--green-text); }
+.badge.stop { --tone: var(--red); --tone-text: var(--red-text); }
+.badge.amber { --tone: var(--orange); --tone-text: var(--orange-text); }
+.badge.xenon, .badge.dusk { --tone: var(--accent); --tone-text: var(--accent-text); }
+.badge.fog { --tone: var(--text-3); --tone-text: var(--text-2); background: var(--surface); }
+.badge.fog::before { background: var(--text-3); }
 /* a sighting's alert badge (ui.js alertBadge), and a row of badges that wraps */
-.alert-badge .icon { width: 14px; height: 14px; }
+.alert-badge .icon { width: 13px; height: 13px; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
 /* the off-screen field copyText() selects when the async clipboard is not allowed */
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+/* Status dots are still: a soft halo says "live", nothing loops. */
 .dot { position: relative; display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.dot.go { background: var(--go); }
-.dot.stop { background: var(--stop); }
-.dot.amber { background: var(--amber); }
-.dot.xenon { background: var(--xenon); }
-.dot.dusk { background: var(--dusk); }
-.dot.fog { background: var(--fog); }
-/* status dots that say "live" pulse softly: the connection, a camera watching (.dot.pulse) */
-.dot.pulse::after, .conn[data-state="live"] .dot::after, .conn[data-state="reconnecting"] .dot::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: inherit;
-  animation: dot-pulse 2.4s var(--ease-out) infinite;
-}
-.conn[data-state="live"] .dot { box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent); }
-.dot.go.pulse { box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
-.dot.xenon.pulse { box-shadow: 0 0 8px color-mix(in srgb, var(--xenon) 70%, transparent); }
-@keyframes dot-pulse {
-  0% { transform: scale(1); opacity: .75; }
-  70%, 100% { transform: scale(3.2); opacity: 0; }
-}
-@keyframes dot-pulse-dot {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(.7); opacity: .55; }
-}
+.dot.go { background: var(--green); }
+.dot.stop { background: var(--red); }
+.dot.amber { background: var(--orange); }
+.dot.xenon, .dot.dusk { background: var(--accent); }
+.dot.fog { background: var(--text-3); }
+.dot.pulse, .conn[data-state="live"] .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.dot.pulse:not(.go) { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent); }
+.dot.stop.pulse { box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
 .swatch {
   display: inline-block;
   flex: none;
@@ -1279,7 +1085,7 @@ a.row:focus-visible { outline-offset: -2px; }
   height: 12px;
   border-radius: 50%;
   background: var(--swatch, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
   vertical-align: -1px;
 }
 
@@ -1287,191 +1093,78 @@ a.row:focus-visible { outline-offset: -2px; }
 .veh { display: inline-grid; gap: 2px; min-width: 0; }
 .veh-model { font-weight: 500; }
 .veh-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; }
-.veh-est { color: var(--fog); font-size: 13px; }
-.dialog .veh-est, .alert-banner .veh-est { color: var(--fog-raised); }
+.veh-est { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 
 dl.pairs { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
 dl.pairs > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-dl.pairs dt { color: var(--fog); font-size: 13px; }
+dl.pairs dt { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 
-/* ---- empty states: the road runs on toward what the page is waiting for ---- */
+/* ---- empty states: a large line icon, a title, one line of direction, one button ---- */
 .empty {
   display: grid;
-  justify-items: start;
+  justify-items: center;
   align-content: start;
-  gap: 8px;
+  gap: 6px;
   max-width: 1240px;
-  padding: 28px 32px 32px;
-  border: 1.5px dashed var(--line);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--road-2) 40%, transparent);
+  padding: 48px 24px;
+  text-align: center;
 }
-.empty-icon {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 8px;
-  border-radius: 12px;
-  background: var(--road-2);
-  color: var(--fog);
-}
-.empty-icon .icon { width: 24px; height: 24px; }
-.empty h2 { font-size: 22px; }
-.empty h3 { font-size: 17px; }
-.empty p { max-width: 60ch; color: var(--fog); }
-.empty .actions { margin-top: 12px; }
-@media (max-width: 599px) {
-  .empty { padding: 20px 20px 24px; }
-}
-.empty-art {
-  --art-lane: var(--amber-fill);
-  --art-glow: var(--xenon);
-  position: relative;
-  display: block;
-  width: 184px;
-  height: 96px;
-  margin: 0 0 6px -12px;
-  overflow: hidden;
-  perspective: 120px;
-  perspective-origin: 50% 0;
-  /* the road comes out of the dark at the bottom */
-  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
-  mask-image: linear-gradient(to bottom, #000 70%, transparent);
-}
-.empty-art[data-tone="stop"] { --art-lane: var(--stop); --art-glow: var(--stop); }
-.empty-art.is-compact { zoom: .8; }
-/* headlights reaching the far end of the road */
-.empty-art::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 0;
-  width: 132px;
-  height: 58px;
-  margin-left: -66px;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--art-glow) 30%, transparent), transparent);
-}
-.art-road {
-  position: absolute;
-  left: 50%;
-  bottom: -24px;
-  width: 150px;
-  height: 300px;
-  margin-left: -75px;
-  border-left: 2px solid var(--line-strong);
-  border-right: 2px solid var(--line-strong);
-  background:
-    linear-gradient(90deg, transparent 21%, color-mix(in srgb, var(--fog) 22%, transparent) 21% 22%, transparent 22% 78%,
-      color-mix(in srgb, var(--fog) 22%, transparent) 78% 79%, transparent 79%),
-    linear-gradient(to top, color-mix(in srgb, var(--road-3) 70%, transparent), transparent 80%);
-  transform: rotateX(73deg);
-  transform-origin: 50% 100%;
-  -webkit-mask-image: linear-gradient(to top, #000 40%, transparent 86%);
-  mask-image: linear-gradient(to top, #000 40%, transparent 86%);
-  overflow: hidden;
-}
-.art-lane {
-  position: absolute;
-  left: 50%;
-  top: -52px;
-  bottom: 0;
-  width: 5px;
-  margin-left: -2.5px;
-  background: repeating-linear-gradient(to bottom, var(--art-lane) 0 24px, transparent 24px 52px);
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--art-lane) 70%, transparent));
-  animation: lane-run 2.4s linear infinite;
-  will-change: transform;
-}
-.empty-art[data-tone="stop"] .art-lane { animation: none; opacity: .85; }
-@keyframes lane-run { from { transform: translateY(0); } to { transform: translateY(52px); } }
-.art-plate {
-  position: absolute;
-  left: 50%;
-  top: 8px;
-  margin-left: -24px;
-  fill: color-mix(in srgb, var(--plate) 10%, var(--road-2));
-  stroke: var(--ink);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  overflow: visible;
-}
-.art-plate circle { fill: var(--fog); stroke: none; }
-.art-plate path { stroke: var(--fog); stroke-width: 2; stroke-dasharray: 3 2.5; }
-.art-sign {
-  position: absolute;
-  left: 50%;
-  top: 4px;
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  margin-left: -19px;
-  border: 1.5px solid var(--line-strong);
-  border-radius: 50%;
-  background: var(--road-3);
-  color: var(--amber-text);
-  box-shadow: 0 0 18px -2px color-mix(in srgb, var(--art-glow) 40%, transparent);
-}
-.empty-art[data-tone="stop"] .art-sign { color: var(--stop-text); border-color: color-mix(in srgb, var(--stop) 60%, var(--line)); }
+.empty-art, .empty-icon { display: grid; place-items: center; margin-bottom: 10px; color: var(--text-3); }
+.empty-art .icon, .empty-icon .icon { width: 48px; height: 48px; stroke-width: 1.4; }
+.empty h2 { font-size: 22px; font-weight: 600; }
+.empty h3 { font-size: 17px; font-weight: 600; }
+.empty p { max-width: 52ch; color: var(--text-2); }
+.empty .actions { justify-content: center; margin-top: 14px; }
+.empty-art.is-compact .icon { width: 40px; height: 40px; }
+.panel .empty { padding: 32px 16px; }
 
-/* ---- toasts: slide in from the bottom right with a coloured glow bar ---- */
+/* ---- toasts: small rounded cards at the bottom centre, like a macOS notification ---- */
 .toasts {
   position: fixed;
-  right: 16px;
-  left: 16px;
+  left: 50%;
   bottom: calc(var(--tabs-h) + var(--safe-b) + 12px);
   z-index: 60;
   display: grid;
   gap: 8px;
-  justify-items: stretch;
+  justify-items: center;
+  width: min(420px, calc(100vw - 24px));
+  transform: translateX(-50%);
   pointer-events: none;
 }
 @media (min-width: 900px) {
-  .toasts { left: auto; right: 24px; bottom: 24px; width: 400px; }
+  .toasts { left: calc(50% + var(--rail-w) / 2); bottom: 24px; }
 }
 .toast {
-  --toast-tone: var(--xenon);
-  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
   min-height: 48px;
-  padding: 6px 6px 6px 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--glass-3);
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated-2);
   background-clip: padding-box;
-  color: var(--ink);
-  box-shadow: var(--shadow-float), inset 0 1px 0 var(--hi);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 14px;
   pointer-events: auto;
-  animation: toast-in var(--t-slow) var(--ease-spring) both;
+  animation: toast-in var(--dur) var(--ease) both;
 }
-.toast::before {
-  content: "";
-  position: absolute;
-  left: -1px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--toast-tone);
-  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--toast-tone) 70%, transparent);
-}
-.toast.ok { --toast-tone: var(--go); }
-.toast.error, .toast.alert { --toast-tone: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
-.toast-icon { display: inline-flex; color: var(--fog); }
-.toast.ok .toast-icon { color: var(--go); }
-.toast.error .toast-icon, .toast.alert .toast-icon { color: var(--stop); }
+.toast-icon { display: inline-flex; color: var(--accent); }
+.toast-icon .icon { width: 18px; height: 18px; }
+.toast.ok .toast-icon { color: var(--green-text); }
+.toast.error .toast-icon, .toast.alert .toast-icon { color: var(--red-text); }
 .toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-@keyframes toast-in {
-  from { transform: translate(32px, 16px) scale(.94); opacity: 0; }
-  40% { opacity: 1; }
-}
+@keyframes toast-in { from { transform: translateY(8px) scale(.96); opacity: 0; } }
 
-/* ---- the alert banner ---- */
+/* ---- the alert banner: a calm system banner ----
+   A floating card with the bell on a small red square (orange for a possible match, a
+   lookalike read), as a notification's app icon. It slides down when an alert arrives. */
 .alert-banner {
+  --alert-fill: var(--red-fill);
+  --alert-tone: var(--red-text);
   position: fixed;
   top: 8px;
   left: 8px;
@@ -1480,121 +1173,73 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 10px 14px;
-  padding: 12px 12px 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--alert-tone) 40%, var(--line));
-  border-left: 4px solid var(--alert-tone);
-  border-radius: 14px;
-  background: var(--glass-3);
+  gap: 10px 12px;
+  padding: 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated-2);
   background-clip: padding-box;
-  color: var(--ink);
-  box-shadow: var(--shadow-dialog), 0 0 40px -10px color-mix(in srgb, var(--alert-glow) 55%, transparent), inset 0 1px 0 var(--hi);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
 }
-/* Red for a watched plate or an unlisted one; amber for a lookalike read (a possible match).
-   --alert-tone draws what must be seen (the left border, the bell: 3:1 on the banner in
-   both themes, scripts/check_contrast.py); --alert-glow is light only (halo, beacon, the
-   bell's disc), so it can stay the bright sodium amber in daylight. */
-.alert-banner { --alert-tone: var(--stop); --alert-glow: var(--stop); }
-.alert-banner.is-possible { --alert-tone: var(--amber); --alert-glow: var(--amber-fill); }
-/* arrival: it drops in from the top on the spring, and the bell swings */
-.alert-banner.drop { animation: banner-drop var(--t-slow) var(--ease-spring) both; }
-.alert-banner.pulse .alert-icon .icon { animation: bell-swing 1100ms var(--ease-out); }
-@keyframes banner-drop { from { transform: translateY(calc(-100% - 24px)); opacity: 0; } 30% { opacity: 1; } }
-@keyframes bell-swing {
-  0% { transform: rotate(0); }
-  12% { transform: rotate(22deg); }
-  28% { transform: rotate(-18deg); }
-  44% { transform: rotate(12deg); }
-  60% { transform: rotate(-7deg); }
-  76% { transform: rotate(3deg); }
-  100% { transform: rotate(0); }
-}
-/* the beacon: a tail-light (or amber) sweep crossing the top edge while the banner is open */
-.alert-beacon {
-  position: absolute;
-  inset: -1px 0 auto -4px;
-  height: 40px;
-  border-radius: 14px 14px 0 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.alert-beacon::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 34%;
-  height: 100%;
-  background:
-    linear-gradient(90deg, transparent, var(--alert-glow) 50%, transparent) top / 100% 2px no-repeat,
-    radial-gradient(50% 100% at 50% 0, color-mix(in srgb, var(--alert-glow) 30%, transparent), transparent);
-  animation: beacon 3.2s var(--ease-out) infinite;
-  will-change: transform;
-}
-@keyframes beacon {
-  from { transform: translateX(-100%); }
-  70%, to { transform: translateX(300%); }
-}
+.alert-banner.is-possible { --alert-fill: #C93400; --alert-tone: var(--orange-text); }
+.alert-banner.drop { animation: banner-in var(--dur) var(--ease) both; }
+@keyframes banner-in { from { transform: translateY(calc(-100% - 16px)); opacity: 0; } }
 .alert-icon {
   display: grid;
   place-items: center;
   align-self: start;
   width: 32px;
   height: 32px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--alert-glow) 18%, transparent);
-  color: var(--alert-tone);
-  box-shadow: 0 0 16px -2px color-mix(in srgb, var(--alert-glow) 60%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--alert-fill);
+  color: #fff;
 }
-.alert-icon .icon { transform-origin: 50% 4px; }
-.alert-banner:not(.is-possible) .alert-icon { color: color-mix(in srgb, var(--stop) 80%, var(--ink)); }
+.alert-icon .icon { width: 18px; height: 18px; }
 .alert-body { display: grid; gap: 6px; min-width: 0; }
-.alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.alert-label { font: 700 22px/1.1 var(--font-display); letter-spacing: .01em; }
+.alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.alert-label { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
 .alert-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.alert-more { margin-left: auto; font-size: 13px; }
-.alert-note { color: var(--fog-raised); font-size: 13px; }
+.alert-more { margin-left: auto; font-size: 13px; letter-spacing: 0; }
+.alert-note { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 @media (min-width: 900px) {
   .alert-banner {
-    top: 16px;
+    top: 12px;
     left: calc(var(--rail-w) + var(--gutter));
     right: auto;
-    width: min(760px, calc(100vw - var(--rail-w) - 2 * var(--gutter)));
+    width: min(720px, calc(100vw - var(--rail-w) - 2 * var(--gutter)));
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
   .alert-actions { grid-column: auto; }
 }
 
-/* ---- dialogs: scale in over a blurred road ---- */
+/* ---- dialogs: 18 px corners, the deepest shadow, over a dimmed, blurred page ---- */
 .dialog {
   width: min(520px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--road-3);
-  color: var(--ink);
-  box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--hi);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-lg);
+  background: var(--elevated-2);
+  color: var(--text);
+  box-shadow: var(--shadow-xl);
 }
-.dialog[open] { animation: dialog-in var(--t) var(--ease-spring); }
-.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(6px) saturate(1.2); backdrop-filter: blur(6px) saturate(1.2); }
-.dialog[open]::backdrop { animation: fade-in var(--t) var(--ease-out); }
-@keyframes dialog-in { from { transform: translateY(8px) scale(.96); opacity: 0; } }
-.dialog-inner { display: grid; gap: 16px; padding: 16px 20px 20px 24px; }
+.dialog[open] { animation: dialog-in var(--dur) var(--ease); }
+.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.dialog[open]::backdrop { animation: fade-in var(--dur) var(--ease); }
+@keyframes dialog-in { from { transform: scale(.96); opacity: 0; } }
+.dialog-inner { display: grid; gap: 16px; padding: 18px 20px 20px 24px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-right: -8px; }
-.dialog-head h2 { font-size: 24px; font-weight: 700; }
+.dialog-head h2 { font-size: 22px; font-weight: 600; }
 .dialog-body { display: grid; gap: 12px; }
-.dialog-body > p, .dialog .hint { color: var(--fog-raised); }
+.dialog-body > p, .dialog .hint { color: var(--text-2); }
 .dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 /* why an action failed: its own line above the buttons */
-.dialog-error { flex: 1 1 100%; max-width: none; color: var(--stop-text); overflow-wrap: anywhere; }
-.dialog :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]), select, textarea) {
-  background: var(--road-2);
-}
+.dialog-error { flex: 1 1 100%; max-width: none; color: var(--red-text); overflow-wrap: anywhere; }
 
-/* global search */
+/* global search: a Spotlight-style panel */
 .dialog.search {
-  width: min(600px, calc(100vw - 24px));
+  width: min(620px, calc(100vw - 24px));
   margin-top: 12vh;
   margin-bottom: auto;
 }
@@ -1604,23 +1249,27 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 12px 12px 16px;
-  border-bottom: 1px solid var(--line);
+  padding: 10px 10px 10px 14px;
+  border-bottom: 1px solid var(--hairline);
 }
 .search-field > .icon {
   position: absolute;
-  left: 28px;
-  color: var(--xenon-text);
+  left: 26px;
+  color: var(--text-2);
   pointer-events: none;
 }
 .search-field .search-input {
   flex: 1;
   min-height: 44px;
   padding-left: 40px;
-  font-size: 17px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 20px;
+  letter-spacing: -.015em;
 }
+.search-field .search-input:focus-visible { border-color: transparent; box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
 .search-field input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-.search-status { padding: 14px 20px; color: var(--fog-raised); font-size: 13px; }
+.search-status { padding: 14px 20px; color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 .search-status:empty { display: none; }
 .search-results { list-style: none; margin: 0; padding: 6px; max-height: min(420px, 55dvh); overflow-y: auto; }
 .search-results:empty { display: none; }
@@ -1629,124 +1278,86 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   display: flex;
   align-items: center;
   gap: 14px;
-  min-height: 52px;
-  padding: 6px 12px;
-  border-radius: 10px;
+  min-height: 48px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
   cursor: pointer;
-  animation: rise-in 300ms var(--ease-out) backwards;
 }
-.search-results li:nth-child(2) { animation-delay: 30ms; }
-.search-results li:nth-child(3) { animation-delay: 60ms; }
-.search-results li:nth-child(4) { animation-delay: 90ms; }
-.search-results li:nth-child(n + 5) { animation-delay: 120ms; }
-.search-results li[aria-selected="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--xenon) 12%, var(--road-2)), var(--road-2) 70%);
-  box-shadow: inset 3px 0 0 var(--xenon);
-}
-.search-results .search-meta { color: var(--fog-raised); font-size: 13px; }
-.search-results .search-all { color: var(--ink); }
-.search-results .search-all .icon { color: var(--fog); }
+.search-results li:hover { background: var(--fill); }
+.search-results li[aria-selected="true"] { background: var(--accent-tint); }
+.search-results .search-meta { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.search-results .search-all { color: var(--accent-text); }
+.search-results .search-all .icon { color: var(--accent); }
 
 /* ---- motion parts (js/motion.js) ---- */
-@keyframes rise-in { from { transform: translateY(10px); opacity: 0; } }
+@keyframes rise-in { from { transform: translateY(8px); opacity: 0; } }
 /* .arrive: a row that just arrived rises in (views add it to new rows) */
-.arrive { animation: rise-in 420ms var(--ease-out) both; }
+.arrive { animation: rise-in var(--dur) var(--ease) both; }
 
-/* countUp's odometer: digit wheels one line tall; the width is final from the first frame */
+/* countUp: digits slide into place (as SwiftUI's numeric text transition); the width is
+   final from the first frame */
 .odo { display: inline-flex; vertical-align: top; font-variant-numeric: tabular-nums; }
-/* A text-shadow would be cut off at each wheel's edge while it rolls; give a glowing number
-   filter: drop-shadow() on the element instead, which glows around whatever is showing. */
 .is-counting { text-shadow: none !important; }
 .odo-col { display: block; height: 1.2em; height: 1lh; overflow: hidden; }
 .odo-strip { display: flex; flex-direction: column; will-change: transform; }
 .odo-strip > span, .odo-digit, .odo-sep { display: block; height: 1.2em; height: 1lh; white-space: pre; }
 
-/* scanSweep: the xenon reader line with its trailing glow */
+/* scanSweep: the photo dims and a native-looking activity spinner says "Reading plates…" */
 .scan-sweep {
   position: absolute;
   inset: 0;
   z-index: 3;
-  overflow: hidden;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--beam) 5%, transparent);
+  background: rgba(0, 0, 0, .42);
+  color: #fff;
+  font: 500 15px/1.3 var(--font);
+  letter-spacing: -.01em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .4);
   pointer-events: none;
 }
-.scan-line {
+.spinner { position: relative; display: block; width: 28px; height: 28px; }
+.spinner i {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 50%;
   top: 0;
+  width: 2.5px;
   height: 30%;
-  background: linear-gradient(to bottom,
-    color-mix(in srgb, var(--beam) 0%, transparent),
-    color-mix(in srgb, var(--beam) 10%, transparent) 60%,
-    color-mix(in srgb, var(--beam) 34%, transparent) 97%,
-    transparent 97%);
-  will-change: transform;
+  margin-left: -1.25px;
+  border-radius: 2px;
+  background: currentColor;
+  transform-origin: 50% 166.7%;
 }
-.scan-line::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 3%;
-  height: 2px;
-  background: var(--beam-core);
-  box-shadow: 0 0 8px 1px var(--beam), 0 0 26px 5px color-mix(in srgb, var(--beam) 55%, transparent);
-}
-.scan-sweep.is-still { box-shadow: inset 0 0 0 2px var(--beam); background: color-mix(in srgb, var(--beam) 10%, transparent); }
-.scan-sweep.is-still .scan-line { display: none; }
+.spinner i:nth-child(1) { transform: rotate(0deg); opacity: 1; }
+.spinner i:nth-child(2) { transform: rotate(45deg); opacity: .86; }
+.spinner i:nth-child(3) { transform: rotate(90deg); opacity: .72; }
+.spinner i:nth-child(4) { transform: rotate(135deg); opacity: .6; }
+.spinner i:nth-child(5) { transform: rotate(180deg); opacity: .48; }
+.spinner i:nth-child(6) { transform: rotate(225deg); opacity: .38; }
+.spinner i:nth-child(7) { transform: rotate(270deg); opacity: .3; }
+.spinner i:nth-child(8) { transform: rotate(315deg); opacity: .24; }
+/* a spinner anywhere else in the app: currentColor, turning in eight steps */
+.spinner.spin { animation: spinner-turn .8s steps(8, end) infinite; }
+@keyframes spinner-turn { to { transform: rotate(360deg); } }
 
-/* lockOn: corner brackets that close in on a detected plate */
-.lock {
-  position: absolute;
-  inset: -3px;
-  color: var(--lock-color, var(--beam));
-  pointer-events: none;
-  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 70%, transparent));
-}
-.lock i {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  max-width: 40%;
-  max-height: 40%;
-  border: 0 solid currentColor;
-}
-.lock i:nth-child(1) { top: 0; left: 0; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
-.lock i:nth-child(2) { top: 0; right: 0; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
-.lock i:nth-child(3) { bottom: 0; right: 0; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
-.lock i:nth-child(4) { bottom: 0; left: 0; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
-
-/* pulse and headlight */
-.pulse-ring {
+/* pulse (a tint that fades in and out once) and headlight (an accent tint fading out) */
+.pulse-tint, .headlight {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 0 2px var(--pulse-tone), 0 0 18px 2px color-mix(in srgb, var(--pulse-tone) 60%, transparent);
-  pointer-events: none;
-}
-.pulse-tint {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--pulse-tone, var(--stop)) 16%, transparent);
+  background: color-mix(in srgb, var(--pulse-tone, var(--accent)) 14%, transparent);
   opacity: 0;
   pointer-events: none;
 }
-.headlight { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
-.headlight-beam {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 30%;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--xenon) 12%, transparent) 55%, color-mix(in srgb, var(--xenon) 24%, transparent) 85%, transparent);
-}
+.headlight { background: var(--accent-tint); }
 
 /* ---- loops rest while the tab is hidden (motion.js sets .is-hidden) ---- */
 .is-hidden *, .is-hidden *::before, .is-hidden *::after { animation-play-state: paused !important; }
 
-/* ---- reduced motion: the final state at once, nothing loops ---- */
+/* ---- reduced motion: the final state at once, nothing moves ---- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
