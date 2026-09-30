@@ -2,10 +2,10 @@
 // time in view, cameras), its list record, watch rules, the latest vehicle, and a timeline
 // of every sighting with its frame and crop, where a read can be corrected, annotated or
 // deleted. A plate that was never seen and is not on the list can still be watched.
-// Motion: on arrival the plate flips in under a headlight and glints, the facts roll like
-// an odometer, and the timeline is drawn as a road: its lane line draws downward, lighting
-// each sighting's cat's eye as it passes, first as far as the screen shows and then on as
-// the rest scrolls into view. A sighting that arrives live flips in and its cat's eye pulses.
+// The look: the plate is the hero, the facts beside it are big numbers, the record, watch
+// and vehicle share one card, and the sightings are inset grouped lists, one per day.
+// Motion (restrained): on arrival the plate settles in, the counts count up, and the blocks
+// fade up once. A sighting that arrives live fades in and its row tints once.
 // Nothing waits for the camera names: the page renders at once with "Camera 2" and the names
 // are written into those places when they come.
 import { get, send } from '../api.js';
@@ -52,111 +52,13 @@ function latestRgb(s) {
 const TIME_OF_DAY = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const timeOfDay = ts => (iso(ts) ? TIME_OF_DAY.format(new Date(ts * 1000)) : '');
 
-/** Each tone's cat's eye colour (plates.css): fixed and bright in both themes, on asphalt. */
-const EYES = { fog: '--eye-white', go: '--eye-go', amber: '--eye-amber', stop: '--eye-stop' };
-
-/** The colour of a sighting's cat's eye on the road, as its badges say it: tail-light red
- *  for an alert, amber for a possible match or a lookalike of a listed plate, green on your
- *  list, and plain white otherwise. `alert` is the sighting's alertBadge(). */
+/** A sighting's status colour for the tint it gets when it arrives live: red for an alert,
+ *  orange for a possible match or a lookalike of a listed plate, else the accent. `alert` is
+ *  the sighting's alertBadge(). */
 function toneOf(ev, alert) {
-  if (alert) return alert.classList.contains('amber') ? 'amber' : 'stop';
-  if (ev.match_kind === 'exact') return 'go';
-  return ev.match_kind ? 'amber' : 'fog';
-}
-
-/** The timeline's lane line draws itself downward: first as far as the screen shows, then
- *  through each stretch of road as it scrolls into view. Each stop's cat's eye (and day
- *  marker) lights as the line reaches it, and the stops on screen at first rise in with it.
- *  Transform only: the lane's box slides down while the dashes inside slide back up by the
- *  same amount, so the dashes stay put and only the line's end moves. Nothing hides under
- *  reduced motion. Returns {finish()}, which draws everything at once. */
-function driveRoad(road, { delay = 0 } = {}) {
-  const lane = road.querySelector('.pd-lane');
-  const line = lane && lane.firstElementChild;
-  const idle = { finish() {} };
-  if (!line || reducedMotion() || typeof IntersectionObserver !== 'function' || typeof road.animate !== 'function') return idle;
-  const H = road.offsetHeight;
-  if (!H) return idle;
-  const top = road.getBoundingClientRect().top;
-  const stops = [...road.querySelectorAll('.pd-node, .pd-day-mark')].map(el => {
-    const row = el.parentElement;
-    const r = el.getBoundingClientRect();
-    return { el, row, y: r.top - top + r.height / 2, end: row.getBoundingClientRect().bottom - top };
-  });
-  const byRow = new Map(stops.map(st => [st.row, st]));
-  let drawn = 0;
-  let done = false;
-  let timer = 0;
-
-  const place = (t, ms, wait) => {
-    const how = ms ? `transform ${ms}ms linear ${wait}ms` : 'none';
-    lane.style.transition = how;
-    line.style.transition = how;
-    lane.style.transform = `translateY(${t - H}px)`;
-    line.style.transform = `translateY(${H - t}px)`;
-  };
-  const io = new IntersectionObserver(entries => {
-    let to = drawn;
-    for (const e of entries) {
-      const st = e.isIntersecting ? byRow.get(e.target) : null;
-      if (st) to = Math.max(to, st.end);
-    }
-    drawTo(to);
-  }, { rootMargin: '0px 0px -8% 0px' });
-  const ro = typeof ResizeObserver === 'function'
-    ? new ResizeObserver(() => { if (road.offsetHeight !== H) finish(); }) : null; // the road moved: just show it
-
-  function drawTo(target, { wait = 0, rise = false } = {}) {
-    if (done) return;
-    let t = Math.min(H, target);
-    if (stops.every(st => st.y <= t)) t = H; // no stop further down: draw to the road's end
-    if (t <= drawn + 0.5) return;
-    // The first pass ends inside the ~1.2 s entrance: its last row starts rising when the line
-    // reaches it and takes 380 ms (on a tall screen the line just draws faster).
-    const cap = rise ? Math.max(260, 1200 - wait - 380) : 680;
-    const ms = Math.round(Math.min(cap, Math.max(260, (t - drawn) / 1.3)));
-    const seq = sequence(); // the rows the line reaches rise as one moment
-    for (const st of stops) {
-      if (st.y > t || !st.el.classList.contains('is-off')) continue;
-      const at = wait + Math.max(0, Math.round(((st.y - drawn) / (t - drawn)) * ms));
-      st.el.style.transitionDelay = `${at}ms`;
-      st.el.classList.remove('is-off');
-      io.unobserve(st.row);
-      if (rise) {
-        seq.add(st.row, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
-          { at: Math.max(0, at - 60), dur: 380 });
-        // a day's glass strip comes up with its day line
-        const strip = st.row.matches('h3') ? st.row.nextElementSibling : null;
-        if (strip) seq.add(strip, [{ opacity: 0 }, { opacity: 1 }], { at, dur: 320 });
-      }
-    }
-    if (rise) seq.play();
-    place(t, ms, wait);
-    drawn = t;
-    if (t >= H - 0.5) { clearTimeout(timer); timer = setTimeout(finish, wait + ms + 60); }
-  }
-
-  function finish() {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    io.disconnect();
-    if (ro) ro.disconnect();
-    for (const prop of ['transition', 'transform']) { lane.style[prop] = ''; line.style[prop] = ''; }
-    for (const st of stops) { st.el.classList.remove('is-off'); st.el.style.transitionDelay = ''; }
-  }
-
-  // Start with nothing drawn (the stops go dark at once, not with a fade), then draw what
-  // the screen shows now.
-  place(0, 0, 0);
-  for (const st of stops) { st.el.style.transition = 'none'; st.el.classList.add('is-off'); }
-  void lane.offsetWidth;
-  for (const st of stops) st.el.style.transition = '';
-  const onScreen = (window.innerHeight || document.documentElement.clientHeight) - top;
-  for (const st of stops) if (st.y > onScreen) io.observe(st.row);
-  if (ro) ro.observe(road);
-  if (onScreen > 0) drawTo(onScreen, { wait: delay, rise: true });
-  return { finish };
+  if (alert) return alert.classList.contains('amber') ? 'var(--orange)' : 'var(--red)';
+  if (ev.match_kind && ev.match_kind !== 'exact') return 'var(--orange)';
+  return 'var(--accent)';
 }
 
 export function mount(root, params) {
@@ -179,8 +81,7 @@ export function mount(root, params) {
   let painted = false; // the entrance has played (it plays once, on the first answer)
   let shownIds = null; // the sightings the last render showed: new ones arrive with motion
   let visitsShown = null;
-  let road = { finish() {} };
-  let hero = null; // {sig, chip, light}: an unchanged plate keeps its node, so a re-render never cuts its flip
+  let hero = null; // {sig, chip}: an unchanged plate keeps its node, so a re-render never cuts its entrance
 
   /** The address does not name a plate: the server keeps plates of 1 to 10 letters and digits. */
   const notAPlate = () => emptyState({
@@ -341,7 +242,7 @@ export function mount(root, params) {
   function openFrame(ev) {
     const img = h('img', { src: ev.frame_url, alt: `Frame from ${fmtTime(ev.first_seen)} with plate ${ev.display}` });
     const canvas = h('canvas', { class: 'pd-frame-box', 'aria-hidden': 'true' });
-    const note = h('p', { class: 'hint' }, 'The amber box marks the plate that was read.');
+    const note = h('p', { class: 'hint' }, 'The yellow box marks the plate that was read.');
     const box = h('div', { class: 'pd-frame-fit' }, img, canvas);
     const draw = () => {
       const b = Array.isArray(ev.box) ? ev.box.map(Number) : null;
@@ -370,9 +271,15 @@ export function mount(root, params) {
       const ky = H / ih;
       const scale = W / Math.max(1, img.clientWidth); // frame pixels per screen pixel
       const pad = 4 * scale;
-      ctx.lineWidth = 3 * scale;
-      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--beam-amber').trim() || '#FFB224';
-      ctx.strokeRect(b[0] * kx - pad, b[1] * ky - pad, (b[2] - b[0]) * kx + 2 * pad, (b[3] - b[1]) * ky + 2 * pad);
+      ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--box-yellow').trim() || '#FFD60A';
+      // A rounded rectangle, as the Camera app draws what it has found.
+      const [x, y] = [b[0] * kx - pad, b[1] * ky - pad];
+      const [w, hgt] = [(b[2] - b[0]) * kx + 2 * pad, (b[3] - b[1]) * ky + 2 * pad];
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, hgt, Math.min(w, hgt) / 4);
+      else ctx.rect(x, y, w, hgt);
+      ctx.stroke();
     };
     if (img.complete && img.naturalWidth) requestAnimationFrame(draw);
     else img.addEventListener('load', () => requestAnimationFrame(draw), { once: true });
@@ -406,15 +313,16 @@ export function mount(root, params) {
       dwell = h('span', null, fmtDuration(s.avg_dwell));
       rolls.push([dwell, s.avg_dwell, { format: fmtDuration }]);
     }
+    // The two counts lead as big numbers; the times and cameras follow a size down.
     const node = h('dl', { class: 'pd-facts' },
       [
+        ['Visits', visitsEl, 'big'],
+        ['Average time in view', dwell, 'big'],
         ['First seen', s.first_seen ? clock(s.first_seen) : none('Never')],
         ['Last seen', s.last_seen ? [clock(s.last_seen), h('span', { class: 'pd-ago' }, timeAgo(s.last_seen))] : none('Never')],
-        ['Visits', visitsEl],
-        ['Average time in view', dwell],
         ['Cameras', ids.length
           ? h('span', { class: 'pd-cams', 'data-cams': ids.join(',') }, camerasText(ids)) : none('No camera has seen it')],
-      ].map(([k, v]) => h('div', { class: 'pd-fact' }, h('dt', null, k), h('dd', null, v))));
+      ].map(([k, v, big]) => h('div', { class: ['pd-fact', big && 'is-big'] }, h('dt', null, k), h('dd', null, v))));
     return { node, rolls, visitsEl, visits };
   }
 
@@ -441,7 +349,7 @@ export function mount(root, params) {
     const n = Number(s.alerts) || 0;
     if (!watched && !n) return null;
     return h('p', { class: 'pd-status' },
-      watched ? h('span', { class: 'badge amber', 'data-reveal': 'pop' }, icon('watch'), 'Watched') : null,
+      watched ? h('span', { class: 'badge xenon', 'data-reveal': 'pop' }, icon('watch'), 'Watched') : null,
       n ? h('span', { class: 'badge stop', 'data-reveal': 'pop' }, icon('bell'), n === 1 ? '1 alert' : `${n.toLocaleString()} alerts`) : null);
   }
 
@@ -509,12 +417,11 @@ export function mount(root, params) {
       ev.vehicle_type || ev.vehicle_color
         ? ['Vehicle', vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })] : null,
     ];
-    return h('li', { class: 'pd-entry', id: `sighting-${ev.id}`, 'data-tone': toneOf(ev, alert) },
+    return h('li', { class: 'row pd-entry', id: `sighting-${ev.id}`, 'data-tone': toneOf(ev, alert) },
       h('div', { class: 'pd-when' },
         h('time', { datetime: iso(ev.first_seen), title: when }, timeOfDay(ev.first_seen)),
         h('span', { class: 'pd-ago' }, timeAgo(ev.first_seen))),
-      h('span', { class: 'pd-node', 'aria-hidden': 'true' }),
-      h('div', { class: 'pd-card' }, ev.frame_url
+      ev.frame_url
         ? h('button', {
           type: 'button', class: 'pd-frame', 'data-key': `frame-${ev.id}`, 'aria-label': `Open the frame from ${when}`,
           onClick: () => openFrame(ev),
@@ -534,7 +441,7 @@ export function mount(root, params) {
         h('div', { class: 'actions pd-actions' },
           h('button', { type: 'button', class: 'btn sm', 'data-key': `correct-${ev.id}`, onClick: () => correct(ev) }, icon('edit'), 'Correct read'),
           h('button', { type: 'button', class: 'btn sm', 'data-key': `note-${ev.id}`, onClick: () => editNote(ev) }, ev.note ? 'Edit note' : 'Add note'),
-          h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete')))));
+          h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete'))));
   }
 
   function timelineNode(events) {
@@ -564,12 +471,9 @@ export function mount(root, params) {
     cache = next;
     return h('section', { class: 'pd-timeline', 'aria-labelledby': ids.timeline },
       h('div', { class: 'pd-timeline-head' }, heading, h('p', { class: 'muted' }, 'Newest first')),
-      h('div', { class: 'pd-road' },
-        h('span', { class: 'pd-lane', 'aria-hidden': 'true' }, h('span', { class: 'pd-lane-line' })),
-        groups.map(g => h('div', { class: 'pd-day' },
-          h('h3', { class: 'pd-day-label' },
-            h('span', { class: 'pd-day-text' }, g.label), h('span', { class: 'pd-day-mark', 'aria-hidden': 'true' })),
-          h('ol', { class: 'pd-entries' }, g.items)))));
+      groups.map(g => h('div', { class: 'pd-day' },
+        h('h3', { class: 'pd-day-label' }, g.label),
+        h('ol', { class: 'rows pd-entries' }, g.items))));
   }
 
   function render(s) {
@@ -581,7 +485,6 @@ export function mount(root, params) {
     const active = document.activeElement;
     const keep = focusAfter || (active && view.contains(active) ? active.dataset.key : null);
     focusAfter = null;
-    road.finish(); // its sightings may be reused below: they must not stay unlit
     const read = latest && plateKey(latest.display || latest.plate) === plateKey(display) ? latest : null;
     const heroSig = JSON.stringify(read
       ? [display, read.read, read.chars, read.match_kind, read.corrected] : [display]);
@@ -591,17 +494,16 @@ export function mount(root, params) {
         chip: read
           ? readChip({ display, read: read.read, chars: read.chars, match: read.match_kind, corrected: read.corrected, size: 'lg' })
           : unreadChip(display),
-        light: h('span', { class: 'pd-light', 'aria-hidden': 'true' }),
       };
     }
-    const { chip, light } = hero; // moved, not rebuilt: a flip or glint in progress carries on
+    const { chip } = hero; // moved, not rebuilt: an entrance in progress carries on
     const status = statusNode(s);
     const facts = factsNode(s);
-    const about = h('div', { class: 'pd-about' },
+    const about = h('div', { class: 'panel pd-about' },
       listPanel(s), watchPanel(Array.isArray(s.watch) ? s.watch : []), vehiclePanel(s));
     const timeline = timelineNode(events);
     view.replaceChildren(
-      h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, light, chip, status), facts.node),
+      h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, chip, status), facts.node),
       about,
       timeline);
     if (keep) {
@@ -615,7 +517,7 @@ export function mount(root, params) {
     visitsShown = facts.visits;
     if (!painted) {
       painted = true;
-      entrance({ chip, light, status, facts, about, timeline });
+      entrance({ chip, status, facts, about, timeline });
       return;
     }
     // Later answers: what is new arrives; the rest stays still.
@@ -627,29 +529,25 @@ export function mount(root, params) {
     fresh.forEach((ev, i) => {
       const li = timeline.querySelector(`#sighting-${ev.id}`);
       if (!li) return;
-      reveal(li, null, { again: true, delay: i * 60, seq });
-      flipIn(li.querySelector('.plate'), { delay: 120 + i * 60, stagger: 40, seq });
-      pulse(li.querySelector('.pd-node'), { tone: `var(${EYES[li.dataset.tone] || '--eye-white'})`, times: 2 });
+      reveal(li, null, { again: true, delay: i * 40, seq });
+      flipIn(li.querySelector('.plate'), { delay: 60 + i * 40, seq });
+      pulse(li, { tone: li.dataset.tone });
     });
     seq.play();
-    if (latest && fresh.some(ev => ev.id === latest.id)) flipIn(chip, { glint: true, stagger: 45 });
+    if (latest && fresh.some(ev => ev.id === latest.id)) flipIn(chip);
   }
 
-  /** The first answer's arrival: the headlight comes up, the plate flips in and glints, the
-   *  status badges pop, the facts roll, the panels rise, and the road starts drawing. About
-   *  1.2 s from first to last; every value is already on the page. */
-  function entrance({ chip, light, status, facts, about, timeline }) {
+  /** The first answer's arrival: the plate settles in, its status badges fade in, the counts
+   *  count up, and the facts, the record card and the sightings fade up in turn. About 0.7 s
+   *  from first to last; every value is already on the page. */
+  function entrance({ chip, status, facts, about, timeline }) {
     if (reducedMotion()) return;
-    const seq = sequence(); // the hero, its badges and the facts: one moment
-    seq.add(light, [{ opacity: 0, transform: 'scale(.55)' }, { opacity: 1, transform: 'none' }], { dur: 700 });
-    flipIn(chip, { delay: 80, glint: true, seq });
-    if (status) reveal(status.children, null, { delay: 560, stagger: 70, seq });
-    facts.rolls.forEach(([el, to, opts], i) => countUp(el, to, { ...opts, delay: 120 + i * 60 }));
-    reveal([...facts.node.children, about], null, { delay: 60, stagger: 50, seq });
+    const seq = sequence(); // the whole arrival: one moment
+    flipIn(chip, { seq });
+    if (status) reveal(status.children, null, { delay: 200, stagger: 40, seq });
+    facts.rolls.forEach(([el, to, opts], i) => countUp(el, to, { ...opts, delay: 80 + i * 40 }));
+    reveal([...facts.node.children, about, timeline], null, { delay: 60, stagger: 30, seq });
     seq.play();
-    const road0 = timeline.querySelector('.pd-road');
-    if (road0) road = driveRoad(road0, { delay: 320 });
-    else reveal(timeline, null, { delay: 300 });
   }
 
   /** A plate never seen and not on your list (the server answers found: false, no record). */
@@ -677,18 +575,15 @@ export function mount(root, params) {
         { label: 'Search similar', href: `/plates?q=${encodeURIComponent(key)}&lookalike=1`, icon: 'search' },
       ],
     });
-    road.finish();
     shownIds = new Set();
     hero = null;
     const chip = unreadChip(display);
-    const light = h('span', { class: 'pd-light', 'aria-hidden': 'true' });
-    view.replaceChildren(h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, light, chip)), empty);
+    view.replaceChildren(h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, chip)), empty);
     if (!painted) {
       painted = true;
       const seq = sequence();
-      seq.add(light, [{ opacity: 0, transform: 'scale(.55)' }, { opacity: 1, transform: 'none' }], { dur: 700 });
-      flipIn(chip, { delay: 80, ticks: false, glint: true, seq });
-      reveal(empty, null, { delay: 260, seq });
+      flipIn(chip, { ticks: false, seq });
+      reveal(empty, null, { delay: 120, seq });
       seq.play();
     }
     if (keep) {
@@ -759,7 +654,6 @@ export function mount(root, params) {
 
   return () => {
     alive = false;
-    road.finish();
     soon.cancel();
     for (const off of offs) off();
     if (loadCtl) loadCtl.abort();

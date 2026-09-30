@@ -3,14 +3,16 @@
 // The filters live in the URL query, so a search can be shared and Back returns to it.
 // The URL is updated with replaceQuery (not navigate()), because navigate() would remount
 // the view on every keystroke and drop focus from the search field.
-// Motion: the time presets' pill slides, the count rolls like an odometer, and a new set of
-// results (a filter, a preset, a page, Enter) arrives like a departures board: the rows rise
-// one after another while their plates flip in and their confidence bars run out. While you
-// type, rows that stay put stay still and only rows new to the list fade in. A row that
-// arrives live flips in and flashes once. The text is in the DOM before any of it moves.
+// The look is a Finder-style list: a clean filter bar (a search field and one row of
+// controls, no card), then the count and the table on a single card.
+// Motion (restrained): the time presets' thumb slides, the count counts up, and a new set of
+// results (a filter, a preset, a page, Enter) fades up row after row while the plates settle
+// in and the confidence meters fill. While you type, rows that stay put stay still and only
+// rows new to the list fade in. A row that arrives live fades in and tints once. The text is
+// in the DOM before any of it moves.
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
-import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence, springSwitch } from '../motion.js';
+import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
   plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
@@ -137,7 +139,7 @@ const filtersActive = s => Boolean(s.q || s.range !== 'all' || s.source || s.cam
 
 // ---- row parts ------------------------------------------------------------------------
 
-/** Each source in the colour of its page in the rail: Scan amber, Live xenon, Cameras green. */
+/** Each source with the line icon of its page in the sidebar (in --text-2: colour is status only). */
 const SOURCE_ICONS = { photo: 'scan', live: 'live', camera: 'camera', video: 'video' };
 
 /** Where a sighting came from, with its source's icon (and the moment in a video). */
@@ -151,8 +153,8 @@ function whereNodes(ev, cameraNames) {
   ];
 }
 
-/** The confidence as a number with a short meter, toned like the plate's ticks: sure (95%
- *  or more), look again (80% or more), unsure. The number carries the meaning; the meter
+/** The confidence as a number with a short meter: the accent when sure (95% or more), orange
+ *  for look again (80% or more), red when unsure. The number carries the meaning; the meter
  *  only makes a column of them easy to scan. */
 function confNode(c) {
   const v = Number(c);
@@ -182,7 +184,7 @@ export function mount(root, params) {
 
   // -- controls --
   const qInput = h('input', {
-    id: ids.q, type: 'search', class: 'pl-q-input', placeholder: 'All plates',
+    id: ids.q, type: 'search', class: 'pl-q-input', placeholder: 'Search plates or patterns',
     autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters', enterkeyhint: 'search',
     'aria-describedby': ids.hint, value: state.q,
   });
@@ -212,13 +214,13 @@ export function mount(root, params) {
       const open = !filters.classList.contains('is-open');
       filters.classList.toggle('is-open', open);
       moreBtn.setAttribute('aria-expanded', String(open));
-      if (open) reveal(filterRow.children, null, { again: true, stagger: 50, duration: 320 });
+      if (open) reveal(filterRow.children, null, { again: true, stagger: 30 });
     },
   }, icon('settings'), moreLabel);
 
   const filterRow = h('div', { class: 'pl-row', id: ids.row },
     h('fieldset', { class: 'pl-when' },
-      h('legend', null, 'When'),
+      h('legend', { class: 'sr-only' }, 'When'),
       rangeSeg,
       customBox),
     h('div', { class: 'pl-selects' },
@@ -229,7 +231,7 @@ export function mount(root, params) {
   const filters = h('section', { class: 'pl-filters', role: 'search', 'aria-label': 'Filter sightings', 'data-reveal': '' },
     h('div', { class: 'pl-search' },
       h('div', { class: 'field pl-q' },
-        h('label', { for: ids.q }, 'Plate or pattern'),
+        h('label', { for: ids.q, class: 'sr-only' }, 'Plate or pattern'),
         h('div', { class: 'pl-q-box' }, icon('search'), qInput),
         h('p', { class: 'hint', id: ids.hint }, 'Use * for any run of characters and ? for one, like AXJL* or ?XJL-5?5')),
       h('label', { class: 'switch pl-lookalike' }, lookalike, h('span', null, 'Include lookalikes (O/0, B/8, S/5…)')),
@@ -244,10 +246,10 @@ export function mount(root, params) {
   // Says the result count after a change of filters or page; rows arriving live update the
   // count heading but are not read out.
   const status = h('p', { class: 'sr-only', role: 'status' });
-  const csv = h('a', { class: 'btn sm ghost', download: 'platescan-events.csv', href: '/api/events.csv' }, icon('download'), 'Download CSV');
-  const jsonl = h('a', { class: 'btn sm ghost', download: 'platescan-events.jsonl', href: '/api/events.jsonl' }, icon('download'), 'Download JSONL');
+  const csv = h('a', { class: 'btn sm plain', download: 'platescan-events.csv', href: '/api/events.csv' }, icon('download'), 'Download CSV');
+  const jsonl = h('a', { class: 'btn sm plain', download: 'platescan-events.jsonl', href: '/api/events.jsonl' }, icon('download'), 'Download JSONL');
   const exportsBox = h('div', { class: 'pl-exports' }, csv, jsonl);
-  const newer = h('button', { type: 'button', class: 'btn sm', hidden: true, onClick: () => setPage(1) }, 'Show new sightings');
+  const newer = h('button', { type: 'button', class: 'btn sm primary', hidden: true, onClick: () => setPage(1) }, 'Show new sightings');
   const range = h('span', { class: 'pl-range tabular' });
   const prev = h('button', { type: 'button', class: 'btn sm', onClick: () => setPage(state.page - 1) }, icon('chevron-left'), 'Previous');
   const next = h('button', { type: 'button', class: 'btn sm', onClick: () => setPage(state.page + 1) }, 'Next', icon('chevron-right'));
@@ -266,9 +268,10 @@ export function mount(root, params) {
         h('th', { scope: 'col' }, 'List'),
         h('th', { scope: 'col', class: 'num' }, 'Confidence'))),
       tbody));
-  // The reader at work: a xenon beam runs along the top of the results while they load
-  // (after a short wait, so a quick answer never flashes it).
-  const beam = h('span', { class: 'pl-beam', 'aria-hidden': 'true' });
+  // A small activity spinner over the results while they load (after a short wait, so a
+  // quick answer never flashes it; hidden, it costs nothing).
+  const beam = h('span', { class: 'pl-beam spinner spin', 'aria-hidden': 'true' },
+    Array.from({ length: 8 }, () => h('i')));
   const body = h('div', { class: 'pl-body' }, beam);
   const results = h('section', { class: 'pl-results', 'aria-labelledby': ids.count }, head, body);
   const view = h('div', { class: 'v-plates' }, filters, results, status);
@@ -330,7 +333,7 @@ export function mount(root, params) {
   qInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); update({ q: qInput.value.trim().toUpperCase() }); }
   });
-  lookalike.addEventListener('change', () => { springSwitch(lookalike); update({ lookalike: lookalike.checked }); });
+  lookalike.addEventListener('change', () => update({ lookalike: lookalike.checked }));
   for (const p of presetInputs) {
     p.input.addEventListener('change', () => {
       if (!p.input.checked) return;
@@ -351,7 +354,7 @@ export function mount(root, params) {
   sourceSel.addEventListener('change', () => update({ source: sourceSel.value }));
   cameraSel.addEventListener('change', () => update({ camera: cameraSel.value }));
   listSel.addEventListener('change', () => update({ listed: listSel.value }));
-  alertsOnly.addEventListener('change', () => { springSwitch(alertsOnly); update({ alerts: alertsOnly.checked }); });
+  alertsOnly.addEventListener('change', () => update({ alerts: alertsOnly.checked }));
 
   function clearFilters() {
     state = { ...readState(new URLSearchParams()), limit: state.limit };
@@ -494,33 +497,35 @@ export function mount(root, params) {
     const from = countShown || 0;
     countShown = total;
     countNum.textContent = total.toLocaleString();
-    countUp(countNum, total, { from, duration: from ? 600 : 900 });
+    countUp(countNum, total, { from });
   }
 
-  /** A new set of results arrives like a departures board: the rows rise one after another,
-   *  the plates of the first dozen (the ones on screen) flip in, and the confidence meters
-   *  run out. About 0.9 s in all. */
+  /** A new set of results fades up row after row, the plates on screen settle in, and the
+   *  confidence meters fill. About 0.7 s in all. */
   function board(rows) {
     if (reducedMotion() || !rows.length) return;
-    const step = 26;
-    const seq = sequence(); // the whole board is one moment (cheap on the main thread)
-    reveal(rows, null, { stagger: step, max: 14, duration: 380, seq });
+    const step = 20;
+    const seq = sequence(); // the whole list is one moment (cheap on the main thread)
+    reveal(rows, null, { stagger: step, max: 14, seq });
     rows.slice(0, 12).forEach((tr, i) => {
-      flipIn(tr.querySelector('.plate'), { delay: 80 + i * step, stagger: 32, seq });
+      flipIn(tr.querySelector('.plate'), { delay: 40 + i * step, seq });
     });
     rows.slice(0, 14).forEach((tr, i) => {
-      seq.add(tr.querySelector('.pl-conf-bar i'), [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { at: 200 + i * step, dur: 520 });
+      const bar = tr.querySelector('.pl-conf-bar i');
+      if (bar) seq.add(bar, [{ transform: 'scaleX(0)' }, { transform: bar.style.transform }], { at: 120 + i * step, dur: 500 });
     });
     seq.play();
   }
 
-  /** Sightings that arrived while you watch: they rise in (.arrive), their plates flip, and
-   *  the row flashes once, red for an alert. */
+  /** Sightings that arrived while you watch: they fade up (.arrive), their plates settle in,
+   *  and the row tints once: red for an alert, orange for a possible match, else the accent. */
   function arriving(rows) {
     const seq = sequence();
     rows.forEach((tr, i) => {
-      flipIn(tr.querySelector('.plate'), { delay: 60 + i * 40, stagger: 40, seq });
-      pulse(tr, { tone: tr.classList.contains('has-alert') && !tr.classList.contains('is-possible') ? 'var(--stop)' : 'var(--xenon)', times: 1 });
+      flipIn(tr.querySelector('.plate'), { delay: 40 + i * 40, seq });
+      const tone = !tr.classList.contains('has-alert') ? 'var(--accent)'
+        : tr.classList.contains('is-possible') ? 'var(--orange)' : 'var(--red)';
+      pulse(tr, { tone });
     });
     seq.play();
   }
@@ -587,7 +592,7 @@ export function mount(root, params) {
     if (state.page === 1) arrive();
     else if (newer.hidden) {
       newer.hidden = false;
-      pulse(newer, { tone: 'var(--xenon)', times: 1 });
+      pulse(newer, { tone: 'var(--accent)' });
     }
   }));
   offs.push(bus.on('event.update', data => {

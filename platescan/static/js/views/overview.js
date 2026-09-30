@@ -1,38 +1,38 @@
-// Overview: the home dashboard. A hero band, "Today on the road", holds the range switch and
-// the four counts it scopes; under it the reads-over-time chart and the most-seen plates
-// follow the same range. Then the latest reads (arriving live over the bus), open alerts with
-// Dismiss, and camera stills refreshed every 3 s. With no reads and no cameras the page is a
-// single welcome panel instead.
+// Overview: the home dashboard, in the manner of a Mac summary screen. A summary card of four
+// big counts leads, under the range switch that scopes it; under it the reads-over-time chart
+// and the most-seen plates follow the same range. Then the latest reads (arriving live over
+// the bus), open alerts with Dismiss, and camera stills refreshed every 3 s. Each block is a
+// section with its title above a card, as in System Settings. With no reads and no cameras
+// the page is a single welcome card instead.
 //
-// Motion (motion.js; all of it off under reduced motion, none of it delays data): the page
-// arrives as one sequence, top to bottom, in about 1.2 s. The counts roll like odometers
-// while an amber light trail draws along the hero's foot; the chart's columns grow up from
-// the baseline; the most-seen bars grow out; the latest reads rise with their plates
-// flipping in. Afterwards motion only answers data: a new read flips in with a headlight
-// sweep, a count rolls on, the current column rises, a new alert's row flashes.
+// Motion (motion.js; restrained, all of it off under reduced motion, none of it delays data):
+// the blocks fade up once on arrival while the counts count up, the chart's columns grow from
+// the baseline and the most-seen bars grow out. Afterwards motion only answers data: a new
+// read fades in with a soft tint, a count moves on, the current column rises, a new alert's
+// row tints once.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
-import { EASE, countUp, flipIn, headlight, reducedMotion, reveal, segPill, sequence } from '../motion.js';
+import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   sentence, svg, timeAgo, toast, whereOf,
 } from '../ui.js';
 
 const RANGES = [
-  { id: '24h', label: 'Today', hero: 'Today on the road', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
-  { id: '7d', label: '7 days', hero: 'The last 7 days on the road', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
-  { id: '30d', label: '30 days', hero: 'The last 30 days on the road', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
+  { id: '24h', label: 'Today', hero: 'Today', title: 'The last 24 hours', per: 'Per hour', none: 'No plates read in the last 24 hours.' },
+  { id: '7d', label: '7 days', hero: 'The last 7 days', title: 'The last 7 days', per: 'Every 6 hours', none: 'No plates read in the last 7 days.' },
+  { id: '30d', label: '30 days', hero: 'The last 30 days', title: 'The last 30 days', per: 'Per day', none: 'No plates read in the last 30 days.' },
 ];
-// The hero's four counts. `tone` is the road light each one carries (a lane mark by its
-// label): xenon for reads, dusk for data, green for your list, tail-light red for alerts.
+// The summary's four counts. Colour is status only: the alerts count turns red while any
+// alert is open; the others stay neutral.
 const COUNTS = [
-  { key: 'total', label: 'Plates read', tone: 'xenon' },
-  { key: 'unique', label: 'Different plates', tone: 'dusk' },
-  { key: 'listed', label: 'On your list', tone: 'go' },
-  { key: 'alerts', label: 'Open alerts', tone: 'stop' },
+  { key: 'total', label: 'Plates read' },
+  { key: 'unique', label: 'Different plates' },
+  { key: 'listed', label: 'On your list' },
+  { key: 'alerts', label: 'Open alerts' },
 ];
 // The mount sequence, in ms from mount: each block starts a little after the one above it.
-const AT = { counts: 120, trail: 160, chart: 220, top: 280, reads: 320 };
+const AT = { counts: 80, chart: 160, top: 200, reads: 240 };
 const READS_LIMIT = 12;
 const CAMERA_EVERY = 3000; // stills and camera state; MJPEG would cost a decoder per tile
 const AGO_EVERY = 30000;
@@ -67,6 +67,15 @@ function grow(els, axis, { delay = 0, stagger = 40, duration = 600, from = null 
     seq.add(node, [{ transform: `scale${axis}(${start})` }, { transform: `scale${axis}(1)` }], { at: delay + i * stagger, dur: duration });
   });
   seq.play();
+}
+
+/** A block's heading row: its title (a heading element, or text for an h2 with `id`), a short
+ *  note beside it, and an action at the far end. The block's card follows it. */
+function sectionHead(title, { id, sub, action } = {}) {
+  const heading = title instanceof Node ? title : h('h2', { id }, title);
+  return h('div', { class: 'ov-head' },
+    h('div', { class: 'ov-titles' }, heading, sub ? h('span', { class: 'ov-sub' }, sub) : null),
+    action || null);
 }
 
 function cropThumb(src, plate) {
@@ -322,18 +331,18 @@ export function mount(root, params = {}) {
       const w = welcome();
       page.append(w);
       reveal(page);
-      flipIn(w.querySelector('.ov-key > .plate'), { delay: 260, glint: true });
+      flipIn(w.querySelector('.ov-key > .plate'), { delay: 200 });
       return;
     }
 
     el.rangeBox = rangeSwitch();
-    el.alerts = h('section', { class: 'panel ov-alerts', 'aria-labelledby': 'ov-alerts-h', hidden: true, 'data-reveal': '' });
+    el.alerts = h('section', { class: 'ov-sec ov-alerts', 'aria-labelledby': 'ov-alerts-h', hidden: true, 'data-reveal': '' });
     el.hero = hero();
-    el.chart = h('section', { class: 'panel ov-chart', 'aria-labelledby': 'ov-chart-h', 'data-reveal': '' });
-    el.top = h('section', { class: 'panel ov-top', 'aria-labelledby': 'ov-top-h', 'data-reveal': '' });
-    el.reads = h('section', { class: 'panel ov-reads', 'aria-labelledby': 'ov-reads-h', 'data-reveal': '' });
-    el.cams = h('section', { class: 'panel ov-cams', 'aria-labelledby': 'ov-cams-h', 'data-reveal': '' });
-    // Open alerts lead (they need action and ignore the range); the hero holds the range
+    el.chart = h('section', { class: 'ov-sec ov-chart', 'aria-labelledby': 'ov-chart-h', 'data-reveal': '' });
+    el.top = h('section', { class: 'ov-sec ov-top', 'aria-labelledby': 'ov-top-h', 'data-reveal': '' });
+    el.reads = h('section', { class: 'ov-sec ov-reads', 'aria-labelledby': 'ov-reads-h', 'data-reveal': '' });
+    el.cams = h('section', { class: 'ov-sec ov-cams', 'aria-labelledby': 'ov-cams-h', 'data-reveal': '' });
+    // Open alerts lead (they need action and ignore the range); the summary holds the range
     // switch, which scopes exactly the blocks from there on: the counts, the chart and the
     // most-seen plates.
     page.append(el.alerts, el.hero, h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
@@ -347,8 +356,7 @@ export function mount(root, params = {}) {
     refreshDash();
     el.entering = false;
     el.alertsSettled = true; // from now on a new alert rings (none were open, or they all were)
-    reveal(page, '[data-reveal]', { stagger: 55 });
-    trail(AT.trail);
+    reveal(page, '[data-reveal]', { stagger: 40 });
   }
 
   function refreshDash() {
@@ -421,14 +429,16 @@ export function mount(root, params = {}) {
     loadStats();
   }
 
-  // ---- the hero: today on the road -----------------------------------------------------
+  // ---- the summary ---------------------------------------------------------------------
 
+  /** The summary: the range's title and the range switch above one card of four big counts,
+   *  split by hairlines. The card is the page's focal point. */
   function hero() {
     el.heroTitle = h('h2', { id: 'ov-hero-h' }, rangeById(state.range).hero);
-    el.heroSub = h('p', { class: 'ov-hero-sub' }, heroSub());
+    el.heroSub = h('span', { class: 'ov-sub' }, heroSub());
     el.nums = {};
     el.shown = {};
-    el.counts = h('dl', { class: 'ov-counts' }, COUNTS.map(c => {
+    el.counts = h('dl', { class: 'panel ov-counts' }, COUNTS.map(c => {
       const num = h('span', { class: 'ov-num' }, '0');
       el.nums[c.key] = num;
       let value = num;
@@ -441,39 +451,23 @@ export function mount(root, params = {}) {
         el.share = h('span', { class: 'ov-share' });
         extra = el.share;
       }
-      const cell = h('div', { class: ['ov-count', `ov-count-${c.key}`], 'data-tone': c.tone },
+      const cell = h('div', { class: ['ov-count', `ov-count-${c.key}`] },
         h('dt', null, c.label), h('dd', null, value, extra));
       if (c.key === 'alerts') el.alertsCell = cell;
       return cell;
     }));
-    el.trail = h('span', { class: 'ov-trail', 'aria-hidden': 'true' });
-    return h('section', { class: 'panel ov-hero', 'aria-labelledby': 'ov-hero-h', 'data-reveal': '' },
-      h('div', { class: 'ov-hero-head' },
-        h('div', { class: 'ov-hero-titles' }, el.heroTitle, el.heroSub),
-        el.rangeBox),
-      el.counts,
-      el.trail);
+    return h('section', { class: 'ov-sec ov-summary', 'aria-labelledby': 'ov-hero-h', 'data-reveal': '' },
+      h('div', { class: 'ov-head' }, h('div', { class: 'ov-titles' }, el.heroTitle, el.heroSub), el.rangeBox),
+      el.counts);
   }
 
-  /** Under the hero's title, the exact window: "The last 24 hours" under "Today", and
-   *  "Since Sep 21" under the longer ranges, whose title already says how long. */
+  /** Beside the summary's title, the exact window: "The last 24 hours" beside "Today", and
+   *  "Since Sep 21" beside the longer ranges, whose title already says how long. */
   function heroSub() {
     const range = rangeById(state.range);
     const since = state.stats && Number(state.stats.since);
     if (range.id === '24h' || !(since > 0)) return range.title;
     return `Since ${MONTH_DAY.format(new Date(since * 1000))}`;
-  }
-
-  /** The amber light trail along the hero's foot draws in, left to right, like a long
-   *  exposure of a passing car. It plays on mount and again when the range changes. */
-  function trail(delay = 0) {
-    if (!el.trail || reducedMotion()) return;
-    for (const a of el.trail.getAnimations()) a.cancel();
-    el.trail.animate([
-      { transform: 'scaleX(0)', opacity: 0 },
-      { opacity: 1, offset: 0.25 },
-      { transform: 'scaleX(1)', opacity: 1 },
-    ], { duration: 900, delay, easing: EASE.out, fill: 'backwards' });
   }
 
   // ---- counts --------------------------------------------------------------------------
@@ -491,10 +485,7 @@ export function mount(root, params = {}) {
     if (!el.counts) return;
     const s = state.stats;
     const range = rangeById(state.range);
-    if (el.heroTitle.textContent !== range.hero) {
-      el.heroTitle.textContent = range.hero;
-      if (!el.entering) trail();
-    }
+    if (el.heroTitle.textContent !== range.hero) el.heroTitle.textContent = range.hero;
     el.heroSub.textContent = heroSub();
     const total = s.total || 0;
     const open = state.openAlerts;
@@ -505,14 +496,14 @@ export function mount(root, params = {}) {
       if (was === v) return;
       el.shown[c.key] = v;
       const num = el.nums[c.key];
-      if (was === undefined) countUp(num, v, { format: fmtN, delay: AT.counts + i * 70 });
+      if (was === undefined) countUp(num, v, { format: fmtN, delay: AT.counts + i * 40 });
       else countUp(num, v, { from: was, format: fmtN, duration: 600 });
     });
     el.share.textContent = total ? `${pct((s.listed || 0) / total)} of plates read` : '';
     el.share.hidden = !total;
     el.alertsLink.setAttribute('aria-label', `${plural(open, 'open alert', 'open alerts')}. Open the watchlist`);
-    // Above 0 the count glows tail-light red (overview.css); it has just rolled up to its
-    // new value, and the new alert's own row rings, so the cell itself does not pulse.
+    // Above 0 the count is red (overview.css): the one status colour in the summary. It has
+    // just counted up to its new value, and the new alert's own row tints, so it does not pulse.
     el.alertsCell.classList.toggle('is-hot', open > 0);
   }
 
@@ -521,7 +512,7 @@ export function mount(root, params = {}) {
   function buildChartPanel() {
     el.chartSub = h('span', { class: 'ov-sub' });
     el.tableBtn = h('button', {
-      type: 'button', class: 'btn sm ghost', 'aria-controls': 'ov-chart-body',
+      type: 'button', class: 'btn sm plain', 'aria-controls': 'ov-chart-body',
       onClick: () => {
         state.table = !state.table;
         if (!state.table) el.growChart = true; // back to the chart: its columns grow again
@@ -531,10 +522,10 @@ export function mount(root, params = {}) {
     }, 'Show table');
     el.chartBox = h('div', { class: 'ov-chart-box', id: 'ov-chart-body' });
     el.chart.append(
-      h('div', { class: 'panel-head' },
+      h('div', { class: 'ov-head' },
         h('div', { class: 'ov-titles' }, h('h2', { id: 'ov-chart-h' }, 'Reads over time'), el.chartSub),
         el.tableBtn),
-      el.chartBox);
+      h('div', { class: 'panel ov-card' }, el.chartBox));
     el.resize = new ResizeObserver(entries => {
       const w = Math.round(entries[0].contentRect.width);
       if (w && w !== el.chartW && !state.table) renderChart();
@@ -582,17 +573,17 @@ export function mount(root, params = {}) {
     if (el.growChart || (el.growEnds && performance.now() < el.growEnds)) {
       el.growChart = false;
       const cols = plot.cols.filter(Boolean);
-      const step = cols.length > 1 ? Math.min(26, 420 / (cols.length - 1)) : 0;
+      const step = cols.length > 1 ? Math.min(16, 300 / (cols.length - 1)) : 0;
       const delay = el.entering ? AT.chart : 40;
-      grow(cols, 'Y', { delay, stagger: step, duration: 560 });
-      el.growEnds = performance.now() + delay + step * Math.max(0, cols.length - 1) + 560;
+      grow(cols, 'Y', { delay, stagger: step, duration: 500 });
+      el.growEnds = performance.now() + delay + step * Math.max(0, cols.length - 1) + 500;
     } else if (was && was.t0 === edges[0] && was.ns.length === buckets.length) {
       const risen = [];
       const from = [];
       buckets.forEach((b, i) => {
         if (b.n > was.ns[i] && plot.cols[i]) { risen.push(plot.cols[i]); from.push(was.ns[i] / b.n); }
       });
-      grow(risen, 'Y', { stagger: 0, duration: 520, from });
+      grow(risen, 'Y', { stagger: 0, duration: 300, from });
     }
   }
 
@@ -650,19 +641,8 @@ export function mount(root, params = {}) {
     const bars = [];
     const hits = [];
     const uidBase = `ov-b${Math.random().toString(36).slice(2, 7)}`;
-    // Each column is a beam of light: dusk at its foot on the baseline, headlight xenon at
-    // its tip. A hovered column takes a lit copy of the gradient. The bucket still running
-    // is amber, the streetlight, and glows.
-    const field = (id, cls) => svg('linearGradient', { id, x1: 0, y1: 1, x2: 0, y2: 0 },
-      svg('stop', { offset: 0, class: `${cls}-lo` }), svg('stop', { offset: 1, class: `${cls}-hi` }));
-    const fill = `url(#${uidBase}-f)`;
-    const fillHot = `url(#${uidBase}-h)`;
-    const defs = svg('defs', null,
-      field(`${uidBase}-f`, 'ov-field'),
-      field(`${uidBase}-h`, 'ov-field-hot'),
-      svg('filter', { id: `${uidBase}-glow`, x: '-150%', y: '-60%', width: '400%', height: '220%' },
-        svg('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: 5, result: 'b' }),
-        svg('feMerge', null, svg('feMergeNode', { in: 'b' }), svg('feMergeNode', { in: 'SourceGraphic' }))));
+    // Columns are the accent at 35%; the bucket still running is the solid accent. A pointed
+    // or focused column deepens (overview.css).
     const cols = [];
     buckets.forEach((b, i) => {
       const x0 = padL + i * band;
@@ -672,7 +652,6 @@ export function mount(root, params = {}) {
       const text = `${b.label}: ${b.n === 0 ? 'no plates read' : plural(b.n, 'plate read', 'plates read')}`;
       const col = svg('path', {
         class: ['ov-col', b.last && 'is-now'], d: hgt ? columnPath(x, base - hgt, barW, hgt) : null, 'aria-hidden': 'true',
-        fill: b.last ? null : fill, filter: b.last && hgt ? `url(#${uidBase}-glow)` : null,
       }, svg('title', { id }, text));
       bars.push(col);
       cols.push(hgt ? col : null);
@@ -686,14 +665,10 @@ export function mount(root, params = {}) {
       // tabindex -1: Chrome otherwise makes the <svg> itself a tab stop before the bars.
       class: 'ov-svg', viewBox: `0 0 ${width} ${H}`, width, height: H, role: 'group', tabindex: -1,
       'aria-label': `Plates read, ${range.per.toLowerCase()}, ${range.title.toLowerCase()}. Use the arrow keys to move between bars.`,
-    }, defs, svg('g', null, grid), svg('g', null, bars), svg('g', null, xAxis), svg('g', null, hits));
+    }, svg('g', null, grid), svg('g', null, bars), svg('g', null, xAxis), svg('g', null, hits));
 
     let hot = -1;
-    const lit = (i, on) => {
-      const col = bars[i];
-      col.classList.toggle('is-hot', on);
-      if (!buckets[i].last) col.setAttribute('fill', on ? fillHot : fill);
-    };
+    const lit = (i, on) => { bars[i].classList.toggle('is-hot', on); };
     const show = (i, fromFocus) => {
       if (hot >= 0) lit(hot, false);
       hot = i;
@@ -746,30 +721,28 @@ export function mount(root, params = {}) {
 
   // ---- most seen -----------------------------------------------------------------------
 
-  /** The most-seen plates, each with a bar in its lane. The bars share one dusk -> xenon
-   *  field across the lane (the fill's background is sized to the whole track), so the
-   *  plate seen most reaches the brightest xenon. They grow out on mount and on a new range. */
+  /** The most-seen plates, each with a bar drawn like the chart's columns (the accent at
+   *  35%). They grow out on mount and on a new range. */
   function renderTop() {
     const list = Array.isArray(state.stats.top) ? state.stats.top : [];
     const max = Math.max(1, ...list.map(p => p.n || 0));
     const fills = [];
     el.top.replaceChildren(
-      h('div', { class: 'panel-head' }, h('div', { class: 'ov-titles' },
-        h('h2', { id: 'ov-top-h' }, 'Most seen'), h('span', { class: 'ov-sub' }, 'Reads per plate'))),
-      list.length
+      sectionHead('Most seen', { id: 'ov-top-h', sub: 'Reads per plate' }),
+      h('div', { class: 'panel ov-card' }, list.length
         ? h('ol', { class: 'ov-top-list' }, list.map(p => {
           const share = Math.max(2, (p.n / max) * 100);
-          const bar = h('span', { class: 'ov-top-fill', style: { width: `${share}%`, '--share': share } });
+          const bar = h('span', { class: 'ov-top-fill', style: { width: `${share}%` } });
           fills.push(bar);
           return h('li', null,
             plateChip({ display: p.display || p.plate, size: 'sm', href: plateHref(p.plate) }),
             h('span', { class: 'ov-top-track', 'aria-hidden': 'true' }, bar),
             h('span', { class: 'ov-top-n' }, fmtN(p.n), h('span', { class: 'sr-only' }, p.n === 1 ? ' read' : ' reads')));
         }))
-        : h('p', { class: 'ov-quiet' }, 'No plates in this range yet.'));
+        : h('p', { class: 'ov-quiet' }, 'No plates in this range yet.')));
     if (el.growTop) {
       el.growTop = false;
-      grow(fills, 'X', { delay: el.entering ? AT.top : 60, stagger: 55, duration: 640 });
+      grow(fills, 'X', { delay: el.entering ? AT.top : 40, stagger: 30, duration: 500 });
     }
   }
 
@@ -785,19 +758,18 @@ export function mount(root, params = {}) {
     state.alertsShown = true;
     el.alerts.hidden = false;
     const heading = h('h2', { id: 'ov-alerts-h', tabindex: '-1' }, 'Open alerts');
-    const head = h('div', { class: 'panel-head' },
-      h('div', { class: 'ov-titles' }, heading,
-        list.length ? h('span', { class: 'ov-sub' }, plural(list.length, 'needs a look', 'need a look')) : null),
-      list.length > 1 ? btn({ label: 'Dismiss all', kind: 'sm', fn: dismissAll }) : null);
+    const head = sectionHead(heading, {
+      sub: list.length ? plural(list.length, 'needs a look', 'need a look') : null,
+      action: list.length > 1 ? btn({ label: 'Dismiss all', kind: 'sm plain', fn: dismissAll }) : null,
+    });
     const rows = list.map(alertRow);
     const body = list.length
-      ? h('div', { class: 'rows' }, rows)
-      : h('p', { class: 'ov-quiet ov-clear' }, icon('check'), 'No open alerts.');
-    el.alerts.classList.toggle('is-open', list.length > 0);
+      ? h('div', { class: 'rows ov-list' }, rows)
+      : h('p', { class: 'panel ov-card ov-quiet ov-clear' }, icon('check'), 'No open alerts.');
     el.alerts.replaceChildren(head, body);
-    // An alert that was not here before rises in; once the page has settled (a new alert,
-    // not one open on arrival) it also rings: its row flashes its tone twice, red or amber
-    // for a possible match. Rows rebuilt for a refresh or a dismissal stay still.
+    // An alert that was not here before fades up; once the page has settled (a new alert,
+    // not one open on arrival) its row also tints once, red, or orange for a possible match.
+    // Rows rebuilt for a refresh or a dismissal stay still.
     const seen = el.alertSeen || new Set();
     const fresh = rows.filter(r => !seen.has(r.dataset.alert));
     el.alertSeen = new Set(rows.map(r => r.dataset.alert));
@@ -812,15 +784,9 @@ export function mount(root, params = {}) {
     }
   }
 
-  /** A tail-light flash inside an alert row: a tinted overlay with a lit edge that blinks
-   *  twice (opacity only). It sits inside the row, so the list's rounded clip cannot cut it. */
+  /** A new alert's row tints once in its status colour (motion.js pulse: opacity only). */
   function ring(row) {
-    if (reducedMotion()) return;
-    const flash = h('span', { class: 'ov-ring', 'aria-hidden': 'true' });
-    row.append(flash);
-    const gone = () => flash.remove();
-    flash.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }],
-      { duration: 720, iterations: 2, easing: EASE.inOut }).finished.then(gone, gone);
+    pulse(row, { tone: row.classList.contains('is-possible') ? 'var(--orange)' : 'var(--red)' });
   }
 
   function alertRow(a) {
@@ -833,11 +799,11 @@ export function mount(root, params = {}) {
       }),
       h('div', { class: 'details' },
         h('div', { class: 'ov-alert-head' },
-          h('span', { class: 'ov-alert-label' }, icon('bell'), alertLabel(a)),
+          h('span', { class: 'ov-alert-label' }, icon('bell'), h('span', null, alertLabel(a))),
           possible && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null),
         pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)])),
       h('div', { class: 'meta' }, btn({
-        label: 'Dismiss', kind: 'sm ov-dismiss', icon: 'check',
+        label: 'Dismiss', kind: 'sm ov-dismiss',
         fn: e => dismiss(a.id, e.currentTarget), attrs: { 'aria-label': `Dismiss the alert for ${a.display || a.plate}` },
       })));
   }
@@ -902,14 +868,14 @@ export function mount(root, params = {}) {
 
   function renderReads() {
     const rows = state.reads.map(ev => readRow(ev));
-    el.readsList = h('div', { class: 'rows ov-read-list' }, rows);
+    el.readsList = h('div', { class: 'rows ov-list ov-read-list' }, rows);
     el.reads.replaceChildren(
-      h('div', { class: 'panel-head' },
-        h('div', { class: 'ov-titles' }, h('h2', { id: 'ov-reads-h' }, 'Latest reads'),
-          h('span', { class: 'ov-sub' }, 'Updates as plates are read')),
-        state.reads.length ? btn({ label: 'All reads', kind: 'sm ghost', href: '/plates' }) : null),
+      sectionHead('Latest reads', {
+        id: 'ov-reads-h', sub: 'Updates as plates are read',
+        action: state.reads.length ? btn({ label: 'All reads', kind: 'sm plain', href: '/plates' }) : null,
+      }),
       state.reads.length ? el.readsList
-        : h('p', { class: 'ov-quiet' }, 'Nothing read yet. Plates your cameras read show here as they happen.'));
+        : h('p', { class: 'panel ov-card ov-quiet' }, 'Nothing read yet. Plates your cameras read show here as they happen.'));
     // On mount every row rises with its plate flipping in, top to bottom. On a later
     // refresh (back online, history cleared) only reads that were not showing arrive.
     const seen = el.readSeen;
@@ -918,20 +884,16 @@ export function mount(root, params = {}) {
     else enterReads(rows.filter(r => !seen.has(r.dataset.event)), 0);
   }
 
-  /** "The read", lighter, for a list: each row rises, its plate flips in split-flap style
-   *  and its ticks draw, then its badge pops. The rows follow each other closely, so a full
-   *  list still lands within about 1.2 s. */
+  /** The rows fade up one after another, each plate settling in as it comes (motion.js
+   *  flipIn: a fade from .97). The whole list lands within about 0.7 s. */
   function enterReads(rows, delay) {
     if (!rows.length || reducedMotion()) return;
-    const step = rows.length > 1 ? Math.min(45, 340 / (rows.length - 1)) : 0;
-    const seq = sequence(); // one moment: every row, flip and badge starts in the same frame
+    const step = rows.length > 1 ? Math.min(30, 240 / (rows.length - 1)) : 0;
+    const seq = sequence(); // one moment: every row and plate starts in the same frame
     rows.forEach((row, i) => {
       const at = delay + i * step;
-      reveal(row, null, { delay: at, duration: 380, seq });
-      flipIn(row.querySelector('.plate'), { delay: at + 60, stagger: 34, seq });
-      const badges = [...row.querySelectorAll('.badge')];
-      for (const b of badges) b.dataset.reveal = 'pop';
-      reveal(badges, null, { delay: at + 380, seq });
+      reveal(row, null, { delay: at, seq });
+      flipIn(row.querySelector('.plate'), { delay: at + 40, seq });
     });
     seq.play();
   }
@@ -947,16 +909,16 @@ export function mount(root, params = {}) {
       h('div', { class: 'meta' }, ago(ev.first_seen, 'ov-ago'), h('span', { class: 'ov-clock' }, fmtTime(ev.first_seen))));
   }
 
-  /** A read that just happened: it lands on top with the light read (rise, split-flap,
-   *  ticks, badge) and a headlight sweeps across it once. A photo scan saves several reads
-   *  at once; they land one after another rather than all together. */
+  /** A read that just happened: it fades in on top and holds a soft accent tint that fades
+   *  out (motion.js headlight). A photo scan saves several reads at once; they land one after
+   *  another rather than all together. */
   let burst = { t: -Infinity, n: 0 };
   function arrive(row) {
     const now = performance.now();
     burst = now - burst.t < 120 ? { t: now, n: burst.n + 1 } : { t: now, n: 0 };
     const delay = Math.min(burst.n, 6) * 60;
     enterReads([row], delay);
-    headlight(row, { delay: delay + 140 });
+    headlight(row, { delay });
   }
 
   function onNewEvent(data) {
@@ -995,7 +957,7 @@ export function mount(root, params = {}) {
     if (hadFocus) row.focus();
     // A corrected plate flips to its new characters; a revisit changes nothing you see.
     const chip = row.querySelector('.plate');
-    if (was && chip && was.getAttribute('aria-label') !== chip.getAttribute('aria-label')) flipIn(chip, { stagger: 34 });
+    if (was && chip && was.getAttribute('aria-label') !== chip.getAttribute('aria-label')) flipIn(chip);
   }
 
   // ---- cameras -------------------------------------------------------------------------
@@ -1012,9 +974,11 @@ export function mount(root, params = {}) {
     if (el.camSig === sig && el.camTiles) { cams.forEach(updateTile); return; }
     el.camSig = sig;
     el.camTiles = null;
-    const head = h('div', { class: 'panel-head' }, h('h2', { id: 'ov-cams-h' }, 'Cameras'));
+    const head = sectionHead('Cameras', {
+      id: 'ov-cams-h', action: cams.length ? btn({ label: 'All cameras', kind: 'sm plain', href: '/cameras' }) : null,
+    });
     if (!cams.length) {
-      el.cams.replaceChildren(head, h('p', { class: 'ov-quiet ov-nocams' }, icon('camera'), 'No cameras. ',
+      el.cams.replaceChildren(head, h('p', { class: 'panel ov-card ov-quiet ov-nocams' }, icon('camera'), 'No cameras. ',
         h('a', { href: '/cameras' }, 'Add one')));
       return;
     }
@@ -1023,16 +987,14 @@ export function mount(root, params = {}) {
     cams.forEach(updateTile);
   }
 
-  /** A camera tile: its latest still under a faint scanline texture. While the camera is
-   *  watching, a xenon shimmer passes down the picture now and then and a "Live" badge
-   *  pulses in its corner (both CSS loops on the compositor, paused on a hidden tab, off
-   *  under reduced motion). */
+  /** A camera tile, like an album in Photos: its latest still with rounded corners, and
+   *  under it the name and state. While the camera is watching, a small "Live" label sits
+   *  on the picture. Nothing loops. */
   function camTile(cam) {
     return h('a', { class: 'ov-cam', href: '/cameras', 'data-cam': cam.id },
       h('span', { class: 'ov-still' },
         h('span', { class: 'ov-frame' }, stillPlaceholder('No picture yet')),
-        h('span', { class: 'ov-scan', 'aria-hidden': 'true' }),
-        h('span', { class: 'badge xenon live ov-live', 'aria-hidden': 'true' }, 'Live')),
+        h('span', { class: 'ov-live', 'aria-hidden': 'true' }, 'Live')),
       h('span', { class: 'ov-cam-foot' },
         h('span', { class: 'ov-cam-name' }, cam.name),
         h('span', { class: 'ov-cam-state' }, h('span', { class: 'dot' }), h('span', { class: 'ov-cam-label' })),
@@ -1054,7 +1016,7 @@ export function mount(root, params = {}) {
     const inView = Array.isArray(cam.in_view) ? cam.in_view.length : 0;
     const running = cam.enabled && cam.running;
     tile.classList.toggle('is-stopped', !running); // a kept still is dimmed: it is not live
-    tile.classList.toggle('is-live', Boolean(running && cam.connected)); // the Live badge and shimmer
+    tile.classList.toggle('is-live', Boolean(running && cam.connected)); // the Live label
     tile.querySelector('.ov-cam-view').textContent = running ? (inView ? `${fmtN(inView)} in view` : 'Nothing in view') : '';
     const frame = tile.querySelector('.ov-frame');
     if (!cam.has_still && frame.querySelector('img')) { // its picture is gone (all history deleted)
@@ -1077,7 +1039,7 @@ export function mount(root, params = {}) {
     const done = () => { for (const o of old) o.remove(); };
     if (!old.length || reducedMotion() || typeof img.animate !== 'function') { done(); return; }
     const to = getComputedStyle(img).opacity;
-    img.animate([{ opacity: 0 }, { opacity: to }], { duration: 420, easing: EASE.out })
+    img.animate([{ opacity: 0 }, { opacity: to }], { duration: 300, easing: EASE.out })
       .finished.then(done, done);
   }
 

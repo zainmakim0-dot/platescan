@@ -1,241 +1,189 @@
 /* overview view: styles owned by static/js/views/overview.js. Shared components live in app.css.
-   Night drive: the hero band is the road tonight (four lanes of counts, an amber light trail
-   along its foot); the chart's columns are xenon -> dusk beams with the current hour lit
-   amber; camera stills carry a scanline texture and a live shimmer. */
+   A Mac summary screen: each block is a section with its title above a card (System
+   Settings' grouped style). The summary card of four big counts is the focal point; the
+   chart's columns are the accent at 35% with the current bucket solid; the latest reads
+   and open alerts are inset grouped lists; camera stills sit like albums in Photos. */
 
 .v-overview {
   container-type: inline-size;
   display: grid;
-  gap: 16px;
+  gap: 36px;
   max-width: 1240px;
 }
-.v-overview .is-stale { opacity: .55; transition: opacity var(--t) var(--ease-out); }
-.v-overview .ov-titles {
+.v-overview .is-stale { opacity: .5; transition: opacity var(--dur) var(--ease); }
+
+/* ---- a block: its heading row above its card ---- */
+.ov-sec { display: grid; gap: 12px; min-width: 0; align-content: start; }
+.ov-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 30px;
+  padding: 0 4px;
+}
+.ov-titles {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px 12px;
+  gap: 2px 10px;
   min-width: 0;
 }
-.v-overview .ov-sub { color: var(--fog); font-size: 13px; }
-.v-overview .ov-quiet { color: var(--fog); }
-.v-overview .panel-head h2:focus { outline: none; }
-.v-overview .panel-head h2:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.ov-summary > .ov-head { flex-wrap: wrap; }
+.ov-head > .btn { flex: none; }
+.ov-head h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; }
+.ov-head h2:focus { outline: none; }
+.ov-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.ov-sub { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.ov-head .btn.plain { margin-right: -8px; }
+.ov-quiet { color: var(--text-2); }
+.ov-card { min-width: 0; }
 
-/* ---- the hero: today on the road ----
-   The band catches the same light as the page: headlights from the top right, a
-   streetlight from the bottom left. Its counts sit in lanes split by dashed lane lines. */
-.ov-hero {
-  --lane: color-mix(in srgb, var(--fog) 32%, transparent);
-  position: relative;
-  overflow: hidden;
-  display: grid;
-  gap: 22px;
-  padding: 22px 24px 28px;
-  background:
-    radial-gradient(60% 130% at 100% 0%, color-mix(in srgb, var(--xenon) 11%, transparent), transparent 72%),
-    radial-gradient(55% 120% at 0% 100%, color-mix(in srgb, var(--amber-fill) 9%, transparent), transparent 70%),
-    var(--glass);
-  background-clip: padding-box;
-}
-.ov-hero-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px 24px;
-}
-.ov-hero-titles { display: grid; gap: 2px; min-width: 0; }
-.ov-hero h2 { font: 700 28px/1.1 var(--font-display); letter-spacing: .01em; }
-.ov-hero-sub { color: var(--fog); }
-
+/* ---- the summary: four big counts on one card, split by hairlines ---- */
 .ov-counts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
+  padding: 6px 0;
 }
 .ov-count {
-  --tone: var(--fog);
   position: relative;
   isolation: isolate;
   display: grid;
   align-content: start;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
-  padding: 8px 20px 10px;
-  border-radius: 12px;
+  padding: 16px 24px 18px;
 }
-.ov-count:first-child { padding-left: 0; }
-.ov-count[data-tone="xenon"] { --tone: var(--xenon); }
-.ov-count[data-tone="dusk"] { --tone: var(--dusk); }
-.ov-count[data-tone="go"] { --tone: var(--go); }
-.ov-count[data-tone="stop"] { --tone: var(--stop); }
-.ov-count-alerts:not(.is-hot) { --tone: var(--fog); } /* no open alerts: no tail light */
-/* lane lines between the counts */
-.ov-count + .ov-count::before {
+.ov-count + .ov-count::before { /* the hairline between counts */
   content: "";
   position: absolute;
-  left: -1px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  background: repeating-linear-gradient(to bottom, var(--lane) 0 9px, transparent 9px 18px);
+  left: 0;
+  top: 16px;
+  bottom: 16px;
+  border-left: 1px solid var(--hairline);
 }
-/* each count carries its road light: a short lit lane mark by its label */
 .ov-count dt {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--fog);
-}
-.ov-count dt::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--tone);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--tone) 70%, transparent);
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 15px;
 }
 .ov-count dd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 10px;
+  display: grid;
+  justify-items: start;
+  gap: 2px;
   margin: 0;
 }
-/* 44 px display figures; tabular so the odometer keeps its width while it rolls */
 .ov-num {
   display: inline-block;
-  color: var(--ink);
-  font: 700 44px/1.05 var(--font-display);
+  color: var(--text);
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -.02em;
   font-variant-numeric: tabular-nums;
-  letter-spacing: .005em;
 }
-.ov-share { color: var(--fog); font-size: 13px; }
+.ov-share { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 
 /* Open alerts: the number is the link, and its ::after takes the whole cell. */
 .ov-num-link { color: inherit; text-decoration: none; }
-.ov-num-link::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
+.ov-num-link:hover { text-decoration: none; }
+.ov-num-link::after { content: ""; position: absolute; inset: 4px; z-index: 1; border-radius: var(--r-sm); }
 .ov-num-link:focus-visible { outline: none; }
-.ov-count-alerts:has(.ov-num-link:focus-visible) { outline: 2px solid var(--amber); outline-offset: -2px; }
-/* the hover wash is its own layer under the number, faded in (opacity only) */
+.ov-num-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 0; }
+/* the hover wash is its own layer under the number (opacity only) */
 .ov-num-link::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 4px;
   z-index: -1;
-  border-radius: 12px;
-  background: var(--tint);
+  border-radius: var(--r-sm);
+  background: var(--fill);
   opacity: 0;
-  transition: opacity var(--t) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease);
   pointer-events: none;
 }
 .ov-count-alerts:hover .ov-num-link::before { opacity: 1; }
-/* Above 0 the count glows tail-light red, and a red glow breathes round the number. The
-   glow's box starts inside the cell and fades to nothing at its edges (closest-side), so it
-   never crosses the lane line into the next count. */
-.ov-count-alerts.is-hot .ov-num {
-  color: var(--stop-text);
-  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--stop) 65%, transparent));
-}
-.ov-count-alerts.is-hot::after {
+/* Above 0 the count is red, with a status dot by its label: the summary's only colour. */
+.ov-count-alerts.is-hot .ov-num { color: var(--red-text); }
+.ov-count-alerts.is-hot dt::before {
   content: "";
-  position: absolute;
-  left: 0;
-  bottom: -6px;
-  z-index: -1;
-  width: 92px;
-  height: 84px;
-  /* about 30% at night, half that by day (the atmosphere's own glow strength, doubled) */
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--stop) calc(var(--glow-amber) * 2.2), transparent), transparent);
-  pointer-events: none;
-  animation: ov-tail 3.2s ease-in-out infinite alternate;
-}
-@keyframes ov-tail { from { opacity: .5; } to { opacity: 1; } }
-
-/* the amber light trail along the hero's foot (drawn in by overview.js) */
-.ov-trail {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: linear-gradient(90deg,
-    transparent,
-    color-mix(in srgb, var(--amber-fill) 22%, transparent) 30%,
-    color-mix(in srgb, var(--amber-bar) 85%, transparent) 82%,
-    var(--amber-core) 97%,
-    transparent);
-  box-shadow: 0 0 14px 1px color-mix(in srgb, var(--amber-fill) 40%, transparent);
-  transform-origin: 0 50%;
-  pointer-events: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--red);
 }
 
 /* ---- layout: chart and most-seen, then latest reads and cameras ---- */
 .ov-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 36px 24px;
   align-items: start;
 }
-.ov-chart, .ov-top { align-self: stretch; }
+.ov-chart, .ov-top { align-self: stretch; grid-template-rows: auto 1fr; }
 
 /* ---- reads over time ---- */
+.ov-chart .ov-card { padding: 20px 20px 12px; }
 .ov-chart-box { position: relative; min-height: 188px; }
 .ov-plot { position: relative; }
 .ov-svg { display: block; width: 100%; overflow: visible; }
 .ov-svg:focus { outline: none; }
-.ov-grid-line { stroke: var(--line); stroke-width: 1; }
-.ov-base { stroke: color-mix(in srgb, var(--fog) 45%, var(--line)); stroke-width: 1; }
+.ov-grid-line { stroke: var(--hairline); stroke-width: 1; }
+.ov-base { stroke: color-mix(in srgb, var(--text-3) 55%, transparent); stroke-width: 1; }
 .ov-ytick, .ov-xtick text {
-  fill: var(--fog);
-  font: 400 13px var(--font-body);
+  fill: var(--text-2);
+  font: 400 12px var(--font);
   font-variant-numeric: tabular-nums;
 }
-.ov-xtick line { stroke: color-mix(in srgb, var(--fog) 45%, var(--line)); stroke-width: 1; }
-/* each column's light: dusk at its foot, xenon at its tip (a lit copy on hover) */
-.ov-field-lo { stop-color: var(--dusk); }
-.ov-field-hi { stop-color: var(--xenon); }
-.ov-field-hot-lo { stop-color: color-mix(in srgb, var(--dusk) 72%, var(--ink)); }
-.ov-field-hot-hi { stop-color: color-mix(in srgb, var(--xenon) 72%, var(--ink)); }
+.ov-xtick line { display: none; }
 /* columns grow up from the baseline: they scale from their own foot */
-.ov-col { transform-box: fill-box; transform-origin: 50% 100%; pointer-events: none; }
-/* the streetlight: --amber-bar, the amber itself at night and a golden mix by day (3:1+) */
-.ov-col.is-now { fill: var(--amber-bar); }
-.ov-col.is-now.is-hot { fill: color-mix(in srgb, var(--amber-bar) 72%, var(--ink)); }
+.ov-col {
+  fill: var(--accent);
+  opacity: .35;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.ov-col.is-hot { opacity: .6; }
+.ov-col.is-now { opacity: 1; }
 .ov-hit { fill: transparent; outline: none; }
-.ov-hit:hover { fill: var(--tint); }
-.ov-hit:focus-visible { fill: var(--tint); stroke: var(--amber); stroke-width: 2; }
+.ov-hit:hover { fill: var(--fill); }
+.ov-hit:focus-visible { fill: var(--fill); stroke: var(--accent); stroke-width: 2; }
 .ov-tip {
   position: absolute;
   z-index: 2;
   display: grid;
-  padding: 7px 11px 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--glass-3);
-  box-shadow: var(--shadow-float), inset 0 1px 0 var(--hi);
+  gap: 1px;
+  padding: 6px 10px 7px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-sm);
+  background: var(--elevated-2);
+  box-shadow: var(--shadow-md);
   pointer-events: none;
   white-space: nowrap;
 }
-.ov-tip-value { font: 700 18px/1.2 var(--font-display); letter-spacing: .01em; }
-.ov-tip-label { color: var(--fog-raised); font-size: 13px; }
+.ov-tip-value { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ov-tip-label { color: var(--text-2); font-size: 12px; letter-spacing: 0; }
 .ov-chart-empty {
   display: grid;
   align-items: center;
   height: 224px;
-  border-bottom: 1px solid color-mix(in srgb, var(--fog) 45%, var(--line));
-  color: var(--fog);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--text-2);
 }
-.ov-chart .table-wrap { max-height: 224px; border: 1px solid var(--line); background: var(--road-2); }
-.ov-chart .table th { background: var(--road-2); }
+.ov-chart .table-wrap { max-height: 224px; }
 
-/* ---- most seen: a bar per plate in its own lane ---- */
+/* ---- most seen: a bar per plate, drawn like the chart's columns ---- */
+.ov-top .ov-card { padding: 16px 20px; }
 .ov-top-list {
   display: grid;
   grid-template-columns: max-content minmax(40px, 1fr) auto;
-  gap: 12px 14px;
+  gap: 14px 14px;
   align-items: center;
   max-width: 640px; /* full-width layouts: bars stay comparable, not page-long rules */
   margin: 0;
@@ -249,59 +197,51 @@
   align-items: center;
 }
 .ov-top-list .plate { justify-self: start; }
-.ov-top-track {
-  display: block;
-  height: 8px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--dusk) 13%, transparent);
-}
-/* one dusk -> xenon field across the whole lane: the fill shows its share of it */
+.ov-top-track { display: block; height: 8px; }
 .ov-top-fill {
   display: block;
   height: 100%;
   border-radius: 1px 4px 4px 1px;
-  background: linear-gradient(90deg, var(--dusk), var(--xenon));
-  background-size: calc(100% * 100 / var(--share, 100)) 100%;
-  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--xenon) 45%, transparent);
+  background: var(--accent);
+  opacity: .35;
   transform-origin: 0 50%;
 }
 .ov-top-n {
   min-width: 2ch;
-  font: 700 18px/1 var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-/* ---- rows inside panels: latest reads, open alerts ---- */
-.v-overview .panel > .rows {
-  margin: 0 -16px -16px;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 16px 16px;
-}
-.v-overview .panel > .rows > .row {
-  grid-template-columns: 96px 132px minmax(0, 1fr) auto;
+/* ---- inset grouped lists: latest reads, open alerts ---- */
+.v-overview .ov-list > .row {
+  --inset: 112px; /* past the thumbnail */
+  grid-template-columns: 80px 132px minmax(0, 1fr) auto;
   gap: 8px 16px;
+  min-height: 60px;
   padding: 10px 16px;
 }
-.ov-crop { display: flex; align-items: center; justify-content: center; width: 96px; height: 44px; }
+.ov-crop { display: flex; align-items: center; justify-content: center; width: 80px; height: 40px; }
 .ov-crop img {
   display: block;
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: 100%;
-  border-radius: 4px;
-  box-shadow: 0 0 0 1px var(--line);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--separator);
 }
 .ov-crop-none {
   display: grid;
   place-items: center;
-  width: 64px;
+  width: 56px;
   height: 36px;
   border-radius: 6px;
-  background: var(--road-3);
-  color: var(--fog);
+  background: var(--surface);
+  color: var(--text-3);
 }
+.ov-crop-none .icon { width: 18px; height: 18px; }
 .v-overview .row .plate { justify-self: start; }
 .v-overview .row .details {
   display: flex;
@@ -310,77 +250,52 @@
   gap: 4px 14px;
 }
 .v-overview .row dl.pairs { gap: 2px 14px; }
-.v-overview .row .meta { display: grid; justify-items: end; gap: 0; }
+.v-overview .row .meta { display: grid; justify-items: end; gap: 1px; }
+.ov-src { color: var(--text); }
 
 a.ov-read { color: inherit; text-decoration: none; }
-.ov-ago { color: var(--ink); font-size: 15px; }
-.ov-clock { font-size: 13px; }
+.ov-ago { color: var(--text); font-size: 15px; }
+.ov-clock { color: var(--text-2); font-size: 13px; }
 
-/* open alerts: a panel lit by tail lights while any are open */
-.ov-alerts.is-open {
-  border-color: color-mix(in srgb, var(--stop) 38%, var(--line));
-  box-shadow: inset 0 1px 0 var(--hi), 0 14px 40px -24px color-mix(in srgb, var(--stop) 70%, transparent);
-}
+/* open alerts */
 .ov-alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
-.ov-alert-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
-.ov-alert-label .icon { width: 16px; height: 16px; color: var(--stop); }
-.ov-alert.is-possible .ov-alert-label .icon { color: var(--amber); } /* a lookalike read: a possible match */
+.ov-alert-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.ov-alert-label .icon { flex: none; width: 16px; height: 16px; color: var(--red-text); }
+.ov-alert.is-possible .ov-alert-label .icon { color: var(--orange-text); } /* a lookalike read: a possible match */
 .v-overview .ov-alert .details { flex-direction: column; align-items: flex-start; gap: 2px; }
-/* a new alert's flash (overview.js ring): a tint with a lit left edge, inside the row */
-.ov-ring {
-  --ring: var(--stop);
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--ring) 14%, transparent);
-  box-shadow: inset 3px 0 0 var(--ring), inset 0 0 0 1px color-mix(in srgb, var(--ring) 45%, transparent);
-  opacity: 0;
-  pointer-events: none;
-}
-.ov-alert.is-possible .ov-ring { --ring: var(--amber); }
 .ov-alerts .ov-clear { display: flex; align-items: center; gap: 8px; }
-.ov-alerts .ov-clear .icon { color: var(--go); }
+.ov-alerts .ov-clear .icon { color: var(--green-text); }
 
-/* ---- cameras ---- */
+/* ---- cameras: stills like albums in Photos ---- */
 .ov-cam-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 20px 16px;
 }
 .ov-cam {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  border-radius: 12px;
+  border-radius: var(--r-md);
   color: inherit;
   text-decoration: none;
 }
+.ov-cam:hover { text-decoration: none; }
 .ov-cam:focus-visible { outline-offset: 3px; }
 .ov-still {
   position: relative;
   display: block;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: 12px;
-  background: var(--road-3);
-  box-shadow: 0 0 0 1px var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--separator), var(--shadow-sm);
+  transition: box-shadow var(--dur) var(--ease);
 }
-/* on hover the frame lights up from inside: a xenon rim and glow, faded in (opacity only) */
-.ov-still::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--xenon) 65%, transparent),
-    inset 0 0 28px -6px color-mix(in srgb, var(--xenon) 55%, transparent);
-  opacity: 0;
-  transition: opacity var(--t) var(--ease-out);
-  pointer-events: none;
-}
-.ov-cam:hover .ov-still::after { opacity: 1; }
+.ov-cam:hover .ov-still { box-shadow: 0 0 0 1px var(--separator), var(--shadow-md); }
 .ov-frame { position: absolute; inset: 0; display: block; }
 .ov-frame > img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
-.ov-cam.is-stopped .ov-frame > img { opacity: .4; filter: grayscale(1); }
+.ov-cam.is-stopped .ov-frame > img { opacity: .45; filter: grayscale(1); }
 .ov-still-none {
   position: absolute;
   inset: 0;
@@ -389,64 +304,41 @@ a.ov-read { color: inherit; text-decoration: none; }
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: var(--fog);
+  color: var(--text-2);
   font-size: 13px;
 }
-/* a live picture: faint scanlines, and now and then a xenon shimmer passes down it */
-.ov-scan {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  border-radius: inherit;
-  background: repeating-linear-gradient(to bottom, rgba(4, 8, 24, .11) 0 1px, transparent 1px 3px);
-  pointer-events: none;
-}
-.ov-cam:not(.is-live) .ov-scan { display: none; }
-.ov-scan::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 40%;
-  background: linear-gradient(to bottom,
-    transparent,
-    color-mix(in srgb, var(--beam) 6%, transparent) 65%,
-    color-mix(in srgb, var(--beam) 20%, transparent) 96%,
-    transparent);
-  transform: translateY(-110%);
-  will-change: transform;
-}
-.ov-cam.is-live .ov-scan::after { animation: ov-shimmer 6s cubic-bezier(.45, 0, .55, 1) infinite; }
-@keyframes ov-shimmer {
-  0% { transform: translateY(-110%); }
-  40%, 100% { transform: translateY(260%); }
-}
-/* the Live badge sits over the photo, so it keeps its headlight colours in both themes */
+.ov-still-none .icon { width: 28px; height: 28px; color: var(--text-3); }
+/* "Live" on the picture, as the Camera app labels a live view: dark glass, white text */
 .ov-live {
-  --tone: var(--beam);
   position: absolute;
-  top: 10px;
-  left: 10px;
-  background: rgba(8, 12, 32, .8);
-  color: var(--beam);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--beam) 40%, transparent);
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 7px;
+  border-radius: var(--r-pill);
+  background: rgba(0, 0, 0, .6);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0;
 }
+.ov-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--box-green); }
 .ov-cam:not(.is-live) .ov-live { display: none; }
-.ov-cam-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; }
+.ov-cam-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; padding: 0 2px; }
 .ov-cam-name {
   overflow: hidden;
-  font: 700 18px/1.3 var(--font-display);
-  letter-spacing: .01em;
+  font-size: 15px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ov-cam:hover .ov-cam-name { text-decoration: underline; text-underline-offset: 3px; }
-.ov-cam-state { display: inline-flex; align-items: center; gap: 6px; color: var(--fog); font-size: 13px; }
-.ov-cam-state .dot.go { box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
-.ov-cam-view { margin-left: auto; color: var(--fog); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ov-cam-state { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 13px; }
+.ov-cam-view { margin-left: auto; color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .ov-nocams { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ov-nocams .icon { color: var(--fog); }
+.ov-nocams .icon { color: var(--text-3); }
 
 /* ---- first run ---- */
 .ov-welcome {
@@ -454,28 +346,22 @@ a.ov-read { color: inherit; text-decoration: none; }
   grid-template-columns: minmax(0, 1fr);
   gap: 28px;
   padding: 32px;
-  background:
-    radial-gradient(60% 130% at 100% 0%, color-mix(in srgb, var(--xenon) 10%, transparent), transparent 72%),
-    radial-gradient(55% 120% at 0% 100%, color-mix(in srgb, var(--amber-fill) 9%, transparent), transparent 70%),
-    var(--glass);
-  background-clip: padding-box;
 }
-.ov-welcome-main { display: grid; justify-items: start; gap: 12px; }
-.ov-welcome h2 { max-width: 26ch; font: 700 32px/1.1 var(--font-display); text-wrap: balance; }
-.ov-welcome-main p { max-width: 52ch; color: var(--fog); }
-.ov-welcome .actions { margin-top: 8px; }
+.ov-welcome-main { display: grid; justify-items: start; gap: 10px; }
+.ov-welcome h2 { max-width: 24ch; font-size: 28px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; text-wrap: balance; }
+.ov-welcome-main p { max-width: 52ch; color: var(--text-2); font-size: 17px; line-height: 1.47; }
+.ov-welcome .actions { margin-top: 10px; }
 .ov-key {
   display: grid;
   justify-items: start;
-  gap: 14px;
+  gap: 16px;
   padding: 20px 22px 22px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--road) 70%, transparent);
+  border-radius: var(--r-md);
+  background: var(--surface);
 }
 .ov-key h3 { font-size: 17px; }
 .ov-key ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.ov-key li { display: flex; align-items: center; gap: 12px; }
+.ov-key li { display: flex; align-items: center; gap: 12px; color: var(--text-2); }
 .ov-key li .plate { flex: none; }
 
 /* ---- wide: two columns ---- */
@@ -485,33 +371,43 @@ a.ov-read { color: inherit; text-decoration: none; }
     grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
     align-items: center;
     gap: 48px;
-    padding: 40px;
+    padding: 48px;
   }
 }
 
-/* ---- narrow: two lanes of counts, two-line rows ---- */
+/* ---- narrow: two by two counts, two-line rows ---- */
 @container (max-width: 599px) {
-  .ov-hero { gap: 16px; padding: 18px 16px 22px; }
-  .ov-hero h2 { font-size: 24px; }
-  .ov-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; }
-  .ov-count { padding: 6px 12px 8px; }
-  .ov-count:nth-child(odd) { padding-left: 0; }
+  .v-overview { gap: 28px; }
+  .ov-grid { row-gap: 28px; }
+  .ov-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+  .ov-count { padding: 14px 16px 16px; }
   .ov-count:nth-child(odd)::before { display: none; }
-  .ov-count-alerts.is-hot::after { width: 76px; }
+  .ov-count:nth-child(n + 3)::after { /* the hairline between the two rows */
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 16px;
+    right: 16px;
+    border-top: 1px solid var(--hairline);
+  }
+  .ov-count:nth-child(n + 3)::before { top: 16px; }
+  .ov-num { font-size: 34px; }
+  .ov-chart .ov-card { padding: 16px 14px 8px; }
   .ov-chart-empty { height: 188px; }
 
-  .v-overview .panel > .rows > .row {
-    grid-template-columns: 72px minmax(0, 1fr) auto;
+  .v-overview .ov-list > .row {
+    --inset: 16px;
+    grid-template-columns: 64px minmax(0, 1fr) auto;
     grid-template-areas: "thumb chip meta" "thumb details details";
     gap: 6px 12px;
     padding: 10px 16px;
   }
-  .v-overview .panel > .rows > .row > .ov-crop { grid-area: thumb; width: 72px; height: 40px; align-self: start; }
-  .v-overview .panel > .rows > .row > .plate { grid-area: chip; }
-  .v-overview .panel > .rows > .row > .details { grid-area: details; }
-  .v-overview .panel > .rows > .row > .meta { grid-area: meta; align-self: start; text-align: right; }
+  .v-overview .ov-list > .row > .ov-crop { grid-area: thumb; width: 64px; height: 36px; align-self: start; }
+  .v-overview .ov-list > .row > .plate { grid-area: chip; }
+  .v-overview .ov-list > .row > .details { grid-area: details; }
+  .v-overview .ov-list > .row > .meta { grid-area: meta; align-self: start; text-align: right; }
   .ov-read .ov-clock { display: none; }
-  .ov-ago { font-size: 13px; color: var(--fog); }
+  .ov-ago { font-size: 13px; color: var(--text-2); }
   .v-overview .ov-alert .details { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
 
   .ov-welcome { padding: 24px 20px; gap: 24px; }
