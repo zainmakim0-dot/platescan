@@ -338,12 +338,12 @@ export function countUp(el, to, { from = 0, duration = 600, format, delay = 0 } 
 /** A plate read lands: the chip fades in with a slight scale (.97 -> 1, 300 ms), then its
  *  confidence ticks fade in. The name is the Night drive's (it was a split-flap); the
  *  signature and promise are unchanged. `stagger` spaces the ticks (at most 20 ms apart),
- *  `ticks: false` leaves them still, `glint` is accepted and ignored. `{seq}` joins a
+ *  `ticks: false` leaves them still. `{seq}` joins a
  *  caller's sequence() so the chip lands with the rest of that moment; the caller plays
  *  it, and `delay` is the time within it.
  *    flipIn(plateChip({display: 'AXJL-595', chars}))            // after inserting it
  *    flipIn(chip, {delay: 120})                                 */
-export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, glint: _shine = false, seq } = {}) {
+export function flipIn(chip, { stagger = 55, delay = 0, ticks = true, seq } = {}) {
   if (!chip || reducedMotion() || !canAnimate(chip)) return seq ? seq.finished : Promise.resolve();
   const s = seq || sequence();
   addFlip(s, chip, { at: delay, stagger, ticks });
@@ -368,14 +368,6 @@ function addFlip(seq, chip, { at = 0, stagger = 55, ticks = true } = {}) {
   return at + LAND_MS;
 }
 
-// ---- glint ------------------------------------------------------------------------------------
-
-/** Kept for the views that call it: the Apple look has no sheen, so it does nothing and
- *  resolves at once. */
-export function glint(_el, _opts = {}) {
-  return Promise.resolve();
-}
-
 // ---- scanSweep: the reader at work -----------------------------------------------------------
 
 /** While the server reads: the photo or video box dims, and a native-looking activity
@@ -392,7 +384,10 @@ export function scanSweep(container, _opts = {}) {
   const layer = hidden(span('scan-sweep'));
   const spinner = span('spinner');
   for (let k = 0; k < 8; k++) spinner.append(document.createElement('i'));
-  layer.append(spinner, span('scan-label', 'Reading plates…'));
+  // on a small dark material, as a macOS HUD: the label stays legible over a bright frame
+  const hud = span('scan-hud');
+  hud.append(spinner, span('scan-label', 'Reading plates…'));
+  layer.append(hud);
   const restorePosition = getComputedStyle(container).position === 'static';
   if (restorePosition) container.style.position = 'relative';
   container.append(layer);
@@ -635,47 +630,6 @@ export async function routeTransition(viewEl, swap) {
   return result;
 }
 
-const indicatorAt = new WeakMap(); // indicator -> {pos, size, anim}
-
-/** Move a marker onto `target` along `axis` ('y' or 'x'): the final place is set at once and
- *  the move plays from the old place (FLIP), 150 ms with the Apple ease. A new target
- *  mid-move carries on from where the marker is now. `null` hides it. The marker is
- *  absolutely positioned in the same offset parent as the targets' container. (The shell no
- *  longer uses one: the sidebar's current page simply highlights.) */
-export function slideIndicator(indicator, target, { axis = 'y', animate = true } = {}) {
-  if (!indicator) return;
-  if (!target || !target.getClientRects().length) { indicator.hidden = true; return; }
-  const box = indicator.offsetParent || indicator.parentElement;
-  if (!box) return;
-  const r = target.getBoundingClientRect();
-  const b = box.getBoundingClientRect();
-  const pos = axis === 'y' ? r.top - b.top + box.scrollTop : r.left - b.left + box.scrollLeft;
-  const size = axis === 'y' ? r.height : r.width;
-  const was = indicatorAt.get(indicator);
-  const wasHidden = indicator.hidden;
-  if (was && was.pos === pos && was.size === size && !wasHidden) return; // already there (or on its way)
-  let now = null;
-  if (was && was.anim && was.anim.playState === 'running') {
-    const t = getComputedStyle(indicator).transform;
-    if (t && t !== 'none') now = t;
-  }
-  if (was && was.anim) was.anim.cancel();
-  indicator.hidden = false;
-  indicator.style.setProperty(axis === 'y' ? 'height' : 'width', `${size}px`);
-  const move = v => (axis === 'y' ? `translate3d(0, ${v}px, 0)` : `translate3d(${v}px, 0, 0)`);
-  indicator.style.transform = move(pos);
-  const at = { pos, size, anim: null };
-  indicatorAt.set(indicator, at);
-  if (!animate || wasHidden || !was || reducedMotion() || !canAnimate(indicator)) return;
-  let fromPos = was.pos;
-  if (now) {
-    const m = new DOMMatrixReadOnly(now);
-    fromPos = axis === 'y' ? m.f : m.e;
-  }
-  if (Math.abs(fromPos - pos) < 0.5) return; // only the size changed
-  at.anim = indicator.animate([{ transform: now || move(fromPos) }, { transform: move(pos) }],
-    { duration: DUR.fast, easing: EASE.out });
-}
 
 const pills = new WeakMap(); // group -> its segPill controller
 
@@ -844,12 +798,4 @@ export function readSequence({ boxes = [], rows = [], chip = '.plate', badges = 
     p.pops.forEach((badge, j) => addPop(seq, badge, at + (badgeAt + j * 30) * k));
   }
   return seq.play();
-}
-
-// ---- switches -------------------------------------------------------------------------------
-
-/** Kept for the views that call it from a switch's change handler: the knob's spring slide
- *  is CSS (app.css .switch), so this adds nothing and resolves at once. */
-export function springSwitch(_input) {
-  return Promise.resolve();
 }

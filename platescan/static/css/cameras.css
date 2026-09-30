@@ -8,7 +8,7 @@
 .v-cameras {
   --over: rgba(0, 0, 0, .52); /* labels and buttons laid over a picture */
   display: grid;
-  gap: 28px;
+  gap: var(--section-gap);
   max-width: 1240px;
 }
 

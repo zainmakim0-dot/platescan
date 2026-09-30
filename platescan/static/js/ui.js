@@ -6,7 +6,7 @@
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
 import { get, send } from './api.js';
-import { reducedMotion, springSwitch } from './motion.js';
+import { reducedMotion } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Set as DOM properties (after children, so a <select> already has its options).
@@ -238,7 +238,7 @@ export const DIRECTIONS = {
 
 const cap = s => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '');
 
-/** A lookalike read of a watched plate: a softer signal, shown in amber rather than red. */
+/** A lookalike read of a watched plate: a softer signal, shown in orange rather than red. */
 export const isPossible = reason => reason === 'watchlist-possible';
 
 /** What an alert is called: its rule's label, else the reason ("Unlisted plate"). An
@@ -248,7 +248,7 @@ export function alertLabel({ reason, label } = {}) {
   return REASONS[reason] || 'Plate alert';
 }
 
-/** An alert badge with the bell: amber for a lookalike read of a watched plate, red for
+/** An alert badge with the bell: orange for a lookalike read of a watched plate, red for
  *  every other alert. Given one alert ({reason, label}) it names it ("Stolen", "Possible
  *  match: Stolen", "Unlisted plate"). Given a sighting ({alert_count, alert_reasons}) it
  *  sums them up as "Possible match" (every alert a lookalike) or "Alert", with the reasons
@@ -257,14 +257,14 @@ export function alertBadge(x) {
   if (x && typeof x.reason === 'string') {
     const possible = isPossible(x.reason);
     const text = possible && x.label ? `${REASONS[x.reason]}: ${x.label}` : alertLabel(x);
-    return h('span', { class: ['badge', possible ? 'amber' : 'stop', 'alert-badge'], title: REASONS[x.reason] || null },
+    return h('span', { class: ['badge', possible ? 'orange' : 'red', 'alert-badge'], title: REASONS[x.reason] || null },
       icon('bell'), text);
   }
   const reasons = Array.isArray(x && x.alert_reasons) ? x.alert_reasons : [];
   if (!(Number(x && x.alert_count) > 0) && !reasons.length) return null;
   const possible = reasons.length > 0 && reasons.every(isPossible);
   const why = reasons.map(r => REASONS[r] || r).join(', ');
-  return h('span', { class: ['badge', possible ? 'amber' : 'stop', 'alert-badge'], title: why || null },
+  return h('span', { class: ['badge', possible ? 'orange' : 'red', 'alert-badge'], title: why || null },
     icon('bell'), possible ? REASONS['watchlist-possible'] : 'Alert');
 }
 
@@ -273,12 +273,12 @@ export function alertBadge(x) {
  *  read), or "Not on your list". `read` is what the reader saw; pass null for a plate a
  *  person corrected. */
 export function listBadge(match, display, read) {
-  if (match === 'exact') return h('span', { class: 'badge go' }, 'On your list');
+  if (match === 'exact') return h('span', { class: 'badge green' }, 'On your list');
   if (match) {
-    return h('span', { class: 'badge amber', title: readDiffers(display, read) ? `Read as ${likeDisplay(read, display)}` : null },
+    return h('span', { class: 'badge orange', title: readDiffers(display, read) ? `Read as ${likeDisplay(read, display)}` : null },
       `Matched to ${display}`);
   }
-  return h('span', { class: 'badge fog' }, 'Not on your list');
+  return h('span', { class: 'badge neutral' }, 'Not on your list');
 }
 
 /** "Gray car", "Car", "Gray vehicle", or '' when nothing is known. */
@@ -438,7 +438,7 @@ export function pct(x) {
 
 // Paint tones for the vehicle colour names the server emits (platescan/attrs.py). They show
 // a car's colour, so they are data rather than interface colours: real, slightly muted paint,
-// never the interface's own red, amber or green.
+// never the interface's own red, orange or green.
 const PAINT = {
   white: [238, 238, 234], silver: [180, 184, 190], gray: [118, 123, 131], black: [28, 30, 34],
   red: [176, 44, 46], pink: [204, 128, 146], orange: [218, 120, 42], brown: [110, 74, 48],
@@ -702,7 +702,6 @@ export async function watchPlate({ plate, display, onDone, onClose } = {}) {
     'aria-describedby': labelHint, value: rule && rule.label ? rule.label : '',
   });
   const fuzzy = h('input', { type: 'checkbox', role: 'switch', checked: rule ? Boolean(rule.fuzzy) : true, 'aria-describedby': fuzzyHint });
-  fuzzy.addEventListener('change', () => springSwitch(fuzzy));
   dialog({
     title: `Watch ${shown}`,
     onClose,

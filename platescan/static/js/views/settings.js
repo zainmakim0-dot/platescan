@@ -972,7 +972,7 @@ export function mount(root) {
     // Why the service refused (a key or plan it would not accept), when it has this session.
     const refused = v && typeof v.error === 'string' && v.error.trim() ? v.error.trim() : null;
     fill(lookupStatus,
-      h('span', { class: `dot ${name ? 'go' : refused ? 'stop' : 'fog'}`, 'aria-hidden': 'true' }),
+      h('span', { class: `dot ${name ? 'green' : refused ? 'red' : 'neutral'}`, 'aria-hidden': 'true' }),
       h('span', { class: 's-lookup-name' }, name || 'Off'));
     lookupError.textContent = refused ? lookupFailed(refused) : '';
     lookupError.hidden = !refused;

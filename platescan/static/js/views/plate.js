@@ -18,7 +18,7 @@ import {
 } from '../ui.js';
 import { hasDwell, loadCameraNames, none } from './plates.js';
 
-const STATUS_BADGES = { expired: ['amber', 'Registration expired'], flagged: ['stop', 'Flagged'] };
+const STATUS_BADGES = { expired: ['orange', 'Registration expired'], flagged: ['red', 'Flagged'] };
 
 function dayLabel(ts) {
   const d = new Date(ts * 1000);
@@ -56,7 +56,7 @@ const timeOfDay = ts => (iso(ts) ? TIME_OF_DAY.format(new Date(ts * 1000)) : '')
  *  orange for a possible match or a lookalike of a listed plate, else the accent. `alert` is
  *  the sighting's alertBadge(). */
 function toneOf(ev, alert) {
-  if (alert) return alert.classList.contains('amber') ? 'var(--orange)' : 'var(--red)';
+  if (alert) return alert.classList.contains('orange') ? 'var(--orange)' : 'var(--red)';
   if (ev.match_kind && ev.match_kind !== 'exact') return 'var(--orange)';
   return 'var(--accent)';
 }
@@ -349,8 +349,8 @@ export function mount(root, params) {
     const n = Number(s.alerts) || 0;
     if (!watched && !n) return null;
     return h('p', { class: 'pd-status' },
-      watched ? h('span', { class: 'badge xenon', 'data-reveal': 'pop' }, icon('watch'), 'Watched') : null,
-      n ? h('span', { class: 'badge stop', 'data-reveal': 'pop' }, icon('bell'), n === 1 ? '1 alert' : `${n.toLocaleString()} alerts`) : null);
+      watched ? h('span', { class: 'badge blue', 'data-reveal': 'pop' }, icon('watch'), 'Watched') : null,
+      n ? h('span', { class: 'badge red', 'data-reveal': 'pop' }, icon('bell'), n === 1 ? '1 alert' : `${n.toLocaleString()} alerts`) : null);
   }
 
   function listPanel(s) {
@@ -360,14 +360,14 @@ export function mount(root, params) {
     if (!rec) { // a sighting may still carry the record it matched before the list was replaced
       return h('section', { class: 'pd-side-part', 'aria-label': 'List record' },
         h('h2', null, 'List record'),
-        h('p', null, h('span', { class: 'badge fog' }, 'Not on your list')),
+        h('p', null, h('span', { class: 'badge neutral' }, 'Not on your list')),
         recordId ? h('p', { class: 'hint' }, `When it was read, it matched record ${recordId}.`) : null);
     }
     const status = rec && STATUS_BADGES[rec.status];
     const car = rec ? [rec.year || '', rec.make, rec.model].filter(Boolean).join(' ') : '';
     return h('section', { class: 'pd-side-part', 'aria-label': 'List record' },
       h('h2', null, 'List record'),
-      h('p', { class: 'pd-badges' }, h('span', { class: 'badge go' }, 'On your list'),
+      h('p', { class: 'pd-badges' }, h('span', { class: 'badge green' }, 'On your list'),
         status ? h('span', { class: `badge ${status[0]}` }, status[1]) : null),
       pairs([
         ['Record', recordId || '–'],

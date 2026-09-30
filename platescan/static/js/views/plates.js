@@ -381,7 +381,7 @@ export function mount(root, params) {
     const display = ev.display || ev.plate;
     const alert = alertBadge(ev);
     return h('tr', {
-      class: ['pl-hit', arrived && 'arrive', alert && 'has-alert', alert && alert.classList.contains('amber') && 'is-possible'],
+      class: ['pl-hit', arrived && 'arrive', alert && 'has-alert', alert && alert.classList.contains('orange') && 'is-possible'],
       tabindex: 0, 'data-id': ev.id, 'data-href': href,
       'aria-label': `Open ${display}, seen ${fmtTime(ev.first_seen)}`,
     },

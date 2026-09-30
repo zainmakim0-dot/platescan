@@ -37,19 +37,14 @@
 
   --rail-w: 220px;
   --tabs-h: 54px;
+  /* chart bars (Overview): the accent at the lowest opacity that still reaches 3:1 on a card
+     in both themes; the current bucket is the solid accent */
+  --bar-alpha: 74%;
+  --section-gap: 32px;            /* between a page's sections, on every page */
+  --top-h: 56px;                  /* the header's height; 76 from 900 px (sticky view parts sit below it) */
   --safe-b: env(safe-area-inset-bottom, 0px);
   --gutter: 20px;
 
-  /* ---- transition aliases (Task 5 removes them): the Night drive's non-colour names ---- */
-  --font-body: var(--font);
-  --font-display: var(--font);
-  --ease-out: var(--ease);
-  --ease-spring: var(--spring);
-  --t-fast: var(--dur-fast);
-  --t: var(--dur);
-  --t-slow: var(--dur-slow);
-  --t-hero: var(--dur-slow);
-  --blur: var(--material-blur);
 }
 
 /* ---- light: the default, and the theme whenever the Mac is light ---- */
@@ -173,52 +168,6 @@
   --box-orange: #FF9F0A;
   --box-red: #FF453A;
   --box-ink: #1D1D1F;
-
-  /* ---- transition aliases (Task 5 removes them): every Night drive colour name, mapped
-     onto the new tokens so a page not yet restyled still renders sensibly. amber was the
-     old accent and the "possible match" tone; it maps to orange (the status meaning). ---- */
-  --road: var(--bg);
-  --road-2: var(--elevated);
-  --road-3: var(--surface);
-  --line: var(--hairline);
-  --line-strong: var(--control-line);
-  --ink: var(--text);
-  --fog: var(--text-2);
-  --fog-raised: var(--text-2);
-  --tint: var(--fill);
-  --amber: var(--orange-text);
-  --amber-fill: var(--orange);
-  --amber-text: var(--orange-text);
-  --amber-ink: #1D1D1F;
-  --amber-bar: var(--orange);
-  --amber-core: var(--orange);
-  --go: var(--green);
-  --go-text: var(--green-text);
-  --stop: var(--red);
-  --stop-text: var(--red-text);
-  --stop-fill: var(--red-fill);
-  --xenon: var(--accent);
-  --xenon-text: var(--accent-text);
-  --dusk: var(--accent);
-  --dusk-text: var(--accent-text);
-  --beam: var(--box-yellow);
-  --beam-core: var(--box-yellow);
-  --beam-go: var(--box-green);
-  --beam-amber: var(--box-orange);
-  --beam-stop: var(--box-red);
-  --beam-ink: var(--box-ink);
-  --glass: var(--elevated);
-  --glass-3: var(--elevated-2);
-  --glass-bar: var(--material-surface);
-  --hi: transparent;
-  --emboss: transparent;
-  --glow-amber: 0%;
-  --glow-xenon: 0%;
-  --glow-dusk: 0%;
-  --grain: 0;
-  --plate-drop: var(--shadow-sm);
-  --shadow-dialog: var(--shadow-xl);
-  --shadow-float: var(--shadow-lg);
 }
 
 /* ---- base ---- */
@@ -331,7 +280,7 @@ body {
   align-items: center;
   gap: 4px;
   width: 100%;
-  min-height: 56px;
+  min-height: var(--top-h);
   padding: 8px 8px 8px var(--gutter);
   border-bottom: 1px solid transparent;
 }
@@ -368,7 +317,7 @@ body {
 #view:focus { outline: none; }
 
 @media (min-width: 900px) {
-  :root { --gutter: 32px; }
+  :root { --gutter: 32px; --top-h: 76px; }
   body {
     grid-template-columns: var(--rail-w) minmax(0, 1fr);
     grid-template-areas: "rail top" "rail main";
@@ -391,7 +340,6 @@ body {
   /* The header spans the whole column (its material too); its padding keeps the title and
      controls over the content's 1240 px. */
   .top {
-    min-height: 76px;
     gap: 10px;
     padding: 16px max(var(--gutter), calc(100% - 1240px - var(--gutter))) 12px var(--gutter);
   }
@@ -517,6 +465,7 @@ body {
     height: 34px;
     padding: 0 6px 0 9px;
     background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--control-line); /* the field's 3:1 outline, as every input */
     color: var(--text-2);
     font-size: 14px;
     transition: background-color var(--dur-fast) var(--ease);
@@ -713,8 +662,6 @@ body {
 .plate.md { --fs: 28px; }
 .plate.lg { --fs: clamp(56px, 4vw + 40px, 92px); padding: .26em .4em .18em; border-radius: 10px; box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--plate-ink) 22%, var(--plate)), var(--shadow-md); }
 .plate.lg .tick { height: 3px; }
-/* the old sheen layer (a view may still add one): gone */
-.plate-sheen { display: none; }
 a.plate { cursor: pointer; transition: box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
 a.plate:hover { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 34%, var(--plate)), var(--shadow-md); }
 a.plate:active { transform: scale(.98); }
@@ -1032,7 +979,7 @@ a.row:focus-visible { outline-offset: -2px; }
 /* ---- badges and status dots ----
    Small pills: the status colour at 12% behind text in a darker mix of its -text colour
    (4.5:1 on every surface, both themes; scripts/check_contrast.py), a 6 px dot where it
-   helps. Neutral (.fog) badges are --surface with --text-2. */
+   helps. Neutral (.neutral) badges are --surface with --text-2. */
 .badge {
   --tone: var(--text-3);
   --tone-text: var(--text-2);
@@ -1060,12 +1007,12 @@ a.row:focus-visible { outline-offset: -2px; }
 }
 .badge:has(> .icon)::before, .badge:has(> .dot)::before, .badge.no-dot::before { display: none; }
 .badge:has(> .icon) { padding-left: 6px; }
-.badge.go { --tone: var(--green); --tone-text: var(--green-text); }
-.badge.stop { --tone: var(--red); --tone-text: var(--red-text); }
-.badge.amber { --tone: var(--orange); --tone-text: var(--orange-text); }
-.badge.xenon, .badge.dusk { --tone: var(--accent); --tone-text: var(--accent-text); }
-.badge.fog { --tone: var(--text-3); --tone-text: var(--text-2); background: var(--surface); }
-.badge.fog::before { background: var(--text-3); }
+.badge.green { --tone: var(--green); --tone-text: var(--green-text); }
+.badge.red { --tone: var(--red); --tone-text: var(--red-text); }
+.badge.orange { --tone: var(--orange); --tone-text: var(--orange-text); }
+.badge.blue { --tone: var(--accent); --tone-text: var(--accent-text); }
+.badge.neutral { --tone: var(--text-3); --tone-text: var(--text-2); background: var(--surface); }
+.badge.neutral::before { background: var(--text-3); }
 /* a sighting's alert badge (ui.js alertBadge), and a row of badges that wraps */
 .alert-badge .icon { width: 13px; height: 13px; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
@@ -1073,14 +1020,14 @@ a.row:focus-visible { outline-offset: -2px; }
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 /* Status dots are still: a soft halo says "live", nothing loops. */
 .dot { position: relative; display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.dot.go { background: var(--green); }
-.dot.stop { background: var(--red); }
-.dot.amber { background: var(--orange); }
-.dot.xenon, .dot.dusk { background: var(--accent); }
-.dot.fog { background: var(--text-3); }
+.dot.green { background: var(--green); }
+.dot.red { background: var(--red); }
+.dot.orange { background: var(--orange); }
+.dot.blue { background: var(--accent); }
+.dot.neutral { background: var(--text-3); }
 .dot.pulse, .conn[data-state="live"] .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
-.dot.pulse:not(.go) { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent); }
-.dot.stop.pulse { box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
+.dot.pulse:not(.green) { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent); }
+.dot.red.pulse { box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
 .swatch {
   display: inline-block;
   flex: none;
@@ -1312,15 +1259,22 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   z-index: 3;
   display: grid;
   place-content: center;
-  justify-items: center;
-  gap: 10px;
   border-radius: inherit;
   background: rgba(0, 0, 0, .42);
   color: #fff;
   font: 500 15px/1.3 var(--font);
   letter-spacing: -.01em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .4);
   pointer-events: none;
+}
+.scan-hud {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 16px 20px 14px;
+  border-radius: var(--r-md);
+  background: rgba(28, 28, 30, .66);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
 }
 .spinner { position: relative; display: block; width: 28px; height: 28px; }
 .spinner i {

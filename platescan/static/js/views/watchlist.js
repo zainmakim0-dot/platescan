@@ -408,7 +408,7 @@ export function mount(root) {
   }
 
   // ---- alert history -----------------------------------------------------------------
-  const openCount = h('span', { class: 'badge stop wl-open' });
+  const openCount = h('span', { class: 'badge red wl-open' });
   const dismissAllBtn = h('button', { type: 'button', class: 'btn sm', disabled: true, 'data-focus': 'dismiss-all' },
     'Dismiss all');
   const alertsBody = h('div', { class: 'wl-alerts-body' }, h('p', { class: 'muted' }, 'Loading alerts…'));
@@ -433,10 +433,10 @@ export function mount(root) {
   dismissAllBtn.addEventListener('click', () => ack(undefined));
 
   function alertRow(a) {
-    // The reason's own words; a lookalike read (a possible match) is amber, other alerts red.
+    // The reason's own words; a lookalike read (a possible match) is orange, other alerts red.
     const reason = REASONS[a.reason]
-      ? { text: REASONS[a.reason], tone: isPossible(a.reason) ? 'amber' : 'stop' }
-      : { text: a.reason || 'Alert', tone: 'fog' };
+      ? { text: REASONS[a.reason], tone: isPossible(a.reason) ? 'orange' : 'red' }
+      : { text: a.reason || 'Alert', tone: 'neutral' };
     const display = a.display || a.plate || '';
     const seen = a.created_at || a.first_seen;
     const label = a.label || (a.watch_id !== null && a.watch_id !== undefined && !a.pattern ? 'Deleted rule' : null);

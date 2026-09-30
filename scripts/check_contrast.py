@@ -5,7 +5,7 @@ usage: uv run python scripts/check_contrast.py [--markdown]
 Everything is read from platescan/static/app.css: the light tokens (every `:root` block),
 the dark ones (`:root[data-theme="dark"], .night`), the colours built from them, the badge
 mixes (.badge and its tones), the search field's hover (.search-btn:hover), the on switch's
-edge (.switch input:checked), the button fills (.btn.primary, .btn.primary.danger and their
+edge (.switch input:checked), the chart bars' opacity (--bar-alpha), the button fills (.btn.primary, .btn.primary.danger and their
 hover mixes, the secondary .btn), the alert count (.count) and the alert banner's icon
 square (.alert-banner, .alert-banner.is-possible). A small evaluator understands the CSS
 these use: hex, rgb(a), transparent, var() and color-mix(in srgb, ...), mixed in
@@ -214,7 +214,7 @@ def themes(css: str | None = None) -> dict[str, dict]:
     light = tokens(rules(css, ":root"))
     dark = {**light, **tokens(rules(css, ':root[data-theme="dark"]'))}
     badge = rules(css, ".badge")
-    tones = {k: {**badge, **rules(css, f".badge.{k}")} for k in ("go", "amber", "stop", "xenon", "fog")}
+    tones = {k: {**badge, **rules(css, f".badge.{k}")} for k in ("green", "orange", "red", "blue", "neutral")}
     btn = rules(css, ".btn")
     btn_hover = rules(css, ".btn:hover")
     primary = rules(css, ".btn.primary")
@@ -272,7 +272,8 @@ def themes(css: str | None = None) -> dict[str, dict]:
         # the on switch: its edge (the last colour in its box-shadow) against the page and cards
         switch_edge = env.opaque(split_top(switch_on["box-shadow"], " ")[-1])
         out[name] = {"switch_edge": switch_edge, "solid": solid, "surfaces": surfaces, "text": text, "badges": badges, "fills": fills,
-                     "alerts": alerts, "accent": op("accent"), "sidebar_selected": selected, "sidebar_hover": sidebar_hover,
+                     "alerts": alerts, "accent": op("accent"),
+                     "bar": (*op("accent"), env.percent("var(--bar-alpha)")), "sidebar_selected": selected, "sidebar_hover": sidebar_hover,
                      "control_line": {n: over(env.color("var(--control-line)"), c) for n, c in solid.items()},
                      "hairline": {n: over(env.color("var(--hairline)"), c) for n, c in solid.items()}}
     return out
@@ -317,6 +318,8 @@ def main(argv: list[str] | None = None, css: str | None = None) -> int:
               {"sidebar --selected": t["sidebar_selected"], "sidebar hover": t["sidebar_hover"]}, 4.5)
         check(theme, "--accent icon on the sidebar's --selected", t["accent"], {"sidebar --selected": t["sidebar_selected"]}, 3.0)
         check(theme, "the on switch's edge (.switch input:checked)", t["switch_edge"], t["solid"], 3.0)
+        check(theme, "chart bars (--accent at --bar-alpha) on their card", {n: over(t["bar"], c) for n, c in t["solid"].items()},
+              {k: t["solid"][k] for k in ("bg", "elevated", "elevated-2")}, 3.0)
         check(theme, "--control-line (outlines of fields, switches)", t["control_line"], t["solid"], 3.0)
         check(theme, "--hairline (decorative dividers)", t["hairline"], t["solid"], 0)
 

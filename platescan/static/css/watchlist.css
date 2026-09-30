@@ -245,8 +245,8 @@
   min-height: 64px;
   padding: 10px 16px 10px 14px;
 }
-.v-watchlist .wl-alert.tone-amber { --tone: var(--orange); }
-.v-watchlist .wl-alert.tone-fog { --tone: var(--text-3); }
+.v-watchlist .wl-alert.tone-orange { --tone: var(--orange); }
+.v-watchlist .wl-alert.tone-neutral { --tone: var(--text-3); }
 /* the status dot, like an unread message */
 .v-watchlist .wl-unread { position: relative; width: 8px; height: 8px; }
 .v-watchlist .wl-alert.is-open .wl-unread,

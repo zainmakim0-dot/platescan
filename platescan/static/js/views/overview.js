@@ -790,7 +790,7 @@ export function mount(root, params = {}) {
   }
 
   function alertRow(a) {
-    const possible = isPossible(a.reason); // a lookalike read of a watched plate: amber, not red
+    const possible = isPossible(a.reason); // a lookalike read of a watched plate: orange, not red
     return h('div', { class: ['row', 'ov-alert', possible && 'is-possible'], 'data-alert': a.id },
       cropThumb(a.crop_url, a.display || a.plate),
       readChip({
@@ -800,7 +800,7 @@ export function mount(root, params = {}) {
       h('div', { class: 'details' },
         h('div', { class: 'ov-alert-head' },
           h('span', { class: 'ov-alert-label' }, icon('bell'), h('span', null, alertLabel(a))),
-          possible && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null),
+          possible && a.label ? h('span', { class: 'badge orange' }, 'Possible match') : null),
         pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)])),
       h('div', { class: 'meta' }, btn({
         label: 'Dismiss', kind: 'sm ov-dismiss',
@@ -963,9 +963,9 @@ export function mount(root, params = {}) {
   // ---- cameras -------------------------------------------------------------------------
 
   function camStatus(cam) {
-    if (!cam.enabled || !cam.running) return { tone: 'fog', label: 'Stopped' };
-    if (cam.connected) return { tone: 'go', label: 'Watching' };
-    return { tone: 'amber', label: 'Connecting', detail: cam.error || null };
+    if (!cam.enabled || !cam.running) return { tone: 'neutral', label: 'Stopped' };
+    if (cam.connected) return { tone: 'green', label: 'Watching' };
+    return { tone: 'orange', label: 'Connecting', detail: cam.error || null };
   }
 
   function renderCameras() {

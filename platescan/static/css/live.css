@@ -41,8 +41,8 @@
   .v-live .live-grid { grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); gap: 24px; }
   .v-live .live-log {
     position: sticky;
-    top: calc(92px + var(--banner-space, 0px)); /* below the 76 px header and any alert banner */
-    max-height: calc(100dvh - 108px - var(--banner-space, 0px));
+    top: calc(var(--top-h) + 16px + var(--banner-space, 0px)); /* below the header and any alert banner */
+    max-height: calc(100dvh - var(--top-h) - 32px - var(--banner-space, 0px));
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -109,9 +109,9 @@
   transition: opacity var(--dur) var(--ease);
 }
 .v-live .live-stage[data-state="running"] .vf-rec { opacity: 1; }
-.v-live .live-stage[data-health="xenon"] .vf-rec { --rec: var(--accent); }
-.v-live .live-stage[data-health="amber"] .vf-rec { --rec: var(--orange); }
-.v-live .live-stage[data-health="stop"] .vf-rec { --rec: var(--red); }
+.v-live .live-stage[data-health="blue"] .vf-rec { --rec: var(--accent); }
+.v-live .live-stage[data-health="orange"] .vf-rec { --rec: var(--orange); }
+.v-live .live-stage[data-health="red"] .vf-rec { --rec: var(--red); }
 .v-live .vf-rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rec); }
 
 /* ---- the viewfinder's message: camera off, starting, or why it could not start ---- */

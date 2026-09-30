@@ -37,8 +37,7 @@ def test_views_export_mount():
         assert re.search(r"export\s+function\s+mount\s*\(", src), v
 
 
-MOTION_HELPERS = ("reveal", "countUp", "flipIn", "glint", "scanSweep", "lockOn", "pulse", "routeTransition", "sequence",
-                  "springSwitch")
+MOTION_HELPERS = ("reveal", "countUp", "flipIn", "scanSweep", "lockOn", "pulse", "routeTransition", "sequence", "segPill")
 
 
 def test_motion_exports_the_helpers():
@@ -125,9 +124,11 @@ def test_contrast_check_reads_every_colour_from_the_css(capsys):
         # the spec's first outline value: 1.7:1
         ("--control-line: rgba(0, 0, 0, .42);", "--control-line: rgba(0, 0, 0, .22);", "light --control-line"),
         ("background: color-mix(in srgb, var(--tone) 12%, transparent);",
-         "background: color-mix(in srgb, var(--tone) 60%, transparent);", "badge text on .badge.stop:"),
+         "background: color-mix(in srgb, var(--tone) 60%, transparent);", "badge text on .badge.red:"),
         # white on the dark theme's bright blue: 3.0:1
         ("--accent-fill: #0071E3;", "--accent-fill: #2997FF;", "white on .btn.primary:"),
+        # the spec's first chart bars: the accent at 35% is 1.6:1 on a card
+        ("--bar-alpha: 74%;", "--bar-alpha: 35%;", "chart bars"),
         (".alert-banner.is-possible { --alert-fill: #C93400;", ".alert-banner.is-possible { --alert-fill: var(--orange);",
          "light alert banner icon, possible match"),
         # (the dark block the toggle and .night read; the media block must equal it, above)
@@ -143,15 +144,17 @@ def _rule_bodies(css: str) -> list[tuple[list[str], str]]:
     return [([x.strip() for x in sel.split(",")], body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
 
 
-# The Night drive names every page used; Tasks 2-4 move the pages to the new tokens and Task 5
-# removes these. Until then each must still be defined, on :root and on .night.
-ALIASES = (
+# The Night drive's token names. The Apple look replaced them; none may come back, defined or used.
+OLD_TOKENS = (
     "road", "road-2", "road-3", "line", "line-strong", "ink", "fog", "fog-raised", "tint", "amber", "amber-fill",
     "amber-text", "amber-ink", "amber-bar", "amber-core", "go", "go-text", "stop", "stop-text", "stop-fill", "xenon",
     "xenon-text", "dusk", "dusk-text", "beam", "beam-core", "beam-go", "beam-amber", "beam-stop", "beam-ink", "glass",
     "glass-3", "glass-bar", "hi", "emboss", "glow-amber", "glow-xenon", "glow-dusk", "grain", "plate-drop",
-    "shadow-dialog", "shadow-float",
+    "shadow-dialog", "shadow-float", "font-body", "font-display", "ease-out", "ease-spring", "t-fast", "t", "t-slow",
+    "t-hero", "blur",
 )
+# ...and its badge and status-dot tone classes, renamed for the colour they show
+OLD_TONES = ("go", "amber", "stop", "xenon", "dusk", "fog")
 
 
 def test_night_scope_is_shared():
@@ -166,10 +169,22 @@ def test_night_scope_is_shared():
     assert len(light) == 1 and len(dark) == 1 and len(built) == 1
     names = lambda body: set(re.findall(r"--([a-z0-9-]+)\s*:", body))  # noqa: E731
     assert names(light[0]) == names(dark[0]), sorted(names(light[0]) ^ names(dark[0]))
-    assert set(ALIASES) <= names(built[0]), sorted(set(ALIASES) - names(built[0]))
+    assert not set(OLD_TOKENS) & names(built[0]), sorted(set(OLD_TOKENS) & names(built[0]))
     for sels, _ in bodies:
         if any("light" in x for x in sels):
             assert not any(".night" in x for x in sels), sels
+
+
+def test_no_night_drive_tokens_or_tone_classes_are_left():
+    sources = [*STATIC.rglob("*.css"), *(STATIC / "js").rglob("*.js")]
+    for path in sources:
+        text = path.read_text()
+        for name in OLD_TOKENS:
+            assert not re.search(rf"--{re.escape(name)}\s*[:),]", text), f"{path.name} uses --{name}"
+    css = "".join(p.read_text() for p in STATIC.rglob("*.css"))
+    for tone in OLD_TONES:
+        assert not re.search(rf"\.(badge|dot)\.{tone}\b", css), tone
+        assert f".tone-{tone}" not in css, tone
 
 
 def test_live_viewfinder_uses_the_night_scope():

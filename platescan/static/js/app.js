@@ -412,15 +412,15 @@ function renderBanner({ pulse: arriving = false } = {}) {
   const seen = ev.last_seen || ev.first_seen || Date.now() / 1000;
   const more = alertQueue.length - 1;
 
-  bannerEl.classList.toggle('is-possible', possible); // amber: a lookalike read of a watched plate
+  bannerEl.classList.toggle('is-possible', possible); // orange: a lookalike read of a watched plate
   bannerEl.replaceChildren(
     h('span', { class: 'alert-icon' }, icon('bell')),
     h('div', { class: 'alert-body' },
       h('div', { class: 'alert-head' },
         readChip({ display, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected, size: 'sm' }),
         h('strong', { class: 'alert-label' }, label),
-        possible && a.label ? h('span', { class: 'badge amber' }, 'Possible match') : null,
-        test ? h('span', { class: 'badge fog' }, 'Test') : null),
+        possible && a.label ? h('span', { class: 'badge orange' }, 'Possible match') : null,
+        test ? h('span', { class: 'badge neutral' }, 'Test') : null),
       test ? h('p', { class: 'alert-note' }, 'Real alerts also show where and when the plate was seen.')
         : pairs([whereOf(ev, cameraNames), ['Seen', fmtTime(seen)]])),
     h('div', { class: 'alert-actions' },

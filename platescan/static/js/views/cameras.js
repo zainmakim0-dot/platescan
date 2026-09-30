@@ -60,11 +60,11 @@ function sourceLabel(source) {
 /** What the camera is doing, as a status badge plus an optional line of detail. */
 function statusOf(cam) {
   const error = cam.error ? safeText(cam.error) : null;
-  if (cam.running && cam.connected) return { tone: 'go', label: 'Watching', state: 'watching', detail: error };
-  if (cam.running) return { tone: 'amber', label: 'Connecting', state: 'connecting', detail: error };
+  if (cam.running && cam.connected) return { tone: 'green', label: 'Watching', state: 'watching', detail: error };
+  if (cam.running) return { tone: 'orange', label: 'Connecting', state: 'connecting', detail: error };
   let detail = null;
   if (cam.enabled) detail = error || (cam.frames > 0 ? 'The video reached its end. Start it again, or turn on Loop.' : null);
-  return { tone: 'fog', label: 'Stopped', state: 'stopped', detail };
+  return { tone: 'neutral', label: 'Stopped', state: 'stopped', detail };
 }
 
 /** 'stream' while a running camera has pictures; 'still' when frame.jpg has one (a camera
@@ -192,7 +192,7 @@ function expandMark() {
 }
 
 /** The "Live" label in a streaming picture's corner. */
-const liveTag = () => h('span', { class: 'cam-live', 'aria-hidden': 'true' }, h('span', { class: 'dot go' }), 'Live');
+const liveTag = () => h('span', { class: 'cam-live', 'aria-hidden': 'true' }, h('span', { class: 'dot green' }), 'Live');
 
 // ---- the view --------------------------------------------------------------------------
 
@@ -212,7 +212,7 @@ export function mount(root) {
 
   // Page parts ------------------------------------------------------------------------
   const counts = {}; // the summary's last numbers, so each rolls on from where it was
-  const watchDot = h('span', { class: 'dot fog', 'aria-hidden': 'true' });
+  const watchDot = h('span', { class: 'dot neutral', 'aria-hidden': 'true' });
   const summaryList = pairs([
     ['Cameras', '0'],
     [[watchDot, 'Watching'], '0'],
@@ -330,8 +330,8 @@ export function mount(root) {
     setCount(watchCount, 'watching', watching);
     setCount(viewCount, 'inView', inView);
     watchItem.classList.toggle('is-on', watching > 0);
-    watchDot.classList.toggle('go', watching > 0);
-    watchDot.classList.toggle('fog', watching === 0);
+    watchDot.classList.toggle('green', watching > 0);
+    watchDot.classList.toggle('neutral', watching === 0);
 
     const seen = new Set();
     const added = [];
@@ -1035,17 +1035,17 @@ export function mount(root) {
           if (ticket !== probeCtl || !probeOut.isConnected) return;
           if (r && r.ok) {
             probeOut.dataset.state = 'ok';
-            probeOut.replaceChildren(h('span', { class: 'dot go' }), `Connected: ${r.width}×${r.height}`);
+            probeOut.replaceChildren(h('span', { class: 'dot green' }), `Connected: ${r.width}×${r.height}`);
           } else {
             probeOut.dataset.state = 'error';
-            probeOut.replaceChildren(h('span', { class: 'dot stop' }),
+            probeOut.replaceChildren(h('span', { class: 'dot red' }),
               safeText(r && r.error ? failed('The source', 'open', r.error) : 'The source did not open.'));
           }
           if (moving()) probeOut.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: EASE.out });
         } catch (err) {
           if (ticket !== probeCtl || !probeOut.isConnected) return;
           probeOut.dataset.state = 'error';
-          probeOut.replaceChildren(h('span', { class: 'dot stop' }), safeText(failed('The connection test', 'run', err)));
+          probeOut.replaceChildren(h('span', { class: 'dot red' }), safeText(failed('The connection test', 'run', err)));
         } finally {
           if (ticket === probeCtl) probeBtn.disabled = false;
         }

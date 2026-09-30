@@ -73,12 +73,12 @@ const clamp01 = x => Math.max(0, Math.min(1, Number(x) || 0));
 
 /** The colour a read stands in, on its box over the photo and on its row's number: red for
  *  an alert (orange when every alert is a possible match), green on your list, orange matched
- *  to a listed plate, else the Camera app's yellow. (The class names are the old ones.) */
+ *  to a listed plate, else the Camera app's yellow. */
 function toneOf(read) {
-  if (read.alerts.length) return read.alerts.every(a => isPossible(a.reason)) ? 'amber' : 'stop';
+  if (read.alerts.length) return read.alerts.every(a => isPossible(a.reason)) ? 'orange' : 'red';
   const kind = read.list && read.list.kind;
-  if (kind === 'exact') return 'go';
-  return kind ? 'amber' : 'xenon';
+  if (kind === 'exact') return 'green';
+  return kind ? 'orange' : 'yellow';
 }
 
 function differs(distance) {
@@ -386,11 +386,11 @@ export function mount(root) {
   }
 
   function itemStatus(item) {
-    if (item.status === 'queued') return { text: 'Waiting', tone: 'fog' };
+    if (item.status === 'queued') return { text: 'Waiting', tone: 'neutral' };
     if (item.status === 'reading') return { text: 'Reading…', tone: 'busy' };
-    if (item.status === 'failed') return { text: item.error || 'Not read', tone: 'stop' };
+    if (item.status === 'failed') return { text: item.error || 'Not read', tone: 'red' };
     const n = item.reads.length;
-    return { text: n ? plural(n, 'plate', 'plates') : 'No plate', tone: n ? 'ink' : 'fog' };
+    return { text: n ? plural(n, 'plate', 'plates') : 'No plate', tone: n ? 'ink' : 'neutral' };
   }
 
   function updateItem(item) {
@@ -670,7 +670,7 @@ export function mount(root) {
       // A read that raised an alert pulses once, in the alert's colour.
       for (const li of rows) {
         for (const badge of li.querySelectorAll('.alert-badges .alert-badge')) {
-          pulse(badge, { tone: badge.classList.contains('amber') ? 'var(--orange)' : 'var(--red)', times: 1 });
+          pulse(badge, { tone: badge.classList.contains('orange') ? 'var(--orange)' : 'var(--red)', times: 1 });
         }
       }
     });
@@ -744,7 +744,7 @@ export function mount(root) {
       h('ul', null, read.candidates.map(c => h('li', null,
         candidateChip(c),
         h('span', { class: 'num' }, pct(c.score)),
-        c.listed ? h('span', { class: 'badge go' }, 'on your list') : null)))) : null;
+        c.listed ? h('span', { class: 'badge green' }, 'on your list') : null)))) : null;
 
     const canEdit = read.eventId != null;
     li.append(
@@ -878,7 +878,7 @@ export function mount(root) {
     if (keep) restoreFocus(keep);
     const box = overlay.boxFor.get(read.n);
     if (box) {
-      box.classList.remove('tone-xenon', 'tone-go', 'tone-amber', 'tone-stop');
+      box.classList.remove('tone-yellow', 'tone-green', 'tone-orange', 'tone-red');
       box.classList.add(`tone-${toneOf(read)}`);
     }
     updateItem(item);
@@ -889,7 +889,7 @@ export function mount(root) {
       later(() => {
         const badges = next.querySelectorAll('.alert-badges .alert-badge');
         const last = badges[badges.length - 1];
-        if (last) pulse(last, { tone: last.classList.contains('amber') ? 'var(--orange)' : 'var(--red)', times: 1 });
+        if (last) pulse(last, { tone: last.classList.contains('orange') ? 'var(--orange)' : 'var(--red)', times: 1 });
       }, 200);
     }
   }
@@ -1084,15 +1084,15 @@ export function mount(root) {
 
   // Uploading and reading are the reader at work: the accent badge.
   function statusOf(v) {
-    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'xenon' };
-    if (v.phase === 'error') return { label: 'Upload failed', tone: 'stop' };
+    if (v.phase === 'uploading') return { label: `Uploading ${pct(v.progress)}`, tone: 'blue' };
+    if (v.phase === 'error') return { label: 'Upload failed', tone: 'red' };
     const s = v.job && v.job.status;
-    if (s === 'queued') return { label: 'Waiting', tone: 'fog' };
-    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'xenon' };
-    if (s === 'done') return { label: 'Done', tone: 'go' };
-    if (s === 'failed') return { label: 'Failed', tone: 'stop' };
-    if (s === 'cancelled') return { label: 'Stopped', tone: 'fog' };
-    return { label: s ? cap(s) : 'Waiting', tone: 'fog' };
+    if (s === 'queued') return { label: 'Waiting', tone: 'neutral' };
+    if (s === 'running') return { label: `Reading ${pct(v.job.progress)}`, tone: 'blue' };
+    if (s === 'done') return { label: 'Done', tone: 'green' };
+    if (s === 'failed') return { label: 'Failed', tone: 'red' };
+    if (s === 'cancelled') return { label: 'Stopped', tone: 'neutral' };
+    return { label: s ? cap(s) : 'Waiting', tone: 'neutral' };
   }
 
   function videoStage(v) {

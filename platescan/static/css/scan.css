@@ -6,7 +6,7 @@
 
 .v-scan {
   display: grid;
-  gap: 32px;
+  gap: var(--section-gap);
   max-width: 1240px;
 }
 .v-scan h2 { font-size: 22px; }
@@ -130,7 +130,7 @@
 .v-scan .strip-thumb.none { display: grid; place-items: center; color: var(--text-3); }
 .v-scan .strip-thumb.failed { color: var(--red-text); }
 /* the thumbnail's own dim and spinner, without the words (the status line has them) */
-.v-scan .strip-shot .scan-sweep { gap: 0; }
+.v-scan .strip-shot .scan-hud { padding: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .v-scan .strip-shot .scan-label { display: none; }
 .v-scan .strip-shot .spinner { width: 22px; height: 22px; }
 .v-scan .strip-name {
@@ -153,8 +153,8 @@
 }
 .v-scan .strip-status.ink { color: var(--text); font-variant-numeric: tabular-nums; }
 .v-scan .strip-status.busy { color: var(--accent-text); }
-.v-scan .strip-status.stop { align-items: flex-start; color: var(--red-text); }
-.v-scan .strip-status.stop .strip-status-text {
+.v-scan .strip-status.red { align-items: flex-start; color: var(--red-text); }
+.v-scan .strip-status.red .strip-status-text {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -188,8 +188,8 @@
 @container stage (min-width: 940px) {
   .v-scan .stage-grid:not(.no-figure) { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 28px; }
   /* stays in view beside its rows, below the sticky header and any alert banner */
-  .v-scan .shot { position: sticky; top: calc(92px + var(--banner-space, 0px)); } /* the 76 px header + 16 */
-  .v-scan .shot-frame { --shot-h: calc(100dvh - 116px - var(--banner-space, 0px)); }
+  .v-scan .shot { position: sticky; top: calc(var(--top-h) + 16px + var(--banner-space, 0px)); } /* below the header */
+  .v-scan .shot-frame { --shot-h: calc(100dvh - var(--top-h) - 40px - var(--banner-space, 0px)); }
 }
 
 /* the photo, large and rounded, with a box over each read that never takes the pointer (the
@@ -217,9 +217,9 @@
   position: absolute;
   transition: opacity var(--dur) var(--ease);
 }
-.v-scan .box.tone-go { --tone: var(--box-green); }
-.v-scan .box.tone-amber { --tone: var(--box-orange); }
-.v-scan .box.tone-stop { --tone: var(--box-red); }
+.v-scan .box.tone-green { --tone: var(--box-green); }
+.v-scan .box.tone-orange { --tone: var(--box-orange); }
+.v-scan .box.tone-red { --tone: var(--box-red); }
 /* The outline and its fill reach past the plate by 2 px, but never past the photo's edge:
    --gl/--gr/--gt/--gb (scan.js) are the room to each edge in box widths or heights. */
 .v-scan .box::before, .v-scan .box::after {
@@ -243,7 +243,7 @@
 }
 .v-scan .box.is-hi { z-index: 1; }
 .v-scan .box.is-hi::after { opacity: 1; }
-.v-scan .shot-frame.has-hi .box:not(.is-hi) { opacity: .4; }
+.v-scan .shot-frame.has-hi .box:not(.is-hi) { opacity: .7; } /* a light step back: the pills stay readable */
 .v-scan .box-num {
   position: absolute;
   left: max(-3px, calc(var(--gl, 1) * -100%));
@@ -286,9 +286,9 @@
   padding: 16px;
   transition: background-color var(--dur-fast) var(--ease);
 }
-.v-scan .read.tone-go { --tone: var(--box-green); }
-.v-scan .read.tone-amber { --tone: var(--box-orange); }
-.v-scan .read.tone-stop { --tone: var(--box-red); }
+.v-scan .read.tone-green { --tone: var(--box-green); }
+.v-scan .read.tone-orange { --tone: var(--box-orange); }
+.v-scan .read.tone-red { --tone: var(--box-red); }
 /* the inset hairline, from the crop on */
 .v-scan .read + .read::before {
   content: "";

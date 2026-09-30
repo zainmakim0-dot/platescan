@@ -92,14 +92,15 @@ function popBadges(el, before, delay = 0, timers = null, seq = null) {
   for (const b of el.querySelectorAll('.badge')) {
     if (before && before.has(b.textContent)) continue;
     if (typeof b.animate !== 'function') continue;
+    const at = delay + k * 40; // the pops' stagger; an alert's pulse follows its own pop
     pops.add(b, [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none' }],
-      { at: delay + k * 40, dur: 250, easing: EASE.out });
+      { at, dur: 250, easing: EASE.out });
     if (before && b.classList.contains('alert-badge')) {
-      const tone = b.classList.contains('amber') ? 'var(--orange)' : 'var(--red)';
+      const tone = b.classList.contains('orange') ? 'var(--orange)' : 'var(--red)';
       const timer = setTimeout(() => {
         if (timers) timers.delete(timer);
         if (b.isConnected) pulse(b, { tone, times: 1 });
-      }, delay + k * 50 + 200);
+      }, at + 250);
       if (timers) timers.add(timer);
     }
     k += 1;
@@ -182,7 +183,7 @@ export function mount(root, params) {
 
   // ---- DOM ----
   const grabCanvas = document.createElement('canvas');
-  const statusDot = h('span', { class: 'dot fog' });
+  const statusDot = h('span', { class: 'dot neutral' });
   const statusText = h('span', null, 'Camera off');
   const status = h('p', { class: 'live-status' }, statusDot, statusText);
 
@@ -283,16 +284,16 @@ export function mount(root, params) {
     const now = performance.now();
     if (!force && now - lastStatusAt < STATUS_EVERY_MS) return;
     lastStatusAt = now;
-    let tone = 'fog';
+    let tone = 'neutral';
     let text = 'Camera off';
     if (state === 'starting') text = 'Starting the camera…';
-    else if (state === 'error') { tone = 'stop'; text = 'Camera off'; }
+    else if (state === 'error') { tone = 'red'; text = 'Camera off'; }
     else if (state === 'running') {
-      if (paused) { tone = 'amber'; text = 'Paused while this tab is in the background'; }
-      else if (serverError) { tone = 'stop'; text = `${serverError} Trying again…`; }
-      else if (waiting) { tone = 'xenon'; text = 'Loading the plate reader…'; }
+      if (paused) { tone = 'orange'; text = 'Paused while this tab is in the background'; }
+      else if (serverError) { tone = 'red'; text = `${serverError} Trying again…`; }
+      else if (waiting) { tone = 'blue'; text = 'Loading the plate reader…'; }
       else {
-        tone = 'go';
+        tone = 'green';
         const fps = fpsNow();
         const ms = Math.round(msAvg || 0);
         // fps needs two answers inside the window: right after a start or an outage, only ms
@@ -300,7 +301,7 @@ export function mount(root, params) {
       }
     }
     // reading and loading are live signals: their dots get a still halo
-    statusDot.className = `dot ${tone}${tone === 'go' || tone === 'xenon' ? ' pulse' : ''}`;
+    statusDot.className = `dot ${tone}${tone === 'green' || tone === 'blue' ? ' pulse' : ''}`;
     statusText.textContent = text;
     stage.dataset.health = tone; // the viewfinder's "Live" pill follows it
   }
