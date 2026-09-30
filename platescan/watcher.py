@@ -15,6 +15,7 @@ import logging
 import math
 import threading
 import time
+import urllib.request
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -37,8 +38,27 @@ _ENDS = 16                 # max samples per end (and per chunk) in the medians 
 STILL_SIZE = 1.25          # an old track is still while its plate's linear size stays within this factor
 SETTLE_EXTRA = 6           # more settle passes for a plate one agreeing read short of min_frames
 CARRY_S = 30.0             # an expired unconfirmed track's reads pass to a new track at its box this long
+LEAVING_SURE = 0.9         # a plate leaving unconfirmed still counts on one read this sure of a listed plate
 _CARRY_MAX = 32            # cap on remembered expired tracks
 _URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
+
+WEB_PAGE = ("That address is a web page, not a video stream. Use the camera's stream address instead: "
+            "it often ends in /video or .mjpg, or starts with rtsp://.")
+
+
+def open_problem(source: str, timeout: float = 2.0) -> str:
+    """Why a camera source didn't open, in words: an http(s) address that answers with a web
+    page gets WEB_PAGE (people paste the page they watch the camera on), anything else the plain
+    'cannot open'. Only the response headers are read."""
+    if isinstance(source, str) and source.lower().startswith(("http://", "https://")):
+        try:
+            req = urllib.request.Request(source, headers={"Accept": "*/*", "User-Agent": "platescan"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if "text/html" in r.headers.get("Content-Type", "").lower():
+                    return WEB_PAGE
+        except Exception:  # unreachable, refused, bad certificate...: the plain message says enough
+            pass
+    return f"cannot open {source!r}"
 
 
 LABEL_PAD = 3                  # px of dark background around a server-drawn label's text
@@ -260,7 +280,8 @@ class Watcher:
         return isinstance(self.source, str) and Path(self.source).exists()
 
     def _retry(self, problem: str, backoff: float) -> float:
-        self.error = f"{problem}; retrying in {backoff:.0f}s"
+        sep = " Retrying" if problem.endswith(".") else "; retrying"  # a sentence stays a sentence
+        self.error = f"{problem}{sep} in {backoff:.0f}s"
         self._stop.wait(backoff)
         return min(30.0, backoff * 2)
 
@@ -275,7 +296,7 @@ class Watcher:
                 cap, got = self._open(), False
                 self.connected = cap is not None
                 if cap is None:
-                    backoff, failing = self._retry(f"cannot open {self.source!r}", backoff), True
+                    backoff, failing = self._retry(open_problem(self.source), backoff), True
                     continue
             ok, frame = cap.read()
             if not ok or frame is None:
@@ -420,7 +441,8 @@ class Watcher:
             else:
                 # not a track in a confirmed plate's box: most likely a misread of that plate
                 if not t.confirmed and t.reads and not any(_same_spot(t.box, b) for b in confirmed):
-                    self._carried.append((now, t.box, t.reads))
+                    if not self._confirm_leaving(t, now):
+                        self._carried.append((now, t.box, t.reads))
                 self._leave(t, now)
         self._tracks = keep
         if self._carried:
@@ -511,7 +533,34 @@ class Watcher:
         strong = quick.match is not None and quick.match.kind in ("exact", "corrected")
         if voted.confidence < self.min_conf and not strong:
             return
-        evidence = t.best_frame if t.best_frame is not None else frame
+        self._confirm(t, voted, t.best_frame if t.best_frame is not None else frame, now)
+
+    def _confirm_leaving(self, t: Track, now: float) -> bool:
+        """A plate that leaves before min_frames of its reads agree still counts when the
+        evidence is good: two agreeing reads that are sure enough, or one very sure read of a
+        plate on the list. A car that drives straight through, or a poor camera that reads it
+        once or twice, was otherwise dropped without a trace. Called on expiry, only for tracks
+        that aren't in a confirmed plate's box (those are misreads of that plate)."""
+        if t.confirmed or not t.reads or t.best_frame is None:
+            return False
+        voted = t.vote()
+        text = clean_plate(voted.text)
+        own = t.reads[t.carried:]  # carried reads may add agreement but never decide the text
+        if not any(clean_plate(x.text) == text for x in own):
+            return False
+        _, agree = t.agreement()
+        quick = self.recognizer.resolve(voted)
+        strong = quick.match is not None and quick.match.kind in ("exact", "corrected")
+        if not ((agree >= 2 and voted.confidence >= self.min_conf and len(text) >= 5)
+                or (strong and voted.confidence >= LEAVING_SURE)):
+            return False
+        # one edit from a plate confirmed here right now: most likely a misread of that plate
+        if any(o is not t and o.confirmed and _edit_distance(text, o.result.key) <= 1 for o in self._tracks):
+            return False
+        self._confirm(t, voted, t.best_frame, now)
+        return True
+
+    def _confirm(self, t: Track, voted: PlateRead, evidence: np.ndarray, now: float) -> None:
         box = t.best.box if t.best is not None else voted.box
         # Never wait on the vehicle model's first load (a 115 MB download) here, under self._lock:
         # state(), and so the camera pages, would hang on it. This plate goes without attributes.

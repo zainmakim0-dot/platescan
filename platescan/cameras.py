@@ -8,7 +8,7 @@ import time
 
 import cv2
 
-from .watcher import Watcher
+from .watcher import Watcher, open_problem
 
 log = logging.getLogger("platescan")
 
@@ -109,7 +109,7 @@ def probe_source(source: str, timeout: float = 5.0) -> dict:
             cap = _probe_capture(source, timeout)
             try:
                 if not cap.isOpened():
-                    out["error"] = f"cannot open {source!r}"
+                    out["error"] = open_problem(source, timeout=min(2.0, timeout / 2))
                     return
                 ok, frame = cap.read()
                 if not ok or frame is None:

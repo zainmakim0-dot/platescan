@@ -492,14 +492,55 @@ def test_a_rarely_read_plate_at_a_gate_still_confirms_within_60_s():
 
 
 def test_an_expired_unconfirmed_plates_reads_carry_into_its_next_track():
-    # seen twice, lost long enough to expire, then seen again at the same box: the agreement
-    # continues (2 + 1 = min_frames) instead of starting over
+    # seen twice (too unsurely to count as it leaves), lost long enough to expire, then seen
+    # again at the same box: the agreement continues (2 + 1 = min_frames) instead of starting over
     seen = []
-    w = watcher([[r("ABC1234")]] * 2 + [[]] * 8 + [[r("ABC1234")]], min_frames=3, forget_after=3.0,
+    w = watcher([[r("ABC1234", 0.5)]] * 2 + [[]] * 8 + [[r("ABC1234")]], min_frames=3, forget_after=3.0,
                 on_confirm=lambda t, res, f, now: seen.append(now) or 1)
     for i in range(11):
         w.process_frame(frame(), now=float(i))
     assert seen == [10.0]
+
+
+def test_a_car_that_leaves_after_two_good_reads_still_counts():
+    # a car that drives straight through: two agreeing reads, then gone before a third. It used
+    # to be dropped without a trace; it now counts when it leaves (forget_after later)
+    seen = []
+    w = watcher([[r("ABC1234", 0.8)]] * 2 + [[]] * 6, min_frames=3, forget_after=3.0,
+                on_confirm=lambda t, res, f, now: seen.append((now, res.key)) or 1)
+    for i in range(8):
+        w.process_frame(frame(), now=float(i))
+    assert seen == [(5.0, "ABC1234")]
+
+
+def test_one_very_sure_read_of_a_listed_plate_counts_as_it_leaves_but_an_unsure_one_does_not():
+    for conf, counted in ((0.95, True), (0.7, False)):
+        seen = []
+        w = watcher([[r("ABC1234", conf)]] + [[]] * 6, min_frames=3, forget_after=3.0,
+                    on_confirm=lambda t, res, f, now: seen.append(now) or 1)
+        for i in range(7):
+            w.process_frame(frame(), now=float(i))
+        assert bool(seen) is counted, conf
+
+
+def test_two_unsure_reads_do_not_count_as_they_leave():
+    seen = []
+    w = watcher([[r("ABC1234", 0.5)]] * 2 + [[]] * 6, min_frames=3, forget_after=3.0,
+                on_confirm=lambda t, res, f, now: seen.append(now) or 1)
+    for i in range(8):
+        w.process_frame(frame(), now=float(i))
+    assert seen == []
+
+
+def test_a_leaving_misread_one_edit_from_a_plate_confirmed_elsewhere_does_not_count():
+    # the real plate is confirmed in its own box; two strong misreads of it in another box
+    # leave: one edit apart from a plate in view, so they are a misread, not a second car
+    script = [[r("ABC1234")]] * 3 + [[r("ABC1234"), r("ABC1Z34", 0.9, box=(300, 10, 380, 34))]] * 2 + [[r("ABC1234")]] * 6
+    seen = []
+    w = watcher(script, min_frames=3, forget_after=3.0, on_confirm=lambda t, res, f, now: seen.append(res.key) or 1)
+    for i in range(len(script)):
+        w.process_frame(frame(), now=float(i))
+    assert seen == ["ABC1234"]
 
 
 def test_carried_reads_go_only_to_a_compatible_plate_at_that_box():
@@ -616,9 +657,10 @@ def _plate_key(text):
 
 
 def test_carried_reads_never_confirm_the_last_cars_plate_on_a_car_one_edit_apart():
-    # fleet plates at a depot gate: A (ABC1234, read twice, strongly) leaves unconfirmed; B
-    # (ABC1235) stops in the same spot. The carried A reads outweigh B's in the character vote,
-    # so B's track confirmed ABC1234. It must confirm its own plate, and no later.
+    # fleet plates at a depot gate: A (ABC1234, read twice, strongly) leaves before a third read;
+    # B (ABC1235) stops in the same spot. Carried A reads would outweigh B's in the character
+    # vote, so B's track confirmed ABC1234. It must confirm its own plate, and no later. (A's two
+    # strong reads now count as it leaves, so they aren't carried at all.)
     seen = []
     script = [[r("ABC1234", 0.95)]] * 2 + [[]] * 10 + [[r("ABC1235", 0.6)]] * 8
     rec = Recognizer(ScriptedReader(script), registry=None)
@@ -626,7 +668,8 @@ def test_carried_reads_never_confirm_the_last_cars_plate_on_a_car_one_edit_apart
                 on_confirm=lambda t, res, f, now: seen.append((now, res.key)) or 1)
     for i in range(len(script)):
         w.process_frame(frame(), now=float(i))
-    assert seen == [(14.0, _plate_key("ABC1235"))]    # B's third read, as with no carry at all
+    assert seen == [(5.0, _plate_key("ABC1234")),     # A, as it leaves
+                    (14.0, _plate_key("ABC1235"))]    # B's third read, as with no carry at all
 
 
 def test_an_expiring_misread_in_a_confirmed_plates_box_is_not_carried():

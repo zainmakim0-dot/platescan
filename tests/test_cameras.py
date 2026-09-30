@@ -108,6 +108,35 @@ def test_probe_source(tmp_path):
     assert not bad["ok"] and bad["error"]
 
 
+def test_probe_says_when_a_link_is_a_web_page():
+    """People paste the page they watch a camera on; the error should say that, not 'cannot open'."""
+    import http.server
+    from platescan.watcher import WEB_PAGE, open_problem
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<!doctype html><title>A camera</title><img src='/video'>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        out = probe_source(url, timeout=5.0)
+        assert not out["ok"] and out["error"] == WEB_PAGE
+        assert open_problem("rtsp://127.0.0.1:1/nothing") == "cannot open 'rtsp://127.0.0.1:1/nothing'"
+        assert open_problem("http://127.0.0.1:1/refused", timeout=1.0).startswith("cannot open")
+    finally:
+        server.shutdown()
+
+
 def test_camera_manager_lifecycle(env, tmp_path):
     st, alerts, settings, make = env
     write_video(tmp_path / "v.mp4")
