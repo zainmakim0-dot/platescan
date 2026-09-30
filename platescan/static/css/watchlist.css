@@ -1,6 +1,7 @@
 /* watchlist view: styles owned by static/js/views/watchlist.js. Shared components live in app.css.
-   Night drive: the blank plate you type onto stands under a streetlight (amber), open alerts
-   glow like tail lights (red, amber for a possible match), and a dismissed one goes dark. */
+   Like Reminders and System Settings: you type onto a blank plate; the rules are an inset
+   grouped list with iOS switches; the alert history is a grouped list where an open alert
+   carries a status dot (red, orange for a possible match), like an unread message. */
 
 .v-watchlist { container-type: inline-size; max-width: 1240px; }
 /* The layout is an inner grid, so it can answer the view's width (a container query styles
@@ -9,117 +10,62 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "side" "rules" "history";
-  gap: 32px;
+  gap: 40px;
 }
 .v-watchlist .wl-layout > * { min-width: 0; }
 .v-watchlist .wl-side { grid-area: side; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
-/* the lists answer their own width: the rules turn into cards, the alerts stack */
 .v-watchlist .wl-rules { grid-area: rules; container-type: inline-size; }
 .v-watchlist .wl-history { grid-area: history; container-type: inline-size; }
 @container (min-width: 640px) and (max-width: 979px) {
-  /* one column of lists, with the form and the "not on my list" switch side by side above */
   .v-watchlist .wl-side { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; }
 }
 @container (min-width: 980px) {
   .v-watchlist .wl-layout {
     grid-template-columns: 340px minmax(0, 1fr);
     grid-template-areas: "side rules" "history history";
-    column-gap: 32px;
-    row-gap: 40px;
+    column-gap: 40px;
+    row-gap: 44px;
     align-items: start;
   }
 }
 @container (min-width: 1100px) {
-  /* wide: the form stands in its own column, and stays in view while the history scrolls by */
+  /* wide: the form stands in its own column, and stays in view while the lists scroll by */
   .v-watchlist .wl-layout {
     grid-template-areas: "side rules" "side history";
     grid-template-rows: auto 1fr;
-    row-gap: 36px;
   }
-  .v-watchlist .wl-side { position: sticky; top: 16px; }
+  .v-watchlist .wl-side { position: sticky; top: 88px; }
 }
 
 /* section heads: the title, a quiet count, and the section's one action */
 .v-watchlist .wl-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
-  min-height: 40px;
-  margin-bottom: 12px;
-}
-.v-watchlist .wl-head h2 { font-size: 22px; }
-.v-watchlist .wl-count {
-  color: var(--fog);
-  font: 600 17px/1 var(--font-display);
-  font-variant-numeric: tabular-nums;
-}
-.v-watchlist .wl-head-actions { margin-left: auto; align-self: center; }
-
-/* "3 open": a tail-light pill (the badge recipe: tone at 16%, text 70% tone with ink) */
-.v-watchlist .wl-open:empty { display: none; }
-.v-watchlist .wl-open {
-  position: relative;
-  display: inline-flex;
   align-items: center;
-  align-self: center;
-  gap: 7px;
-  min-height: 26px;
-  padding: 0 11px 0 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--stop) 16%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stop) 26%, transparent);
-  color: color-mix(in srgb, var(--stop) 70%, var(--ink));
-  font-size: 16px;
-  letter-spacing: .02em;
+  gap: 4px 10px;
+  min-height: 32px;
+  margin-bottom: 10px;
 }
-.v-watchlist .wl-open::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--stop);
-  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--stop) 75%, transparent);
-}
+.v-watchlist .wl-head h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; }
+.v-watchlist .wl-head h2:focus { outline: none; }
+.v-watchlist .wl-count { color: var(--text-2); font-size: 17px; font-variant-numeric: tabular-nums; }
+.v-watchlist .wl-head-actions { margin-left: auto; }
+.v-watchlist .wl-open:empty { display: none; }
+.v-watchlist .wl-open { font-variant-numeric: tabular-nums; }
 
-/* ---- add form: a blank plate under a streetlight ---- */
-.v-watchlist .wl-add {
-  display: grid;
-  gap: 16px;
-  /* the pool of sodium light the plate stands in */
-  background:
-    radial-gradient(120% 58% at 50% -6%, color-mix(in srgb, var(--amber-fill) calc(var(--glow-amber) * 1.5), transparent), transparent 74%),
-    var(--glass);
-}
-.v-watchlist .wl-add h2 { font-size: 22px; }
-.v-watchlist .wl-plate-frame {
-  position: relative;
-  isolation: isolate;
-  display: block;
-  border-radius: 6px;
-}
-/* the plate's reflection of the light: brighter while you type on it */
-.v-watchlist .wl-plate-light {
-  position: absolute;
-  inset: -22px -18px -26px;
-  z-index: -1;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--amber-fill) 34%, transparent), transparent);
-  opacity: .5;
-  transition: opacity var(--t-slow) var(--ease-out);
-  pointer-events: none;
-}
-.v-watchlist .wl-plate-frame:focus-within .wl-plate-light { opacity: 1; }
-.v-watchlist .wl-plate-frame:has([aria-invalid="true"]) .wl-plate-light { opacity: 0; }
+/* ---- add form: a blank plate to type onto ---- */
+.v-watchlist .wl-add { display: grid; gap: 18px; }
+.v-watchlist .wl-add h2 { font-size: 17px; font-weight: 600; }
+.v-watchlist .wl-plate-frame { position: relative; display: block; border-radius: 8px; }
+/* the plate's rivets, as on the plate chip */
 .v-watchlist .wl-plate-frame::before,
 .v-watchlist .wl-plate-frame::after {
   content: "";
   position: absolute;
   top: 7px;
   z-index: 1;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: radial-gradient(circle at 35% 30%, #ffffff 0 18%, #b7b09a 55%, #7a7461 100%);
   pointer-events: none;
@@ -132,13 +78,11 @@
   min-height: 64px;
   padding: 6px 18px 2px;
   border: 0;
-  border-radius: 6px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 38%, rgba(0, 0, 0, 0) 70%, rgba(31, 59, 143, .06)),
-    var(--plate);
+  border-radius: 8px;
+  background: var(--plate);
   color: var(--plate-ink);
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)), 0 1px 0 var(--emboss), var(--plate-drop);
-  font: 700 34px/1 var(--font-display);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 22%, var(--plate)), var(--shadow-sm);
+  font: 700 34px/1 var(--font-plate);
   letter-spacing: .06em;
   text-align: center;
   text-transform: uppercase;
@@ -149,98 +93,133 @@
   color: color-mix(in srgb, var(--plate-ink) 42%, var(--plate));
   opacity: 1;
 }
-.v-watchlist .wl-plate-input[aria-invalid="true"] {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--stop) 85%, #000), 0 1px 0 var(--emboss), var(--plate-drop);
-}
+/* focus: the accent ring outside the plate (the plate face stays a plate) */
 .v-watchlist .wl-plate-input:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)), 0 1px 0 var(--emboss), var(--plate-drop);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 22%, var(--plate)), var(--shadow-sm);
 }
+.v-watchlist .wl-plate-input[aria-invalid="true"],
 .v-watchlist .wl-plate-input[aria-invalid="true"]:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--stop) 85%, #000), 0 1px 0 var(--emboss), var(--plate-drop);
+  box-shadow: inset 0 0 0 2px #D70015, var(--shadow-sm);
 }
 .v-watchlist .field .error:empty { display: none; }
-.v-watchlist .wl-fuzzy { display: grid; gap: 2px; }
-.v-watchlist .wl-fuzzy .hint { color: var(--fog); font-size: 13px; padding-left: 48px; }
 .v-watchlist .wl-add-foot { display: grid; gap: 8px; }
 .v-watchlist .wl-add-foot .btn { justify-self: start; }
-.v-watchlist .wl-form-status { color: var(--go-text); font-size: 13px; }
+.v-watchlist .wl-form-status { color: var(--green-text); font-size: 13px; }
 .v-watchlist .wl-form-status:empty { display: none; }
 
-/* ---- "not on my list": while it is on, the panel carries a tail light ---- */
-.v-watchlist .wl-unlisted { position: relative; isolation: isolate; display: grid; gap: 2px; }
-.v-watchlist .wl-unlisted::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 14px;
-  bottom: 14px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--stop);
-  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--stop) 60%, transparent);
-  opacity: 0;
-  transform: scaleY(.3);
-  transition: opacity var(--t) var(--ease-out), transform var(--t-slow) var(--ease-spring);
+/* ---- a switch row: the words on the left, the switch on the right ---- */
+.v-watchlist .wl-switch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 16px;
 }
-.v-watchlist .wl-unlisted::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--stop) 9%, transparent), transparent 62%);
-  opacity: 0;
-  transition: opacity var(--t-slow) var(--ease-out);
-  pointer-events: none;
-}
-.v-watchlist .wl-unlisted:has(.switch input:checked) { border-color: color-mix(in srgb, var(--stop) 36%, var(--line)); }
-.v-watchlist .wl-unlisted:has(.switch input:checked)::before { opacity: 1; transform: none; }
-.v-watchlist .wl-unlisted:has(.switch input:checked)::after { opacity: 1; }
-.v-watchlist .wl-unlisted-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.v-watchlist .wl-unlisted .switch span { font-weight: 500; }
-.v-watchlist .wl-unlisted .hint { color: var(--fog); font-size: 13px; padding-left: 48px; }
-.v-watchlist .wl-unlisted .error { color: var(--stop-text); font-size: 13px; padding-left: 48px; }
+.v-watchlist .wl-switch-row .switch { min-height: 26px; }
+.v-watchlist .wl-switch-text { display: grid; gap: 2px; min-width: 0; }
+.v-watchlist .wl-switch-text label { font-weight: 500; line-height: 1.35; cursor: pointer; }
+.v-watchlist .wl-label-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.v-watchlist .hint { color: var(--text-2); font-size: 13px; letter-spacing: 0; line-height: 1.38; }
+.v-watchlist .wl-fuzzy { padding-top: 14px; border-top: 1px solid var(--hairline); }
+
+/* ---- "not on my list" ---- */
+.v-watchlist .wl-unlisted { display: grid; gap: 6px; padding: 14px 16px 14px 20px; }
+.v-watchlist .wl-unlisted .error { color: var(--red-text); font-size: 13px; }
 .v-watchlist .wl-unlisted .error:empty { display: none; }
-.v-watchlist .wl-note { margin-top: 6px; }
 .v-watchlist .wl-saved {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  color: color-mix(in srgb, var(--go) 70%, var(--ink));
+  gap: 3px;
+  color: var(--green-text);
   font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
 }
-.v-watchlist .wl-saved .icon { width: 16px; height: 16px; }
+.v-watchlist .wl-saved:empty { display: none; }
+.v-watchlist .wl-saved .icon { width: 14px; height: 14px; stroke-width: 2.25; }
 
-/* ---- rules table ---- */
-.v-watchlist .wl-table td { height: 56px; padding-top: 4px; padding-bottom: 4px; }
-.v-watchlist .wl-pattern-cell { width: 1%; }
+/* ---- the grouped lists ---- */
+.v-watchlist .wl-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  background-clip: padding-box;
+  box-shadow: var(--shadow-sm);
+}
+.v-watchlist .wl-list > li { position: relative; }
+.v-watchlist .wl-list > li:first-child { border-radius: 11px 11px 0 0; }
+.v-watchlist .wl-list > li:last-child { border-radius: 0 0 11px 11px; }
+.v-watchlist .wl-list > li:only-child { border-radius: 11px; }
+.v-watchlist .wl-list > li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--inset, 16px);
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
+}
+
+/* ---- rules ---- */
+/* rows share their columns (subgrid), so plates, labels and switches line up */
+.v-watchlist .wl-rule-list { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 16px; }
+.v-watchlist .wl-rule {
+  --inset: 16px;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 60px;
+  padding: 10px 8px 10px 16px;
+}
+.v-watchlist .wl-pattern-cell { min-width: 0; }
 /* the pattern text also shows in the delete dialog, which lives outside the view */
 .v-watchlist .wl-pattern, .dialog .wl-pattern {
-  color: var(--ink);
-  font: 700 22px/1 var(--font-display);
+  color: var(--text);
+  font: 700 22px/1 var(--font-plate);
   letter-spacing: .05em;
 }
-.v-watchlist .wl-wild, .dialog .wl-wild {
-  color: var(--amber-text);
-  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--amber-fill) 45%, transparent));
-}
+.v-watchlist .wl-wild, .dialog .wl-wild { color: var(--accent-text); }
 .dialog .wl-dialog-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .dialog .wl-dialog-rule .wl-pattern { font-size: 30px; }
 .dialog .wl-dialog-rule > span:last-child:not(.plate):not(.wl-pattern) { font-weight: 500; }
-.v-watchlist .wl-label { min-width: 14ch; max-width: 36ch; }
-.v-watchlist .wl-toggle { gap: 8px; } /* keeps the shared .switch's 40 px hit target */
-.v-watchlist .wl-toggle-text { min-width: 6ch; color: var(--fog); font-size: 13px; }
-.v-watchlist .wl-toggle input:checked + .wl-toggle-text { color: var(--ink); }
-/* a paused rule's plate dims, like a sign past the streetlight; watching again brings it back */
+.v-watchlist .wl-rule-text { display: grid; gap: 1px; min-width: 0; }
+.v-watchlist .wl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-watchlist .wl-label.is-empty { color: var(--text-2); }
+.v-watchlist .wl-meta { color: var(--text-2); font-size: 13px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.v-watchlist .wl-toggles { display: flex; align-items: center; gap: 18px; }
+.v-watchlist .wl-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.v-watchlist .wl-toggle .switch { min-height: 26px; }
+.v-watchlist .wl-toggle-text { min-width: 7ch; color: var(--text-2); font-size: 13px; text-align: right; }
+.v-watchlist .wl-fuzzy-cell .wl-toggle-text { min-width: 0; }
+/* a paused rule's plate and label fade back; watching again brings them forward */
 .v-watchlist .wl-pattern-cell > *,
-.v-watchlist .wl-label { transition: opacity var(--t-slow) var(--ease-out); }
-.v-watchlist tr.is-paused .wl-pattern-cell > *,
-.v-watchlist tr.is-paused .wl-label { opacity: .55; }
-.v-watchlist .wl-hits { font: 600 17px/1 var(--font-display); }
-.v-watchlist .wl-actions { width: 1%; text-align: right; padding-right: 8px; }
-.v-watchlist .wl-delete:hover { color: var(--stop-text); }
+.v-watchlist .wl-rule-text { transition: opacity var(--dur) var(--ease); }
+.v-watchlist .wl-rule.is-paused .wl-pattern-cell > *,
+.v-watchlist .wl-rule.is-paused .wl-rule-text { opacity: .5; }
+.v-watchlist .wl-actions { display: flex; }
+.v-watchlist .wl-delete { color: var(--text-2); }
+.v-watchlist .wl-delete:hover { color: var(--red-text); }
+
+@container (max-width: 639px) {
+  .v-watchlist .wl-rule-list { grid-template-columns: minmax(0, 1fr); }
+  .v-watchlist .wl-rule {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "pat text del" "tog tog tog";
+    padding-bottom: 12px;
+  }
+  .v-watchlist .wl-pattern-cell { grid-area: pat; }
+  .v-watchlist .wl-rule-text { grid-area: text; }
+  .v-watchlist .wl-actions { grid-area: del; }
+  .v-watchlist .wl-toggles { grid-area: tog; justify-content: flex-start; flex-wrap: wrap; gap: 8px 24px; }
+  .v-watchlist .wl-toggle-text { text-align: left; }
+}
 
 .v-watchlist .wl-error {
   display: flex;
@@ -248,156 +227,93 @@
   align-items: center;
   gap: 12px;
   padding: 16px;
-  border: 1px solid color-mix(in srgb, var(--stop) 55%, var(--line));
-  border-radius: 12px;
-  color: var(--stop-text);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  box-shadow: var(--shadow-sm);
+  color: var(--red-text);
 }
 
 /* ---- alert history ---- */
-.v-watchlist .wl-alerts {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--glass);
-  background-clip: padding-box;
-  box-shadow: inset 0 1px 0 var(--hi);
-}
 .v-watchlist .wl-alert {
-  --tone: var(--stop);
-  position: relative;
-  isolation: isolate; /* the arrival glow sits behind the row's content */
+  --inset: 36px;
+  --tone: var(--red);
   display: grid;
-  grid-template-columns: 112px auto minmax(0, 1fr) auto 104px;
+  grid-template-columns: 8px 96px minmax(108px, max-content) minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 16px;
-  padding: 12px 16px 12px 20px;
+  gap: 14px;
+  min-height: 64px;
+  padding: 10px 16px 10px 14px;
 }
-.v-watchlist .wl-alert.tone-amber { --tone: var(--amber-fill); }
-/* The list is not clipped (a new alert's pulse swells past its row), so the end rows round
-   their own corners to the list's. */
-.v-watchlist .wl-alert:first-child { border-radius: 15px 15px 0 0; }
-.v-watchlist .wl-alert:last-child { border-radius: 0 0 15px 15px; }
-.v-watchlist .wl-alert:only-child { border-radius: 15px; }
-.v-watchlist .wl-alert + .wl-alert { border-top: 1px solid var(--line); }
-/* an open alert: a tail light on the left edge and a faint glow across the row */
-.v-watchlist .wl-alert.is-open {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 9%, transparent), transparent 46%);
-}
-.v-watchlist .wl-alert.is-open::before,
-.v-watchlist .wl-edge-out {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
+.v-watchlist .wl-alert.tone-amber { --tone: var(--orange); }
+.v-watchlist .wl-alert.tone-fog { --tone: var(--text-3); }
+/* the status dot, like an unread message */
+.v-watchlist .wl-unread { position: relative; width: 8px; height: 8px; }
+.v-watchlist .wl-alert.is-open .wl-unread,
+.v-watchlist .wl-unread-out {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   background: var(--tone);
-  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--tone) 65%, transparent);
-  pointer-events: none;
 }
-/* a new alert glows from the inside, within its row (no ring spilling onto its neighbours) */
-.v-watchlist .wl-flash {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--tone) 11%, transparent);
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tone) 80%, transparent), inset 0 0 26px -6px color-mix(in srgb, var(--tone) 60%, transparent);
-  opacity: 0;
-  pointer-events: none;
-}
+.v-watchlist .wl-unread-out { position: absolute; inset: 0; }
 .v-watchlist .wl-crop {
   display: grid;
   place-items: center;
-  width: 112px;
-  height: 40px;
+  width: 96px;
+  height: 36px;
   border-radius: 6px;
-  background: var(--road-3);
-  color: var(--fog);
-  box-shadow: 0 0 0 1px var(--line);
+  background: var(--surface);
+  color: var(--text-3);
   object-fit: cover;
 }
+.v-watchlist .wl-crop .icon { width: 18px; height: 18px; }
 .v-watchlist .wl-alert-what { display: grid; gap: 4px; min-width: 0; }
 .v-watchlist .wl-alert-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .v-watchlist .wl-alert-title strong { font-weight: 500; }
+.v-watchlist .wl-alert-what dl.pairs { gap: 2px 14px; }
 .v-watchlist .wl-alert-when {
   display: grid;
   justify-items: end;
-  gap: 2px;
+  gap: 1px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.v-watchlist .wl-alert-when time { color: var(--ink); font-size: 15px; }
-.v-watchlist .wl-state { display: inline-flex; align-items: center; gap: 6px; }
-.v-watchlist .wl-state.is-open { color: var(--stop-text); font-weight: 500; }
-.v-watchlist .wl-state .dot.stop { box-shadow: 0 0 8px color-mix(in srgb, var(--stop) 70%, transparent); }
-.v-watchlist .wl-alert.tone-amber .wl-state.is-open { color: var(--amber-text); }
-.v-watchlist .wl-alert.tone-amber .wl-state .dot { background: var(--amber-fill); box-shadow: 0 0 8px color-mix(in srgb, var(--amber-fill) 70%, transparent); }
+.v-watchlist .wl-alert-when time { color: var(--text); font-size: 15px; }
+.v-watchlist .wl-state { color: var(--text-2); }
+.v-watchlist .wl-state.is-open { font-weight: 500; }
 .v-watchlist .wl-alert-act { display: flex; justify-content: flex-end; }
-/* dismissed: the light is out */
-.v-watchlist .wl-alert.is-dismissed .wl-crop,
-.v-watchlist .wl-alert.is-dismissed .wl-alert-plate { opacity: .72; }
-.v-watchlist .wl-alert.is-dismissed .wl-alert-when time { color: var(--fog); }
-.v-watchlist .wl-more { margin-top: 8px; color: var(--fog); font-size: 13px; }
+.v-watchlist .wl-alert.is-dismissed .wl-alert-when time { color: var(--text-2); }
+.v-watchlist .wl-more { margin-top: 8px; padding-left: 16px; }
 
 @container (max-width: 700px) {
   .v-watchlist .wl-alert {
-    grid-template-columns: 88px minmax(0, 1fr) auto;
+    grid-template-columns: 8px 80px minmax(0, 1fr) auto;
     grid-template-areas:
-      "crop plate when"
-      "what what act";
+      "dot crop plate when"
+      ". what what act";
     gap: 10px 12px;
-    padding-left: 16px;
   }
-  .v-watchlist .wl-crop { grid-area: crop; width: 88px; height: 32px; }
-  .v-watchlist .wl-alert-plate { grid-area: plate; }
+  .v-watchlist .wl-unread { grid-area: dot; }
+  .v-watchlist .wl-crop { grid-area: crop; width: 80px; height: 30px; }
+  .v-watchlist .wl-alert-plate { grid-area: plate; min-width: 0; }
   .v-watchlist .wl-alert-what { grid-area: what; }
   .v-watchlist .wl-alert-when { grid-area: when; }
   .v-watchlist .wl-alert-act { grid-area: act; align-self: end; }
-}
-@container (max-width: 700px) {
   .v-watchlist .wl-plate-input { font-size: 30px; }
 }
-
-/* Narrow: each rule becomes a small card, so its switches never hide behind a sideways scroll. */
-@container (max-width: 639px) {
-  .v-watchlist .wl-rules .table-wrap { max-height: none; }
-  .v-watchlist .wl-table,
-  .v-watchlist .wl-table tbody { display: block; }
-  .v-watchlist .wl-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .v-watchlist .wl-table tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+@container (max-width: 400px) {
+  .v-watchlist .wl-alert {
+    grid-template-columns: 8px minmax(0, 1fr) auto;
     grid-template-areas:
-      "pat label del"
-      "fuzzy active active"
-      "hits last last";
-    align-items: center;
-    gap: 10px 12px;
-    padding: 12px 8px 14px 16px;
+      "dot plate when"
+      ". what what"
+      ". act act";
   }
-  .v-watchlist .wl-table tbody tr + tr { border-top: 1px solid var(--line); }
-  .v-watchlist .wl-table td { display: block; height: auto; padding: 0; border: 0; white-space: normal; }
-  .v-watchlist .wl-table tbody tr:hover td { background: none; }
-  .v-watchlist .wl-table tbody tr:hover td:first-child,
-  .v-watchlist .wl-table tbody tr:focus-within td:first-child { box-shadow: none; }
-  .v-watchlist .wl-pattern-cell { grid-area: pat; width: auto; }
-  .v-watchlist .wl-label { grid-area: label; min-width: 0; }
-  .v-watchlist .wl-fuzzy-cell { grid-area: fuzzy; }
-  .v-watchlist .wl-active-cell { grid-area: active; }
-  .v-watchlist .wl-hits { grid-area: hits; text-align: left; }
-  .v-watchlist .wl-last { grid-area: last; }
-  .v-watchlist .wl-actions { grid-area: del; align-self: start; width: auto; padding: 0; }
-  .v-watchlist .wl-table td[data-label]::before {
-    content: attr(data-label);
-    display: block;
-    color: var(--fog);
-    font: 400 13px/1.5 var(--font-body);
-  }
+  .v-watchlist .wl-crop { display: none; }
+  .v-watchlist .wl-alert-act { justify-content: flex-start; }
 }
 
 .v-watchlist .switch input[aria-disabled="true"] { cursor: progress; }

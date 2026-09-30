@@ -3,16 +3,15 @@
 // visits, and has a menu for Edit, Stop/Start and Remove. The add/edit dialog tests the
 // connection and, when editing, lets the user drag a detection zone over the current picture.
 //
-// Motion (Night drive): a live picture switches on like a monitor when its first frame
-// arrives and a slow xenon shimmer rolls down it while it streams; plates slide into "In
-// view now" from the left and out to the right; a plate's characters flip in when it is
-// read; each dwell time has a stopwatch whose hand ticks every second for the first minute
-// (then it stops at twelve: a parked plate carries no news); a camera that was just added
-// rises in and glows once. Every update is made in place and only when something changed,
-// and every loop runs on the compositor, so the page idles cheaply.
+// Like the Home app's cameras: each camera is a rounded live picture with a small status
+// label on it, and what is in view is a grouped list under it. Motion answers what
+// happened: a picture fades up when its first frame arrives; plates slide into "In view now"
+// and out again; a plate fades in when it is read; a camera that was just added rises in.
+// Every update is made in place and only when something changed, and nothing loops, so the
+// page idles cheaply.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, pulse, reducedMotion, sequence, springSwitch } from '../motion.js';
+import { EASE, countUp, flipIn, reducedMotion, sequence } from '../motion.js';
 import {
   DIRECTIONS, alertBadge, btn, debounce, dialog, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, listBadge,
   pairs, plateHref, readChip, svg, tickKind, timeAgo, toast, uid,
@@ -58,8 +57,7 @@ function sourceLabel(source) {
   return parts.length ? parts[parts.length - 1] : s;
 }
 
-/** What the camera is doing, as a status badge plus an optional line of detail. `state`
- *  colours the panel: its top edge glows green while watching, amber while connecting. */
+/** What the camera is doing, as a status badge plus an optional line of detail. */
 function statusOf(cam) {
   const error = cam.error ? safeText(cam.error) : null;
   if (cam.running && cam.connected) return { tone: 'go', label: 'Watching', state: 'watching', detail: error };
@@ -119,7 +117,7 @@ function setAttr(el, name, value) {
 const moving = () => !reducedMotion();
 
 /** Rise into place, one after another (the view's reveal). */
-function rise(seq, els, { at = 0, stagger = 45, dur = 420, y = 10 } = {}) {
+function rise(seq, els, { at = 0, stagger = 30, dur = 300, y = 8 } = {}) {
   [...els].filter(Boolean).forEach((el, i) => {
     seq.add(el, [{ opacity: 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: 'none' }],
       { at: at + Math.min(i, 12) * stagger, dur });
@@ -127,27 +125,27 @@ function rise(seq, els, { at = 0, stagger = 45, dur = 420, y = 10 } = {}) {
   return seq;
 }
 
-/** The badges in `row` pop in with the spring, last, like the end of a read. */
+/** The badges in `row` fade in last, like the end of a read. */
 function popBadges(seq, row, at) {
   row.querySelectorAll('.badge').forEach((b, k) => {
-    seq.add(b, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }],
-      { at: at + k * 50, dur: 320, easing: EASE.spring });
+    seq.add(b, [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none' }],
+      { at: at + k * 40, dur: 250 });
   });
   return seq;
 }
 
 /** Plates that came into view slide in from the left, one after another, and their badges
- *  pop last. `flip(row)` says whether a plate's characters flip in too (the page arriving,
- *  or a plate that was already read when it came into view). At most about 1.1 s. */
+ *  fade in last. `flip(row)` says whether a plate fades in too (the page arriving, or a
+ *  plate that was already read when it came into view). At most about 0.9 s. */
 function slideIn(rows, { at = 0, flip = () => false } = {}) {
   if (!rows.length || !moving()) return;
   const seq = sequence();
   const step = rows.length > 1 ? Math.min(60, 300 / (rows.length - 1)) : 0;
   rows.forEach((row, i) => {
     const t = at + i * step;
-    seq.add(row, [{ opacity: 0, transform: 'translateX(-22px)' }, { opacity: 1, transform: 'none' }], { at: t, dur: 380 });
-    if (flip(row)) flipIn(row.querySelector('.plate'), { seq, delay: t + 60, stagger: 40 });
-    popBadges(seq, row, t + 400);
+    seq.add(row, [{ opacity: 0, transform: 'translateX(-12px)' }, { opacity: 1, transform: 'none' }], { at: t, dur: 300 });
+    if (flip(row)) flipIn(row.querySelector('.plate'), { seq, delay: t + 60 });
+    popBadges(seq, row, t + 300);
   });
   seq.play();
 }
@@ -179,26 +177,10 @@ function setLive(el, value, prev) {
   sequence().add(el, [{ opacity: 0.3, transform: `translateY(${dy})` }, { opacity: 1, transform: 'none' }], { dur: 300 }).play();
 }
 
-/** A monitor switching on: a xenon line flashes across the middle of the frame and the
- *  picture opens out of it (scaleY, so it runs on the compositor). Plays when a stream's
- *  first frame arrives. */
-function switchOn(frame, img) {
-  if (!moving() || !frame.isConnected) return;
-  const beam = h('span', { class: 'cam-beam', 'aria-hidden': 'true' });
-  frame.append(beam);
-  sequence()
-    .add(img, [
-      { transform: 'scaleY(.008)', filter: 'brightness(2.6) saturate(.3)' },
-      { transform: 'scaleY(1)', filter: 'brightness(1.3) saturate(.8)', offset: 0.62 },
-      { transform: 'none', filter: 'none' },
-    ], { at: 150, dur: 520 })
-    .add(beam, [
-      { transform: 'scaleX(0)', opacity: 1 },
-      { transform: 'scaleX(1)', opacity: 1, offset: 0.4 },
-      { transform: 'scaleX(1) scaleY(.4)', opacity: 0 },
-    ], { dur: 520 })
-    .then(() => beam.remove())
-    .play();
+/** A picture fading up when its first frame arrives. */
+function fadeUp(img) {
+  if (!moving() || !img.isConnected) return;
+  sequence().add(img, [{ opacity: 0 }, { opacity: 1 }], { dur: 300 }).play();
 }
 
 /** The "open full size" mark in a frame's corner (shown on hover and focus). */
@@ -209,8 +191,8 @@ function expandMark() {
   }, svg('path', { d: 'M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15' }));
 }
 
-/** The "Live" tag in a streaming frame's corner. */
-const liveTag = () => h('span', { class: 'cam-live', 'aria-hidden': 'true' }, h('span', { class: 'dot pulse' }), 'Live');
+/** The "Live" label in a streaming picture's corner. */
+const liveTag = () => h('span', { class: 'cam-live', 'aria-hidden': 'true' }, h('span', { class: 'dot go' }), 'Live');
 
 // ---- the view --------------------------------------------------------------------------
 
@@ -230,7 +212,7 @@ export function mount(root) {
 
   // Page parts ------------------------------------------------------------------------
   const counts = {}; // the summary's last numbers, so each rolls on from where it was
-  const watchDot = h('span', { class: 'dot go', 'aria-hidden': 'true' });
+  const watchDot = h('span', { class: 'dot fog', 'aria-hidden': 'true' });
   const summaryList = pairs([
     ['Cameras', '0'],
     [[watchDot, 'Watching'], '0'],
@@ -251,7 +233,7 @@ export function mount(root) {
   const view = h('div', { class: 'v-cameras' }, bar, notice, loading, empty, grid);
   root.append(view);
 
-  /** No cameras: an empty monitor with the road running into it, and the two ways to fill it. */
+  /** No cameras: what a camera can be, and the two ways to add one. */
   function emptyCameras() {
     const el = emptyState({
       icon: 'camera',
@@ -263,15 +245,8 @@ export function mount(root) {
       ],
     });
     el.classList.add('cam-empty');
-    const art = el.querySelector('.empty-art');
-    const screen = h('div', { class: 'cam-empty-screen', 'aria-hidden': 'true' },
-      h('span', { class: 'cam-scanlines' }), h('span', { class: 'cam-shimmer' }),
-      h('span', { class: 'cam-corners' }, h('i'), h('i'), h('i'), h('i')));
-    if (art) screen.prepend(art);
-    const copy = h('div', { class: 'cam-empty-copy' }, [...el.children].filter(n => n !== art),
-      h('p', { class: 'cam-demo' }, 'It fills in the form with ', h('code', null, DEMO.source),
-        ', a parking lot video from the platescan folder, with Loop on. Then choose Add camera.'));
-    el.replaceChildren(screen, copy);
+    el.append(h('p', { class: 'cam-demo' }, 'The demo fills in the form with ', h('code', null, DEMO.source),
+      ', a parking lot video from the platescan folder, with Loop on. Then choose Add camera.'));
     return el;
   }
 
@@ -279,13 +254,7 @@ export function mount(root) {
     const was = !empty.hidden;
     setHidden(empty, !show);
     if (!show || was || !moving()) return;
-    // The empty monitor switches on as the card rises.
-    rise(sequence(), [empty], { dur: 480 })
-      .add(empty.querySelector('.cam-empty-screen'), [
-        { transform: 'scaleY(.01)', filter: 'brightness(1.8)' },
-        { transform: 'none', filter: 'none' },
-      ], { at: 160, dur: 520 })
-      .play();
+    rise(sequence(), [empty]).play();
   }
 
   function openDialog(opts) {
@@ -361,7 +330,8 @@ export function mount(root) {
     setCount(watchCount, 'watching', watching);
     setCount(viewCount, 'inView', inView);
     watchItem.classList.toggle('is-on', watching > 0);
-    watchDot.classList.toggle('pulse', watching > 0);
+    watchDot.classList.toggle('go', watching > 0);
+    watchDot.classList.toggle('fog', watching === 0);
 
     const seen = new Set();
     const added = [];
@@ -389,7 +359,7 @@ export function mount(root) {
 
     if (first) {
       // The page arriving: the summary and the panels rise in one after another.
-      rise(sequence(), [bar, ...order], { stagger: 70 }).play();
+      rise(sequence(), [bar, ...order], { stagger: 40 }).play();
     } else {
       if (barWasHidden) rise(sequence(), [bar]).play();
       for (const p of added) p.arrive(); // a camera that was just added
@@ -427,14 +397,13 @@ export function mount(root) {
     const media = h('div', { class: 'cam-media' });
     const statsEl = h('div', { class: 'cam-stats' });
     const countEl = h('span', { class: 'cam-count num' }, '0');
-    const inViewTitle = h('h3', { class: 'cam-inview-title' },
-      h('span', { class: 'cam-inview-mark', 'aria-hidden': 'true' }), 'In view now', ' ', countEl);
+    const inViewTitle = h('h3', { class: 'cam-inview-title' }, 'In view now', ' ', countEl);
     const inViewList = h('ul', { class: 'cam-list', 'aria-label': 'Plates in view now' });
     const inViewEmpty = h('p', { class: 'cam-none', hidden: true });
     const recentList = h('ul', { class: 'cam-list', 'aria-label': 'Recent visits' });
     const recentEmpty = h('p', { class: 'cam-none', hidden: true }, 'No visits recorded yet.');
 
-    const el = h('section', { class: 'panel cam', 'aria-labelledby': nameId },
+    const el = h('section', { class: 'cam', 'aria-labelledby': nameId },
       h('header', { class: 'cam-head' },
         h('div', { class: 'cam-title' }, nameEl, sourceEl),
         statusEl,
@@ -442,10 +411,8 @@ export function mount(root) {
       detailEl,
       h('div', { class: 'cam-body' },
         h('div', { class: 'cam-main' }, media, statsEl),
-        h('div', { class: 'cam-section cam-inview' }, inViewTitle, h('div', { class: 'cam-scroll' }, inViewList), inViewEmpty),
-        h('div', { class: 'cam-section cam-recent' }, h('h3', null, 'Recent visits'), recentList, recentEmpty)));
-    // Each panel's shimmer runs at its own phase, so a wall of cameras never pulses together.
-    el.style.setProperty('--shimmer-at', `${-((id * 2.3) % 6.5).toFixed(2)}s`);
+        h('div', { class: 'cam-section cam-inview' }, inViewTitle, h('div', { class: 'cam-card cam-scroll' }, inViewList), inViewEmpty),
+        h('div', { class: 'cam-section cam-recent' }, h('h3', null, 'Recent visits'), h('div', { class: 'cam-card' }, recentList), recentEmpty)));
 
     // Media: the MJPEG stream, a still, or a placeholder --------------------------------
     function stopImg(img) {
@@ -459,8 +426,9 @@ export function mount(root) {
 
     function placeholder(text, { busy = false } = {}) {
       return h('div', { class: ['cam-frame', 'cam-placeholder', busy && 'is-busy'] },
-        busy ? h('span', { class: 'cam-shimmer', 'aria-hidden': 'true' }) : null,
-        h('span', { class: 'cam-placeholder-icon', 'aria-hidden': 'true' }, icon('camera')),
+        busy
+          ? h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i')))
+          : h('span', { class: 'cam-placeholder-icon', 'aria-hidden': 'true' }, icon('camera')),
         h('p', null, text));
     }
 
@@ -504,17 +472,16 @@ export function mount(root) {
           type: 'button', class: ['cam-frame', live && 'is-live'], title: 'Open full size',
           onClick: () => openFull(),
         }, img,
-        live ? [h('span', { class: 'cam-scanlines', 'aria-hidden': 'true' }), h('span', { class: 'cam-shimmer', 'aria-hidden': 'true' }),
-          liveTag()] : null,
+        live ? liveTag() : null,
         kept ? h('span', { class: 'cam-still-note' }, 'Last picture') : null,
         h('span', { class: 'cam-expand-wrap', 'aria-hidden': 'true' }, expandMark()),
         h('span', { class: 'sr-only' }, ', open full size'));
-        // The first frame switches the monitor on; a still fades up.
+        // The first frame (or the still) fades up.
         img.addEventListener('load', () => {
           if (img !== mediaImg) return;
-          if (live) switchOn(frame, img);
+          if (live) fadeUp(img);
           else if (moving()) {
-            img.animate([{ opacity: 0 }, { opacity: getComputedStyle(img).opacity }], { duration: 420, easing: EASE.out });
+            img.animate([{ opacity: 0 }, { opacity: getComputedStyle(img).opacity }], { duration: 300, easing: EASE.out });
           }
         }, { once: true });
         media.replaceChildren(frame);
@@ -559,7 +526,7 @@ export function mount(root) {
         title: cam.name,
         className: 'v-cameras-dialog cam-full',
         body: h('div', { class: ['cam-full-media', !still && 'is-live'], style: { '--ratio': media.style.getPropertyValue('--ratio') } },
-          img, still ? null : [h('span', { class: 'cam-scanlines', 'aria-hidden': 'true' }), liveTag()]),
+          img, still ? null : liveTag()),
         onClose: () => stopImg(img),
       });
     }
@@ -572,23 +539,16 @@ export function mount(root) {
     }
 
     /** The dwell time, written only when the text changes (every second for the first
-     *  minute, then once a minute). Past a minute the stopwatch hand stops. */
+     *  minute, then once a minute). */
     function setDwell(row, seconds) {
       const text = fmtDuration(seconds);
       if (row.shown === text) return;
       row.shown = text;
       row.dwell.textContent = text;
-      row.dial.classList.toggle('is-still', seconds >= 60);
     }
 
     function trackRow(item) {
       const dwell = h('span', { class: 'cam-big num' });
-      // A stopwatch whose hand ticks once a second for the first minute (CSS, on the
-      // compositor; setDwell stops it after that), set to this plate's seconds in view.
-      const dial = h('span', {
-        class: 'cam-dial', 'aria-hidden': 'true',
-        style: { '--dial-at': `${-(Math.floor(dwellOf(item)) % 60)}s` },
-      });
       const sub = [];
       if (!item.confirmed) sub.push('Still reading');
       else if (DIRECTIONS[item.direction]) sub.push(DIRECTIONS[item.direction]);
@@ -599,19 +559,17 @@ export function mount(root) {
         title: item.confirmed ? `Open ${item.display}` : 'Not confirmed yet: still reading this plate',
       });
       if (!item.confirmed) {
-        // Not confirmed yet: the lane-marking ticks all turn dashed ("look again"), and a
-        // xenon reader line keeps passing over the plate.
+        // Not confirmed yet: the plate is faded and its ticks all turn dashed ("look again").
         chip.classList.add('pending');
         for (const t of chip.querySelectorAll('.tick.sure')) t.classList.replace('sure', 'maybe');
-        chip.append(h('span', { class: 'cam-reading', 'aria-hidden': 'true' }));
       }
       const li = h('li', { class: ['cam-item', !item.confirmed && 'is-pending'] },
         chip,
         h('div', { class: 'cam-when' },
-          h('span', { class: 'cam-dwell' }, dial, h('span', { class: 'sr-only' }, 'In view for '), dwell),
+          h('span', { class: 'cam-dwell' }, h('span', { class: 'sr-only' }, 'In view for '), dwell),
           sub.length ? h('span', { class: 'cam-sub' }, sub.join('. ')) : null),
         item.confirmed ? listBadge(item.match, item.display || item.plate, item.read) : null);
-      return { li, dwell, dial, shown: null };
+      return { li, dwell, shown: null };
     }
 
     /** Rows whose plates left the picture slide out to the right, one after another; then
@@ -623,8 +581,8 @@ export function mount(root) {
         li.classList.add('is-leaving');
         li.inert = true;
         li.setAttribute('aria-hidden', 'true');
-        seq.add(li, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(26px)' }],
-          { at: Math.min(i, 8) * 40, dur: 280, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+        seq.add(li, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(12px)' }],
+          { at: Math.min(i, 8) * 30, dur: 250, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
       });
       seq.then(() => {
         const gone = lis.filter(li => li.parentNode === inViewList);
@@ -664,8 +622,8 @@ export function mount(root) {
             // it stands. Finer changes (a tick, a direction) redraw quietly.
             if (moving() && inViewReady && row.read !== read) {
               const seq = sequence();
-              flipIn(built.li.querySelector('.plate'), { seq, stagger: 45 });
-              popBadges(seq, built.li, 380).play();
+              flipIn(built.li.querySelector('.plate'), { seq });
+              popBadges(seq, built.li, 250).play();
             }
           } else {
             arrived.push(built.li);
@@ -783,7 +741,7 @@ export function mount(root) {
           } else {
             // A new visit rises in and its badges pop. Its plate already flipped in above, in
             // "In view now", when it was read.
-            fresh.forEach((li, i) => { rise(seq, [li], { at: i * 60 }); popBadges(seq, li, i * 60 + 300); });
+            fresh.forEach((li, i) => { rise(seq, [li], { at: i * 40 }); popBadges(seq, li, i * 40 + 250); });
           }
           seq.play();
         }
@@ -806,12 +764,11 @@ export function mount(root) {
         const was = statusKey;
         statusKey = key;
         statusBadge.className = `badge ${st.tone}`;
-        statusDot.className = `dot ${st.tone}${st.state === 'stopped' ? '' : ' pulse'}`;
+        statusDot.className = `dot ${st.tone}`;
         statusLabel.textContent = st.label;
         el.dataset.state = st.state;
         if (was && moving()) {
-          statusBadge.animate([{ transform: 'scale(.82)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
-            { duration: 380, easing: EASE.spring });
+          statusBadge.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 300, easing: EASE.out });
         }
       }
       setText(detailEl, st.detail || '');
@@ -858,14 +815,13 @@ export function mount(root) {
       menu.refresh();
     }
 
-    /** A camera that was just added: its panel rises in and glows green once. */
+    /** A camera that was just added: it rises in. */
     function arrive() {
       const r = el.getBoundingClientRect();
       if (r.top > innerHeight || r.bottom < 0) el.scrollIntoView({ block: 'nearest', behavior: moving() ? 'smooth' : 'auto' });
       if (!moving()) return;
-      el.animate([{ opacity: 0, transform: 'translateY(18px) scale(.97)' }, { opacity: 1, transform: 'none' }],
-        { duration: 520, easing: EASE.out });
-      setTimeout(() => { if (el.isConnected) pulse(el, { tone: 'var(--go)', times: 1 }); }, 360);
+      el.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 300, easing: EASE.out });
     }
 
     function destroy({ animate = false } = {}) {
@@ -877,8 +833,8 @@ export function mount(root) {
       if (!animate || !moving() || !el.isConnected) { el.remove(); return; }
       el.classList.add('is-leaving');
       el.inert = true;
-      const a = el.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.97)' }],
-        { duration: 240, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+      const a = el.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.98)' }],
+        { duration: 200, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
       a.finished.then(() => el.remove(), () => el.remove());
     }
 
@@ -913,14 +869,14 @@ export function mount(root) {
       const cam = getCam();
       const running = cam.enabled && cam.running;
       const entries = [
-        { label: 'Edit', icon: 'edit', tone: 'xenon', fn: () => cameraDialog(getCam()) },
+        { label: 'Edit…', icon: 'edit', fn: () => cameraDialog(getCam()) },
         running
-          ? { label: 'Stop', icon: 'stop', tone: 'amber', fn: () => setEnabled(getCam(), false) }
-          : { label: 'Start', icon: 'play', tone: 'go', fn: () => setEnabled(getCam(), true) },
-        { label: 'Remove', icon: 'trash', tone: 'stop', fn: () => confirmRemove(getCam()), danger: true },
+          ? { label: 'Stop', icon: 'stop', fn: () => setEnabled(getCam(), false) }
+          : { label: 'Start', icon: 'play', fn: () => setEnabled(getCam(), true) },
+        { label: 'Remove…', icon: 'trash', fn: () => confirmRemove(getCam()), danger: true },
       ];
       list.replaceChildren(...entries.map(item => h('button', {
-        type: 'button', role: 'menuitem', tabindex: '-1', class: ['cam-menu-item', item.danger && 'danger'], 'data-tone': item.tone,
+        type: 'button', role: 'menuitem', tabindex: '-1', class: ['cam-menu-item', item.danger && 'danger'],
         // Focus goes back to the trigger first, so a dialog opened by the item returns there.
         onClick: () => { close(); item.fn(); },
       }, icon(item.icon), item.label)));
@@ -932,10 +888,7 @@ export function mount(root) {
       build();
       list.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
-      const seq = sequence().add(list, [{ opacity: 0, transform: 'translateY(-6px) scale(.96)' }, { opacity: 1, transform: 'none' }], { dur: 200 });
-      items().forEach((b, i) => seq.add(b, [{ opacity: 0, transform: 'translateX(6px)' }, { opacity: 1, transform: 'none' }],
-        { at: 40 + i * 35, dur: 220 }));
-      seq.play();
+      sequence().add(list, [{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'none' }], { dur: 150 }).play();
       items()[0].focus();
       document.addEventListener('pointerdown', onDocDown, true);
     }
@@ -1039,7 +992,6 @@ export function mount(root) {
       type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', value: fill.source,
     });
     const loopIn = h('input', { type: 'checkbox', role: 'switch', checked: fill.loop });
-    loopIn.addEventListener('change', () => springSwitch(loopIn));
     const minIn = h('input', {
       type: 'number', min: 0, max: 4000, step: 1, inputmode: 'numeric',
       value: String(cfg.min_plate_px ?? 0),
@@ -1076,7 +1028,8 @@ export function mount(root) {
         const ticket = ++probeCtl;
         probeBtn.disabled = true;
         probeOut.dataset.state = 'busy';
-        probeOut.replaceChildren(h('span', { class: 'dot xenon pulse' }), 'Testing the connection…');
+        probeOut.replaceChildren(h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i'))),
+          'Testing the connection…');
         try {
           const r = await send('POST', '/api/cameras/probe', { source });
           if (ticket !== probeCtl || !probeOut.isConnected) return;
@@ -1189,7 +1142,7 @@ export function mount(root) {
     const known = cam.width > 0 && cam.height > 0;
     const ratio = known ? `${cam.width} / ${cam.height}` : '16 / 9';
     const rn = known ? cam.width / cam.height : 16 / 9;
-    const rect = h('span', { class: 'zone-rect', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'));
+    const rect = h('span', { class: 'zone-rect', 'aria-hidden': 'true' });
     const readout = h('p', { class: 'zone-readout', 'aria-live': 'polite' });
     let img = null;
     const pad = h('div', {

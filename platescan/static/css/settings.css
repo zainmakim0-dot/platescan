@@ -1,295 +1,335 @@
 /* settings view: styles owned by static/js/views/settings.js. Shared components live in app.css.
-   Night drive: every group stands by a round road sign in the colour of the page it belongs
-   with (the rail's colours: recognition amber like Scan, camera visits and the plate list
-   green, storage and export dusk, notifications tail-light red, phone and lookup xenon). */
+   Laid out like macOS System Settings: each group has a small icon tile, a title and a line
+   of direction, then inset grouped boxes of rows (the label on the left, the control on the
+   right) with footers under them. On a wide screen an index of the groups stays beside them. */
 
 .v-settings {
   container-type: inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 40px;
   max-width: 1240px;
 }
-
-/* ---- a group: its sign, name and a line of direction, then the panel of controls ---- */
-.v-settings .s-group {
-  --tone: var(--fog);
-  --tone-text: var(--fog);
+.v-settings .s-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  scroll-margin-top: 16px;
+  gap: 48px;
 }
-.v-settings .s-group[data-tone="amber"] { --tone: var(--amber-fill); --tone-text: var(--amber-text); }
-.v-settings .s-group[data-tone="go"] { --tone: var(--go); --tone-text: var(--go-text); }
-.v-settings .s-group[data-tone="stop"] { --tone: var(--stop); --tone-text: var(--stop-text); }
-.v-settings .s-group[data-tone="xenon"] { --tone: var(--xenon); --tone-text: var(--xenon-text); }
-.v-settings .s-group[data-tone="dusk"] { --tone: var(--dusk); --tone-text: var(--dusk-text); }
-
-.v-settings .s-intro {
+.v-settings .s-main {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  align-items: center;
-  column-gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 44px;
+  max-width: 720px;
+  min-width: 0;
 }
-.v-settings .s-intro h2 { font-size: 22px; }
-.v-settings .s-lede { margin-top: 3px; color: var(--fog); max-width: 34ch; text-wrap: pretty; }
-/* the sign: the group's icon on a round sign, lit in its colour */
-.v-settings .s-sign {
-  position: relative;
+
+/* ---- the index: System Settings' sidebar, only when there is room for it ---- */
+.v-settings .s-index { display: none; }
+@container (min-width: 1000px) {
+  .v-settings .s-layout { grid-template-columns: 208px minmax(0, 720px); }
+  .v-settings .s-index {
+    display: block;
+    position: sticky;
+    top: calc(88px + var(--banner-space, 0px));
+    align-self: start;
+  }
+}
+.v-settings .s-index ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.v-settings .s-index-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: -.005em;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.v-settings .s-index-link:hover { background: var(--fill); text-decoration: none; }
+.v-settings .s-index-link[aria-current="true"] { background: var(--selected); font-weight: 500; }
+.v-settings .s-index-link:focus-visible { outline-offset: -2px; }
+
+/* ---- the icon tile: a group's icon, white on the accent, like a System Settings pane ---- */
+.v-settings .s-tile {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 1.5px solid color-mix(in srgb, var(--tone) 62%, var(--line));
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--tone) 26%, transparent), transparent 70%),
-    color-mix(in srgb, var(--tone) 10%, var(--road-3));
-  color: var(--tone-text);
-  box-shadow: 0 0 20px -4px color-mix(in srgb, var(--tone) 55%, transparent), inset 0 1px 0 var(--hi);
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent-fill);
+  color: #fff;
+  box-shadow: 0 .5px 1px rgba(0, 0, 0, .12);
 }
-.v-settings .s-sign .icon { width: 20px; height: 20px; }
-@container (min-width: 820px) {
-  .v-settings .s-group { grid-template-columns: 264px minmax(0, 1fr); column-gap: 32px; align-items: start; }
-  /* wide: the sign and the name stay beside their panel while it scrolls */
-  .v-settings .s-intro {
-    position: sticky;
-    top: 20px;
-    align-items: start;
-    padding-top: 14px;
-  }
-  .v-settings .s-intro-text { padding-top: 7px; }
-}
+.v-settings .s-tile .icon { width: 20px; height: 20px; }
+.v-settings .s-tile.sm { width: 22px; height: 22px; border-radius: 6px; }
+.v-settings .s-tile.sm .icon { width: 15px; height: 15px; stroke-width: 2; }
 
-.v-settings .s-panel {
+/* ---- a group: the tile, its name and a line of direction, then its boxes ---- */
+.v-settings .s-group {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  max-width: 820px;
-  padding: 4px 20px;
-  /* the sign's colour falls faintly on the panel's corner */
-  background:
-    radial-gradient(70% 90px at 0 0, color-mix(in srgb, var(--tone) 7%, transparent), transparent),
-    var(--glass);
+  gap: 8px;
+  min-width: 0;
+  scroll-margin-top: calc(88px + var(--banner-space, 0px));
 }
-.v-settings .s-row { display: grid; gap: 6px; min-width: 0; padding: 16px 0; }
-.v-settings .s-panel > .s-row + .s-row { border-top: 1px solid var(--line); }
-.v-settings .s-line {
+.v-settings .s-intro {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  margin-bottom: 8px;
+}
+.v-settings .s-intro h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; line-height: 1.2; }
+.v-settings .s-intro h2:focus { outline: none; }
+.v-settings .s-intro h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.v-settings .s-lede { margin-top: 1px; color: var(--text-2); font-size: 13px; letter-spacing: 0; text-wrap: pretty; }
+.v-settings .s-box + .s-box,
+.v-settings .s-foot + .s-box,
+.v-settings .s-error + .s-box { margin-top: 16px; }
+.v-settings .s-box-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
-  min-height: 40px;
-}
-.v-settings .s-row h3,
-.v-settings .s-label {
-  font: 500 15px/1.5 var(--font-body);
+  gap: 4px 10px;
+  margin: 0 0 6px 16px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
   letter-spacing: 0;
+  line-height: 24px;
 }
-.v-settings .switch span { font-weight: 500; }
-.v-settings .s-hint { color: var(--fog); font-size: 13px; }
-.v-settings .is-switch > .s-hint,
-.v-settings .is-switch > .s-error { padding-left: 48px; }
-.v-settings .s-error { color: var(--stop-text); font-size: 13px; }
+
+/* ---- the box: rows on an inset grouped card ---- */
+.v-settings .s-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  background-clip: padding-box;
+  box-shadow: var(--shadow-sm);
+}
+.v-settings .s-panel > * { position: relative; min-width: 0; }
+/* the hairline between rows, inset from the left */
+.v-settings .s-panel > * + *::before,
+.v-settings .s-usage dl > div + div::before,
+.v-settings .s-about-list > div + div::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 16px;
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
+}
+.v-settings .s-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 20px;
+  min-height: 48px;
+  padding: 10px 16px;
+}
+.v-settings .s-row.is-stack,
+.v-settings .s-row.is-block { grid-template-columns: minmax(0, 1fr); }
+.v-settings .s-row.is-block { gap: 10px; padding-top: 14px; padding-bottom: 14px; }
+.v-settings .s-row > :is(.s-error, .s-test-result, .s-list-result) { grid-column: 1 / -1; }
+.v-settings .s-text { display: grid; gap: 2px; min-width: 0; }
+.v-settings .s-label-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; }
+.v-settings .s-label { font-size: 15px; font-weight: 400; letter-spacing: -.01em; line-height: 1.35; }
+.v-settings .s-hint { color: var(--text-2); font-size: 13px; letter-spacing: 0; line-height: 1.38; text-wrap: pretty; }
+.v-settings .s-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.v-settings .s-ctl .switch { min-height: 26px; }
+.v-settings .s-unit { color: var(--text-2); font-size: 15px; }
+.v-settings .s-foot {
+  padding: 2px 16px 0;
+  color: var(--text-2);
+  font-size: 13px;
+  letter-spacing: 0;
+  line-height: 1.38;
+  text-wrap: pretty;
+}
+.v-settings .s-error { color: var(--red-text); font-size: 13px; letter-spacing: 0; }
 .v-settings .s-error:empty { display: none; }
-/* "Saved": springs in, its check drawing, and fades away (settings.js) */
+.v-settings .s-group > .s-error { padding: 2px 16px 0; }
+
+/* "Saved", beside a label for a moment after a save lands (settings.js) */
 .v-settings .s-saved {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding: 0 10px 0 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--go) 14%, transparent);
-  color: color-mix(in srgb, var(--go) 70%, var(--ink));
+  gap: 3px;
+  color: var(--green-text);
   font-size: 13px;
   font-weight: 500;
+  letter-spacing: 0;
   white-space: nowrap;
 }
 .v-settings .s-saved:empty { display: none; }
-.v-settings .s-saved .icon { width: 16px; height: 16px; stroke-width: 2.25; }
+.v-settings .s-saved .icon { width: 14px; height: 14px; stroke-width: 2.25; }
 
-/* ---- home regions ---- */
-.v-settings .s-regions {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
+/* ---- home regions: a list of checkboxes, two columns when there is room ---- */
+.v-settings .s-regions { display: grid; grid-template-columns: minmax(0, 1fr); }
 .v-settings .s-region {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-height: 52px;
-  padding: 6px 10px 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding: 8px 16px;
   cursor: pointer;
 }
-.v-settings .s-region:hover { border-color: var(--line-strong); }
-/* a home region: lit by the streetlight */
-.v-settings .s-region:has(input:checked) {
-  border-color: color-mix(in srgb, var(--amber-fill) 70%, var(--line));
-  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 14%, transparent), color-mix(in srgb, var(--amber-fill) 4%, transparent));
-  box-shadow: 0 0 18px -8px color-mix(in srgb, var(--amber-fill) 70%, transparent);
+.v-settings .s-region + .s-region::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 46px;
+  border-top: 1px solid var(--hairline);
 }
-.v-settings .s-region input { width: 18px; height: 18px; margin: 0; }
-.v-settings .s-region-name { display: grid; min-width: 0; line-height: 1.25; }
-.v-settings .s-region-name > :first-child { font-weight: 500; }
-.v-settings .s-region-country { color: var(--fog); font-size: 13px; }
+@container (min-width: 600px) {
+  .v-settings .s-regions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .v-settings .s-region:nth-child(2)::before { display: none; }
+  .v-settings .s-region:nth-child(even) { padding-left: 20px; }
+  .v-settings .s-region:nth-child(even)::before { left: 50px; }
+}
+.v-settings .s-region input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.v-settings .s-region-name { display: grid; min-width: 0; line-height: 1.3; }
+.v-settings .s-region-country { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
 
-/* ---- minimum confidence: an amber lane filling up to the thumb ---- */
-.v-settings .s-range-row {
-  display: grid;
-  grid-template-columns: minmax(0, 420px) auto;
-  align-items: start;
-  gap: 16px;
-}
-.v-settings .s-range-col { display: grid; gap: 2px; }
+/* ---- minimum confidence: a macOS slider ---- */
+.v-settings .s-range-ctl { flex-wrap: nowrap; gap: 14px; }
+.v-settings .s-range-col { display: grid; gap: 2px; width: 240px; }
 .v-settings .s-range {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
   width: 100%;
-  height: 24px;
-  margin: 8px 0 0;
+  height: 22px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
 }
 .v-settings .s-range::-webkit-slider-runnable-track {
-  height: 6px;
+  height: 4px;
   border-radius: 999px;
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 45%, transparent), var(--amber-fill)) 0 0 / var(--at, 50%) 100% no-repeat,
-    var(--road);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+    linear-gradient(var(--accent), var(--accent)) 0 0 / var(--at, 50%) 100% no-repeat,
+    color-mix(in srgb, var(--text) 14%, transparent);
 }
 .v-settings .s-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 20px;
   height: 20px;
-  margin-top: -7px;
-  border: 2px solid var(--amber-fill);
+  margin-top: -8px;
+  border: 0;
   border-radius: 50%;
-  background: var(--plate);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--amber-fill) 20%, transparent), 0 2px 6px rgba(0, 0, 0, .4);
-  transition: transform var(--t-fast) var(--ease-spring);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 .5px rgba(0, 0, 0, .12);
+  transition: transform var(--dur-fast) var(--ease);
 }
-.v-settings .s-range:active::-webkit-slider-thumb { transform: scale(1.18); }
-.v-settings .s-range::-moz-range-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--road);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-.v-settings .s-range::-moz-range-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-fill) 45%, transparent), var(--amber-fill));
-}
+.v-settings .s-range:active::-webkit-slider-thumb { transform: scale(1.08); }
+.v-settings .s-range::-moz-range-track { height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--text) 14%, transparent); }
+.v-settings .s-range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--accent); }
 .v-settings .s-range::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--amber-fill);
+  width: 20px;
+  height: 20px;
+  border: 0;
   border-radius: 50%;
-  background: var(--plate);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--amber-fill) 20%, transparent), 0 2px 6px rgba(0, 0, 0, .4);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 .5px rgba(0, 0, 0, .12);
 }
-.v-settings .s-range-scale { display: flex; justify-content: space-between; color: var(--fog); font-size: 13px; }
+.v-settings .s-range:focus-visible { outline-offset: 4px; border-radius: 6px; }
+.v-settings .s-range-scale { display: flex; justify-content: space-between; color: var(--text-2); font-size: 12px; letter-spacing: 0; }
 .v-settings .s-range-value {
   min-width: 4ch;
-  color: var(--amber-text);
-  font: 600 30px/1 var(--font-display);
-  font-variant-numeric: tabular-nums;
-  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--amber-fill) 30%, transparent));
-}
-
-/* ---- a number inside a sentence ---- */
-/* inline flow, so a narrow screen wraps between words, not around the whole field */
-.v-settings .s-sentence {
-  display: block;
-  font-weight: 500;
-}
-.v-settings .s-num {
-  margin: 2px 6px;
-  vertical-align: middle;
-  width: calc(var(--w, 5ch) + 44px);
-  padding: 0 8px 0 12px;
-  font: 600 17px/1 var(--font-display);
+  margin-bottom: 14px; /* level with the track, above the scale */
+  font-size: 15px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-.v-settings :is(.s-num, .s-url)[aria-invalid="true"] { border-color: var(--stop); }
+@container (max-width: 560px) {
+  .v-settings .s-conf { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .s-range-ctl { justify-content: stretch; }
+  .v-settings .s-range-col { flex: 1; width: auto; }
+}
 
-/* ---- storage ---- */
-.v-settings .s-usage dl.pairs { gap: 10px 36px; }
-.v-settings .s-usage dl.pairs > div { display: grid; gap: 2px; }
-.v-settings .s-usage dd {
-  font: 600 26px/1.1 var(--font-display);
+/* ---- numbers ---- */
+.v-settings .s-num {
+  width: calc(var(--w, 5ch) + 30px);
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
-/* the one thing here that cannot be undone: a tail-light band across the panel's foot */
-.v-settings .s-danger {
-  margin: 0 -20px -4px;
-  padding: 16px 20px 18px;
-  border-radius: 0 0 15px 15px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--stop) 9%, transparent), color-mix(in srgb, var(--stop) 2%, transparent) 70%);
+.v-settings :is(.s-num, .s-url)[aria-invalid="true"] { border-color: var(--red); }
+
+/* ---- storage: usage as value rows ---- */
+.v-settings .s-usage dl.pairs { display: grid; gap: 0; }
+.v-settings .s-usage dl.pairs > div {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 10px 16px;
 }
-.v-settings .s-panel > .s-danger + .s-row,
-.v-settings .s-panel > .s-row + .s-danger { border-top-color: color-mix(in srgb, var(--stop) 30%, var(--line)); }
-.v-settings .s-danger .btn { justify-self: start; }
+.v-settings .s-usage dt { color: var(--text); font-size: 15px; letter-spacing: -.01em; }
+.v-settings .s-usage dd { color: var(--text-2); font-size: 15px; font-variant-numeric: tabular-nums; }
+.v-settings .s-usage > .muted { padding: 12px 16px; }
 
 /* ---- notifications ---- */
-.v-settings .s-url { max-width: 520px; }
-.v-settings .s-segs { justify-self: start; }
-
-.v-settings .s-test-result { display: grid; gap: 6px; }
+.v-settings .s-url { width: 100%; }
+.v-settings .s-test-result { display: grid; gap: 6px; padding-top: 4px; }
 .v-settings .s-test-result:empty { display: none; }
-.v-settings .s-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.v-settings .s-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14px; }
 .v-settings .s-result-icon {
   display: inline-grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--fog) 14%, transparent);
-  color: var(--fog);
+  background: var(--surface);
+  color: var(--text-2);
 }
-.v-settings .s-result-icon .icon { width: 14px; height: 14px; stroke-width: 2.25; }
-.v-settings .s-result.is-ok .s-result-icon { background: color-mix(in srgb, var(--go) 16%, transparent); color: var(--go-text); }
-.v-settings .s-result.is-bad .s-result-icon { background: color-mix(in srgb, var(--stop) 16%, transparent); color: var(--stop-text); }
-.v-settings .s-result.is-bad { color: var(--stop-text); }
-.v-settings .s-result-what { min-width: 10ch; font-weight: 500; }
+.v-settings .s-result-icon .icon { width: 13px; height: 13px; stroke-width: 2.25; }
+.v-settings .s-result.is-ok .s-result-icon { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green-text); }
+.v-settings .s-result.is-bad .s-result-icon { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-text); }
+.v-settings .s-result.is-bad { color: var(--red-text); }
+.v-settings .s-result-what { min-width: 9ch; font-weight: 500; }
 
-/* ---- use on your phone ---- */
-/* The QR code is drawn in the plate's own colours, so it sits on a plate face with the
-   plate's rim, framed by a camera's lock-on brackets; the steps beside it are the order a
-   phone needs them in. */
+/* ---- use on your phone: the QR code beside the steps, in the order a phone needs them ---- */
 .v-settings .s-phone {
-  grid-template-columns: 184px minmax(0, 1fr);
+  grid-template-columns: 168px minmax(0, 1fr);
   align-items: start;
-  gap: 16px 32px;
-  padding-top: 22px;
+  gap: 16px 28px;
+  padding-top: 18px;
+  padding-bottom: 18px;
 }
-.v-settings .s-phone.no-qr { grid-template-columns: minmax(0, 1fr); padding-top: 16px; }
+.v-settings .s-phone.no-qr { grid-template-columns: minmax(0, 1fr); }
+/* the code is drawn in the plate's colours, so it sits on a plate face */
 .v-settings .s-qr {
-  position: relative;
-  padding: 4px;
-  border-radius: 12px;
+  padding: 6px;
+  border-radius: var(--r-md);
   background: var(--plate);
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--plate-ink) 26%, var(--plate)), 0 1px 0 var(--emboss), var(--plate-drop);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--plate-ink) 18%, var(--plate)), var(--shadow-sm);
 }
 .v-settings .s-qr-code { display: block; width: 100%; height: auto; }
-.v-settings .s-qr .lock { inset: -9px; }
-.v-settings .s-qr .lock i { width: 22px; height: 22px; border-width: 0; }
-.v-settings .s-qr .lock i:nth-child(1) { border-width: 2.5px 0 0 2.5px; border-top-left-radius: 8px; }
-.v-settings .s-qr .lock i:nth-child(2) { border-width: 2.5px 2.5px 0 0; border-top-right-radius: 8px; }
-.v-settings .s-qr .lock i:nth-child(3) { border-width: 0 2.5px 2.5px 0; border-bottom-right-radius: 8px; }
-.v-settings .s-qr .lock i:nth-child(4) { border-width: 0 0 2.5px 2.5px; border-bottom-left-radius: 8px; }
 .v-settings .s-steps {
   display: grid;
-  gap: 20px;
+  gap: 18px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -298,111 +338,100 @@
 .v-settings .s-steps > li {
   position: relative;
   display: grid;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  padding-left: 38px;
+  padding-left: 36px;
   counter-increment: step;
 }
-/* the step number on a small xenon marker */
+/* the step number: a sequence, so it is numbered */
 .v-settings .s-steps > li::before {
   content: counter(step);
   position: absolute;
   left: 0;
-  top: -3px;
+  top: -1px;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 1.5px solid color-mix(in srgb, var(--xenon) 55%, var(--line));
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--xenon) 10%, transparent);
-  color: var(--xenon-text);
-  font: 600 16px/1 var(--font-display);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.v-settings .s-steps h3 { font: 600 17px/1.3 var(--font-display); letter-spacing: .01em; }
-.v-settings .s-steps p { color: var(--fog); }
-.v-settings .s-urls { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.v-settings .s-urls li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.v-settings .s-steps h3 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.v-settings .s-steps p { color: var(--text-2); font-size: 14px; }
+.v-settings .s-urls { display: grid; gap: 2px; margin: 4px 0 0; padding: 0; list-style: none; }
+.v-settings .s-urls li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
 .v-settings .s-url-link {
-  color: var(--ink);
-  font: 600 22px/1.2 var(--font-display);
+  color: var(--accent-text);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -.01em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-  text-decoration-color: color-mix(in srgb, var(--xenon) 45%, transparent);
-  text-underline-offset: 3px;
 }
-.v-settings .s-url-link:hover { color: var(--xenon-text); text-decoration-color: currentColor; }
-.v-settings .s-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
-/* a code, not a read: no confidence marks (as for a plate nothing has read yet) */
+.v-settings .s-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 6px; }
+/* a code, not a read: no confidence marks */
 .v-settings .s-code-chip .tick { visibility: hidden; }
 /* a command to run in Terminal */
 .v-settings .s-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.v-settings .s-cmd code {
-  flex: 0 1 auto;
-  min-width: 0;
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--road);
-  color: var(--ink);
+.v-settings .s-cmd code,
+.v-settings .s-hint code {
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
   font: 500 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
 }
+.v-settings .s-cmd code { flex: 0 1 auto; min-width: 0; padding: 6px 10px; }
+.v-settings .s-hint code { padding: 1px 5px; white-space: nowrap; }
 .v-settings .s-word { white-space: nowrap; }
-.v-settings .s-hint code {
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 500 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
-  white-space: nowrap;
-}
 @container (max-width: 560px) {
   .v-settings .s-phone { grid-template-columns: minmax(0, 1fr); }
-  .v-settings .s-qr { width: 176px; margin-left: 10px; }
-  .v-settings .s-url-link { font-size: 17px; }
+  .v-settings .s-qr { width: 168px; }
 }
 
-/* ---- plate list: the count in highway-sign green (on your list) ---- */
-.v-settings .s-count { font-weight: 500; }
-.v-settings .s-count strong {
-  display: inline-block;
-  margin-right: 4px;
-  color: var(--go-text);
-  font: 600 34px/1 var(--font-display);
-  font-variant-numeric: tabular-nums;
-  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--go) 28%, transparent));
-}
+/* ---- plate list ---- */
+.v-settings .s-count { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.v-settings .s-count strong { color: var(--text-2); font-size: 15px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .v-settings .s-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.v-settings .s-list-result { color: var(--fog); font-size: 13px; }
+.v-settings .s-list-empty { margin-top: 2px; }
+.v-settings .s-list-result { color: var(--text-2); font-size: 13px; }
 .v-settings .s-list-result:empty { display: none; }
 
 /* ---- vehicle lookup ---- */
-.v-settings .s-lookup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.v-settings .s-lookup .dot.go { box-shadow: 0 0 8px color-mix(in srgb, var(--go) 70%, transparent); }
-.v-settings .s-lookup .dot.stop { box-shadow: 0 0 8px color-mix(in srgb, var(--stop) 70%, transparent); }
-.v-settings .s-lookup-name { font: 600 22px/1.2 var(--font-display); }
-.v-settings .s-lookup .muted { flex-basis: 100%; font-size: 13px; }
-
-/* ---- data export ---- */
-.v-settings .s-line > .btn:only-child { flex: none; }
+.v-settings .s-lookup { display: inline-flex; align-items: center; gap: 8px; }
+.v-settings .s-lookup-name { color: var(--text-2); font-size: 15px; }
+.v-settings .s-group > .s-foot-error { padding: 2px 16px 0; }
 
 /* ---- about ---- */
-.v-settings .s-about-list { display: grid; gap: 12px; margin: 0; }
-.v-settings .s-about-list > div { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 2px 16px; }
-.v-settings .s-about-list dt { color: var(--fog); }
-.v-settings .s-about-list dd { margin: 0; }
-.v-settings .s-models { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.v-settings .s-about-list { display: grid; margin: 0; }
+.v-settings .s-about-list > div {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 20px;
+  min-height: 44px;
+  padding: 11px 16px;
+}
+.v-settings .s-about-list dt { font-size: 15px; }
+.v-settings .s-about-list dd { margin: 0; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.v-settings .s-models { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 @container (max-width: 560px) {
-  .v-settings .s-panel { padding: 0 16px; }
-  .v-settings .s-danger { margin: 0 -16px; padding: 16px; }
   .v-settings .s-about-list > div { grid-template-columns: minmax(0, 1fr); }
-  .v-settings .s-range-value { font-size: 22px; }
-  .v-settings .s-line > .btn { white-space: normal; text-align: left; }
-  .v-settings .s-usage dd { font-size: 22px; }
+  .v-settings .s-about-list dd { text-align: left; }
+}
+
+/* narrow: a row whose control needs the width puts it under its label */
+@container (max-width: 420px) {
+  .v-settings .s-row:not(.is-switch) { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .s-row:not(.is-switch) > .s-ctl { justify-content: flex-start; }
 }
 
 /* the typed confirmation in the delete dialog (the dialog lives outside the view) */
-.dialog .s-confirm-input { font: 600 17px/1 var(--font-display); letter-spacing: .08em; }
+.dialog .s-confirm-input { font-size: 17px; font-weight: 600; letter-spacing: .08em; }
 
 /* a control whose save is in flight */
 .v-settings input[aria-disabled="true"] { cursor: progress; }

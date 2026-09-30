@@ -2,15 +2,14 @@
 // lookup, exports and version. Every control saves itself with PATCH /api/settings and says
 // "Saved" (or the server's reason it was not) right next to it.
 //
-// Night drive: each group stands by a round road sign in the colour of the page it belongs
-// with (the rail's colours), and the sign and title stay beside their panel while it scrolls.
-// Groups rise in as they come into view; what is in them answers then: the usage and list
-// counts roll, the list's first plates flip in, and on the phone panel the QR code is swept
-// slowly by a reader line while it is on screen and the access code flips in. A save says
-// "Saved" with a spring and its check drawing; a region you pick catches the light.
+// Laid out like macOS System Settings: each group has a small icon tile, a title and a line
+// of direction, then inset grouped boxes of rows (the label on the left, the control on the
+// right) with footers under them. On a wide screen an index of the groups stays beside them.
+// Groups fade in as they come into view; what is in them answers then: the usage and list
+// counts roll and the list's first plates fade in. A save says "Saved" beside its label.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { EASE, countUp, flipIn, glint, lockOn, reducedMotion, reveal, scanSweep, segPill, sequence, springSwitch } from '../motion.js';
+import { EASE, countUp, flipIn, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
   sentence, svg, toast, uid,
@@ -92,7 +91,7 @@ function cleanQr(markup, label) {
 /** replaceChildren that skips null and false, like h() does. */
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
 
-// Two signs ui.js has no icon for, drawn the same way (24 px grid, 1.75 px stroke).
+// Two icons ui.js has no icon for, drawn the same way (24 px grid, 1.75 px stroke).
 const SIGNS = {
   storage: [['ellipse', { cx: 12, cy: 6, rx: 7.5, ry: 2.75 }],
     ['path', { d: 'M4.5 6v12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75V6M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75' }]],
@@ -125,10 +124,10 @@ export function mount(root) {
   };
 
   // ---- groups come into view ---------------------------------------------------------
-  // A group rises in the first time it comes into view (the ones on screen at once, one
-  // after another), its sign popping on the spring. Then what is in it plays its own
-  // entrance (onSeen): counts roll, plates flip. Nothing is hidden before that: a group
-  // below the fold is fully drawn and only animates as it arrives.
+  // A group fades in the first time it comes into view (the ones on screen at once, one
+  // after another). Then what is in it plays its own entrance (onSeen): counts roll, plates
+  // fade in. Nothing is hidden before that: a group below the fold is fully drawn and only
+  // animates as it arrives.
   const seenGroups = new WeakSet();
   const seenHooks = new Map(); // group -> [fn] waiting for it to come into view
   let groupWatch = null; // IntersectionObserver for the groups below the fold
@@ -139,8 +138,8 @@ export function mount(root) {
     seenHooks.get(groupEl).push(fn);
   }
 
-  /** A group comes into view: it rises in with its sign popping, or, when it arrived already
-   *  mostly on screen (a jump, find in page, Page Down), only fades in briefly. */
+  /** A group comes into view: it rises in, or, when it arrived already mostly on screen (a
+   *  jump, find in page, Page Down), only fades in briefly. */
   function markSeen(groupEl, delay = 0, { jump = false } = {}) {
     if (seenGroups.has(groupEl)) return;
     seenGroups.add(groupEl);
@@ -150,12 +149,7 @@ export function mount(root) {
       reveal(parts, null, { stagger: 0, duration: 180 });
       for (const el of parts) delete el.dataset.reveal;
     } else {
-      reveal(parts, null, { delay, stagger: 70 });
-    }
-    const signEl = groupEl.querySelector('.s-sign');
-    if (!jump && signEl && !reducedMotion() && typeof signEl.animate === 'function') {
-      signEl.animate([{ opacity: 0, transform: 'scale(.4) rotate(-24deg)' }, { opacity: 1, transform: 'none' }],
-        { duration: 460, delay: delay + 80, easing: EASE.spring, fill: 'backwards' });
+      reveal(parts, null, { delay });
     }
     const hooks = seenHooks.get(groupEl) || [];
     seenHooks.delete(groupEl);
@@ -169,7 +163,7 @@ export function mount(root) {
     const below = [];
     let k = 0;
     for (const g of groups) {
-      if (g.getBoundingClientRect().top < window.innerHeight) markSeen(g, (k++) * 90);
+      if (g.getBoundingClientRect().top < window.innerHeight) markSeen(g, Math.min(k++, 4) * 60);
       else below.push(g);
     }
     if (!below.length) return;
@@ -186,8 +180,8 @@ export function mount(root) {
 
   // ---- save plumbing -----------------------------------------------------------------
 
-  /** A status slot that says "Saved" for a moment after a save lands: it springs in with its
-   *  check drawing left to right, and fades away. */
+  /** A status slot that says "Saved" for a moment after a save lands: it fades in, and
+   *  fades away. */
   function savedSlot() {
     const el = h('span', { class: 's-saved', role: 'status' });
     let gen = 0;
@@ -200,14 +194,12 @@ export function mount(root) {
       const check = icon('check');
       el.replaceChildren(check, 'Saved');
       if (!still()) {
-        el.animate([{ opacity: 0, transform: 'translateX(-6px) scale(.86)' }, { opacity: 1, transform: 'none' }],
-          { duration: 380, easing: EASE.spring });
-        check.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }],
-          { duration: 300, delay: 100, easing: EASE.out, fill: 'backwards' });
+        el.animate([{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'none' }],
+          { duration: 200, easing: EASE.out });
       }
       el.timer = later(() => {
         if (still()) { el.replaceChildren(); return; }
-        el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 240, easing: EASE.out, fill: 'forwards' })
+        el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, easing: EASE.out, fill: 'forwards' })
           .finished.then(() => {
             if (mine !== gen) return; // saved again meanwhile: that "Saved" stays
             el.replaceChildren();
@@ -282,8 +274,16 @@ export function mount(root) {
 
   // ---- building blocks ---------------------------------------------------------------
 
+  /** The left side of a row: its label (with the "Saved" slot beside it) and an optional
+   *  hint under it, as in System Settings. `label` is a node or text. */
+  function rowText(label, saved, hintEl) {
+    return h('div', { class: 's-text' }, h('div', { class: 's-label-line' }, label, saved), hintEl);
+  }
+
+  /** A switch row: the label and hint on the left, the switch on the right. */
   function switchRow({ key, label, hint, before, after }) {
-    const input = h('input', { type: 'checkbox', role: 'switch', name: key });
+    const id = uid('s-sw');
+    const input = h('input', { type: 'checkbox', role: 'switch', name: key, id });
     const saved = savedSlot();
     const error = errorLine();
     const hintEl = hint ? h('p', { class: 's-hint', id: uid('s-hint') }, hint) : null;
@@ -292,7 +292,6 @@ export function mount(root) {
     input.addEventListener('change', async () => {
       const want = input.checked;
       const release = hold([input]);
-      springSwitch(input);
       try {
         if (before && !(await before(want, { error, input }))) {
           input.checked = current ? !!current[key] : !want;
@@ -311,20 +310,23 @@ export function mount(root) {
     return {
       input, error, hintEl,
       el: h('div', { class: 's-row is-switch' },
-        h('div', { class: 's-line' }, h('label', { class: 'switch' }, input, h('span', null, label)), saved),
-        hintEl, error),
+        rowText(h('label', { class: 's-label', for: id }, label), saved, hintEl),
+        h('div', { class: 's-ctl' }, h('span', { class: 'switch' }, input)),
+        error),
     };
   }
 
-  /** A number inside a sentence: "Keep history for [30] days". */
-  function numberRow({ key, before, after, hint, width = 5, min, max, toServer, fromServer, check }) {
+  /** A number row: "Keep history for" on the left, [30] days on the right. */
+  function numberRow({ key, label, unit, hint, width = 5, min, max, toServer, fromServer, check }) {
+    const id = uid('s-num');
     const input = h('input', {
-      type: 'number', inputmode: 'decimal', name: key, min, max, step: 'any', class: 's-num', style: { '--w': `${width}ch` },
+      id, type: 'number', inputmode: 'decimal', name: key, min, max, step: 'any', class: 's-num', style: { '--w': `${width}ch` },
     });
     const saved = savedSlot();
     const error = errorLine();
     const hintEl = hint ? h('p', { class: 's-hint', id: uid('s-hint') }, hint) : null;
-    describe(input, hintEl && hintEl.id, error.id);
+    const unitEl = h('span', { class: 's-unit', id: uid('s-unit') }, unit);
+    describe(input, unitEl.id, hintEl && hintEl.id, error.id);
     let committed = '';
 
     async function commit() {
@@ -345,27 +347,38 @@ export function mount(root) {
     return {
       input,
       el: h('div', { class: 's-row' },
-        h('div', { class: 's-line' }, h('label', { class: 's-sentence' }, before, input, after), saved),
-        hintEl, error),
+        rowText(h('label', { class: 's-label', for: id }, label), saved, hintEl),
+        h('div', { class: 's-ctl' }, input, unitEl),
+        error),
     };
   }
 
-  /** A group: its sign, name and a line of direction, then the panel of controls. `tone`
-   *  and `mark` pick the sign: the colour and icon of the page the group belongs with. */
-  function group(id, { tone, mark }, title, lede, ...body) {
+  /** A box of rows, as in System Settings: an optional title above it, the rows on an inset
+   *  grouped card, and an optional footer under it. */
+  function box(rows, { title = null, titleId = null, foot = null, className = null, attrs = {} } = {}) {
+    return h('div', { class: 's-box' },
+      title ? h('h3', { class: 's-box-title', id: titleId }, title) : null,
+      h('div', { class: ['s-panel', className], ...attrs }, rows),
+      foot ? h('p', { class: 's-foot' }, foot) : null);
+  }
+
+  /** A group: its icon tile, name and a line of direction, then its boxes. */
+  const GROUPS = []; // [{id, title, mark}] for the index
+  function group(id, mark, title, lede, ...boxes) {
     const titleId = `s-${id}-title`;
-    return h('section', { class: 's-group', id: `s-${id}`, 'aria-labelledby': titleId, 'data-tone': tone },
-      h('div', { class: 's-intro' },
-        h('span', { class: 's-sign', 'aria-hidden': 'true' }, sign(mark)),
+    GROUPS.push({ id, title, mark });
+    return h('section', { class: 's-group', id: `s-${id}`, 'aria-labelledby': titleId },
+      h('header', { class: 's-intro' },
+        h('span', { class: 's-tile', 'aria-hidden': 'true' }, sign(mark)),
         h('div', { class: 's-intro-text' },
-          h('h2', { id: titleId }, title), lede ? h('p', { class: 's-lede' }, lede) : null)),
-      h('div', { class: 'panel s-panel' }, body));
+          h('h2', { id: titleId, tabindex: -1 }, title), lede ? h('p', { class: 's-lede' }, lede) : null)),
+      boxes);
   }
 
   // ---- recognition -------------------------------------------------------------------
   const regionsSaved = savedSlot();
   const regionsError = errorLine();
-  const regionsHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'Plates are formatted and repaired using these regions’ shapes.');
+  const regionsHint = h('p', { class: 's-foot', id: uid('s-hint') }, 'Plates are formatted and repaired using these regions’ shapes.');
   const regionsList = h('div', { class: 's-regions' });
   const regionsTitleId = uid('s-regions');
   let regionInputs = [];
@@ -380,8 +393,6 @@ export function mount(root) {
       guard(input);
       const chip = plateChip({ display: r.example, size: 'sm', title: `A ${r.name} plate` });
       input.addEventListener('change', onRegionChange);
-      // A region you pick catches the light.
-      input.addEventListener('change', () => { if (input.checked) glint(chip); });
       return { r, input, chip };
     });
     regionsList.replaceChildren(...regionInputs.map(({ r, input, chip }) => h('label', { class: 's-region' },
@@ -415,11 +426,13 @@ export function mount(root) {
     showRegions(s.home_regions);
   });
 
-  const confInput = h('input', { type: 'range', min: 0.3, max: 0.9, step: 0.05, name: 'min_confidence', class: 's-range' });
+  const confInput = h('input', {
+    type: 'range', min: 0.3, max: 0.9, step: 0.05, name: 'min_confidence', class: 's-range', 'aria-label': 'Minimum confidence',
+  });
   const confOut = h('output', { class: 's-range-value' });
   const confSaved = savedSlot();
   const confError = errorLine();
-  const confHint = h('p', { class: 's-hint', id: uid('s-hint') },
+  const confHint = h('p', { class: 's-foot', id: uid('s-hint') },
     'For photo scans only: a read less sure than this is dropped. Lower keeps more plates; higher keeps fewer mistakes. '
     + 'Cameras, Live and videos confirm a plate over several frames instead.');
   const confId = uid('s-conf');
@@ -428,7 +441,7 @@ export function mount(root) {
   const showConf = () => {
     confOut.textContent = pct(confInput.value);
     confInput.setAttribute('aria-valuetext', pct(confInput.value));
-    // how far along the track the thumb is, for the amber fill up to it (settings.css)
+    // how far along the track the thumb is, for the accent fill up to it (settings.css)
     const at = (Number(confInput.value) - Number(confInput.min)) / (Number(confInput.max) - Number(confInput.min));
     confInput.style.setProperty('--at', `${Math.round(Math.min(1, Math.max(0, at)) * 1000) / 10}%`);
   };
@@ -450,29 +463,35 @@ export function mount(root) {
     hint: 'A local model looks at the car around each plate.',
   });
 
-  const recognition = group('recognition', { tone: 'amber', mark: 'scan' }, 'Recognition', 'How plates are read and written.',
-    h('div', { class: 's-row', role: 'group', 'aria-labelledby': regionsTitleId },
-      h('div', { class: 's-line' }, h('h3', { id: regionsTitleId }, 'Home regions'), regionsSaved),
-      regionsHint, regionsList, regionsError),
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' }, h('label', { for: confId, class: 's-label' }, 'Minimum confidence'), confSaved),
-      h('div', { class: 's-range-row' },
-        h('div', { class: 's-range-col' }, confInput,
-          h('div', { class: 's-range-scale', 'aria-hidden': 'true' }, h('span', null, '30%'), h('span', null, '90%'))),
-        confOut),
-      confHint, confError),
-    attrs.el);
+  const recognition = group('recognition', 'scan', 'Recognition', 'How plates are read and written.',
+    box([regionsList], {
+      title: [h('span', null, 'Home regions'), regionsSaved], titleId: regionsTitleId,
+      attrs: { role: 'group', 'aria-labelledby': regionsTitleId },
+    }),
+    regionsError,
+    regionsHint,
+    box([
+      h('div', { class: 's-row s-conf' },
+        rowText(h('label', { for: confId, class: 's-label' }, 'Minimum confidence'), confSaved, null),
+        h('div', { class: 's-ctl s-range-ctl' },
+          h('div', { class: 's-range-col' }, confInput,
+            h('div', { class: 's-range-scale', 'aria-hidden': 'true' }, h('span', null, '30%'), h('span', null, '90%'))),
+          confOut),
+        confError),
+      attrs.el,
+    ]),
+    confHint);
 
   // ---- camera visits -----------------------------------------------------------------
   const minutes = s => { const m = s / 60; return String(Math.round(m * 100) / 100); };
   const gap = numberRow({
-    key: 'revisit_gap_s', before: 'Count a return within ', after: ' minutes as the same visit',
+    key: 'revisit_gap_s', label: 'Count a return as the same visit within', unit: 'minutes',
     hint: 'A car that leaves and comes back sooner than this stays one visit.',
     min: 1, max: 1440, width: 5,
     check: v => (v < 1 || v > 1440 ? 'Enter between 1 and 1440 minutes.' : null),
     toServer: v => Math.round(v * 60), fromServer: minutes,
   });
-  const visits = group('visits', { tone: 'go', mark: 'camera' }, 'Camera visits', 'When a returning car starts a new visit.', gap.el);
+  const visits = group('visits', 'camera', 'Camera visits', 'When a returning car starts a new visit.', box([gap.el]));
 
   // ---- storage -----------------------------------------------------------------------
   const photos = switchRow({
@@ -480,8 +499,8 @@ export function mount(root) {
     hint: 'The plate crop and the whole frame, so you can check a read later.',
   });
   const retention = numberRow({
-    key: 'retention_days', before: 'Keep history for ', after: ' days (0 keeps everything)',
-    hint: 'Older sightings and their photos are deleted every hour, and when platescan starts.',
+    key: 'retention_days', label: 'Keep history for', unit: 'days',
+    hint: '0 keeps everything. Older sightings and their photos are deleted every hour, and when platescan starts.',
     min: 0, max: 3650, width: 6,
     check: v => (!Number.isInteger(v) || v < 0 || v > 3650 ? 'Enter a whole number of days, from 0 to 3650.' : null),
     toServer: v => v, fromServer: v => String(v),
@@ -533,7 +552,7 @@ export function mount(root) {
     }));
   }
 
-  const deleteBtn = h('button', { type: 'button', class: 'btn danger' }, icon('trash'), 'Delete all history');
+  const deleteBtn = h('button', { type: 'button', class: 'btn danger', 'aria-label': 'Delete all history' }, 'Delete…');
   deleteBtn.addEventListener('click', confirmDeleteAll);
 
   function confirmDeleteAll() {
@@ -575,13 +594,13 @@ export function mount(root) {
     sync();
   }
 
-  const storage = group('storage', { tone: 'dusk', mark: 'storage' }, 'Storage', 'What is kept, and for how long.',
-    photos.el,
-    retention.el,
-    h('div', { class: 's-row' }, h('h3', null, 'Usage'), usage),
-    h('div', { class: 's-row s-danger' },
-      h('div', { class: 's-line' }, deleteBtn),
-      h('p', { class: 's-hint' }, 'Deletes every sighting, photo and alert. Your watchlist, plate list and settings stay.')));
+  const storage = group('storage', 'storage', 'Storage', 'What is kept, and for how long.',
+    box([photos.el, retention.el]),
+    box([usage], { title: 'Usage' }),
+    box([h('div', { class: 's-row' },
+      rowText(h('span', { class: 's-label' }, 'Delete all history'), null,
+        h('p', { class: 's-hint' }, 'Every sighting, photo and alert. Your watchlist, plate list and settings stay.')),
+      h('div', { class: 's-ctl' }, deleteBtn))]));
 
   // ---- notifications -----------------------------------------------------------------
   const sound = switchRow({ key: 'notify_sound', label: 'Sound', hint: 'A chime in this browser when an alert arrives.' });
@@ -621,7 +640,7 @@ export function mount(root) {
   });
   const hookSaved = savedSlot();
   const hookError = errorLine();
-  const hookHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'platescan posts each alert here as JSON. Leave it empty to turn the webhook off.');
+  const hookHint = h('p', { class: 's-hint', id: uid('s-hint') }, 'platescan posts each alert here as JSON. Leave it empty to turn it off.');
   describe(hookInput, hookHint.id, hookError.id);
   let hookCommitted = '';
   // The server's own rule (http or https, with a host), checked here first so a typo
@@ -676,7 +695,7 @@ export function mount(root) {
     if (!eventRadios.some(r => r.input === document.activeElement || held(r.input))) syncEvents(s);
   });
 
-  const testBtn = h('button', { type: 'button', class: 'btn' }, icon('bell'), 'Send test alert');
+  const testBtn = h('button', { type: 'button', class: 'btn' }, 'Send test alert');
   const testResult = h('div', { class: 's-test-result', role: 'status' });
   testBtn.addEventListener('click', async () => {
     testBtn.disabled = true;
@@ -712,58 +731,43 @@ export function mount(root) {
     return lines;
   }
 
-  const notifications = group('notifications', { tone: 'stop', mark: 'bell' }, 'Notifications', 'How alerts reach you.',
-    sound.el, mac.el, browser.el,
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' }, h('label', { for: hookId, class: 's-label' }, 'Webhook address'), hookSaved),
-      hookInput, hookHint, hookError),
-    h('div', { class: 's-row', role: 'radiogroup', 'aria-labelledby': eventsTitleId },
-      h('div', { class: 's-line' }, h('span', { class: 's-label', id: eventsTitleId }, 'Send to webhook'), eventsSaved),
-      eventsSegs,
-      eventsError),
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' }, testBtn),
-      h('p', { class: 's-hint' }, 'Sends a sample alert through every channel that is on.'),
-      testResult));
+  const notifications = group('notifications', 'bell', 'Notifications', 'How alerts reach you.',
+    box([sound.el, mac.el, browser.el]),
+    box([
+      h('div', { class: 's-row is-stack' },
+        rowText(h('label', { for: hookId, class: 's-label' }, 'Webhook address'), hookSaved, hookHint),
+        hookInput, hookError),
+      h('div', { class: 's-row', role: 'radiogroup', 'aria-labelledby': eventsTitleId },
+        rowText(h('span', { class: 's-label', id: eventsTitleId }, 'Send to webhook'), eventsSaved, null),
+        h('div', { class: 's-ctl' }, eventsSegs),
+        eventsError),
+    ], { title: 'Webhook' }),
+    box([h('div', { class: 's-row' },
+      rowText(h('span', { class: 's-label' }, 'Test alert'), null,
+        h('p', { class: 's-hint' }, 'Sends a sample alert through every channel that is on.')),
+      h('div', { class: 's-ctl' }, testBtn),
+      testResult)]));
 
   // ---- use on your phone -------------------------------------------------------------
-  const phone = group('phone', { tone: 'xenon', mark: 'phone' }, 'Use on your phone', 'Read plates and get alerts on a phone on the same network.',
-    h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Checking how platescan was started…')));
+  const phone = group('phone', 'phone', 'Use on your phone', 'Read plates and get alerts on a phone on the same network.',
+    box([h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Checking how platescan was started…'))]));
   const phonePanel = phone.querySelector('.s-panel');
   let lanSig = '';
-  let phoneMotion = null; // {stop()}: the QR code's reader line and what starts it
+  let phoneGen = 0; // bumped on each redraw, so a late entrance never plays on a newer panel
 
-  /** The phone panel's entrance, once it is on screen: a camera's brackets lock onto the QR
-   *  code, then a reader line sweeps it slowly for as long as it is in view (not at all under
-   *  reduced motion: the code stays clear to scan), and the access code flips in and catches
-   *  the light. */
+  /** The phone panel's entrance, once it is on screen: the QR code fades in, and the access
+   *  code fades in after it. Both then stay still (the code stays clear to scan). */
   function phoneEntrance() {
-    if (phoneMotion) { phoneMotion.stop(); phoneMotion = null; }
+    const mine = ++phoneGen;
     const chip = phonePanel.querySelector('.s-code-chip');
-    const box = phonePanel.querySelector('.s-qr');
-    if (!chip && !box) return;
-    let stopped = false;
-    let io = null;
-    let sweep = null;
-    phoneMotion = {
-      stop() {
-        stopped = true;
-        if (io) io.disconnect();
-        if (sweep) { sweep.stop(); sweep = null; }
-      },
-    };
+    const qr = phonePanel.querySelector('.s-qr');
+    if (!chip && !qr) return;
     onSeen(phone, () => {
-      if (stopped) return;
-      if (chip && chip.isConnected) flipIn(chip, { delay: 260, stagger: 60, ticks: false, glint: true });
-      if (!box || !box.isConnected) return;
-      lockOn(box).then(() => {
-        if (stopped || reducedMotion() || typeof IntersectionObserver !== 'function') return;
-        io = new IntersectionObserver(([e]) => {
-          if (e.isIntersecting && !sweep) sweep = scanSweep(box, { duration: 3600 });
-          else if (!e.isIntersecting && sweep) { sweep.stop(); sweep = null; }
-        });
-        io.observe(box);
-      });
+      if (mine !== phoneGen || reducedMotion()) return;
+      if (qr && qr.isConnected && typeof qr.animate === 'function') {
+        qr.animate([{ opacity: 0, transform: 'scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EASE.out });
+      }
+      if (chip && chip.isConnected) flipIn(chip, { delay: 120, ticks: false });
     });
   }
 
@@ -793,10 +797,10 @@ export function mount(root) {
   /** Loopback only: how to open it to the network. */
   function phoneOff() {
     return [
-      h('div', { class: 's-row' },
+      h('div', { class: 's-row is-block' },
         h('p', null, 'platescan only accepts connections from this Mac. To use a phone, restart it with:'),
         command(LAN_COMMAND, 'the command')),
-      h('div', { class: 's-row' }, h('p', { class: 's-hint' }, PRIVACY)),
+      h('div', { class: 's-row is-block' }, h('p', { class: 's-hint' }, PRIVACY)),
     ];
   }
 
@@ -826,16 +830,16 @@ export function mount(root) {
         ? h('div', { class: 's-code' }, codeChip(code), copyButton(code, 'the access code', { label: 'Copy code' }))
         : h('p', { class: 's-error' }, 'No access code is set. Restart platescan to make one.')));
     const rows = [
-      h('div', { class: ['s-row', 's-phone', qr ? null : 'no-qr'] },
+      h('div', { class: ['s-row', 'is-block', 's-phone', qr ? null : 'no-qr'] },
         qr ? h('div', { class: 's-qr' }, qr) : null,
         h('ol', { class: 's-steps' }, steps)),
     ];
     if (!r.https) {
-      rows.push(h('div', { class: 's-row' }, h('p', { class: 's-hint' },
+      rows.push(h('div', { class: 's-row is-block' }, h('p', { class: 's-hint' },
         'This address is not encrypted, so a phone’s browser will not let Live use its camera. To use it, restart with ',
         h('code', null, '--https'), ' as well.')));
     }
-    rows.push(h('div', { class: 's-row' },
+    rows.push(h('div', { class: 's-row is-block' },
       h('p', { class: 's-hint' }, PRIVACY, ' To change the code, and sign every phone out, restart platescan with:'),
       command(NEW_CODE_COMMAND, 'the command')));
     return rows;
@@ -856,7 +860,7 @@ export function mount(root) {
     } catch (err) {
       if (!alive) return;
       lanSig = '';
-      if (phoneMotion) { phoneMotion.stop(); phoneMotion = null; }
+      phoneGen += 1;
       fill(phonePanel, h('div', { class: 's-row' },
         h('p', { class: 's-error' }, failed('How to reach platescan from a phone', 'load', err))));
       return;
@@ -878,7 +882,7 @@ export function mount(root) {
   // ---- plate list --------------------------------------------------------------------
   const listSummary = h('div', { class: 's-list' }, h('p', { class: 'muted' }, 'Loading your plate list…'));
   const fileInput = h('input', { type: 'file', accept: '.csv,text/csv', class: 'sr-only', tabindex: -1, 'aria-hidden': 'true' });
-  const replaceBtn = h('button', { type: 'button', class: 'btn' }, icon('upload'), 'Replace list…');
+  const replaceBtn = h('button', { type: 'button', class: 'btn' }, 'Replace list…');
   const listResult = h('p', { class: 's-list-result', role: 'status' });
   const listError = errorLine();
   let listCount = null;
@@ -898,10 +902,10 @@ export function mount(root) {
     const sample = (r && Array.isArray(r.sample) ? r.sample : []).slice(0, 5);
     const numEl = h('strong', null, nf.format(count));
     fill(listSummary,
-      h('p', { class: 's-count' }, numEl, count === 1 ? ' plate on your list' : ' plates on your list'),
+      h('p', { class: 's-count' }, h('span', { class: 's-label' }, count === 1 ? 'Plate on your list' : 'Plates on your list'), ' ', numEl),
       sample.length ? h('div', { class: 's-chips', 'aria-label': 'The first plates on your list', role: 'group' },
         sample.map(rec => plateChip({ display: rec.plate || '', size: 'sm' }))) : null,
-      count === 0 ? h('p', { class: 's-hint' }, 'Reads are not checked against a list until you add one.') : null);
+      count === 0 ? h('p', { class: 's-hint s-list-empty' }, 'Reads are not checked against a list until you add one.') : null);
     const sig = JSON.stringify([count, sample.map(rec => rec.plate)]);
     if (sig === listShown) return;
     listShown = sig;
@@ -949,51 +953,58 @@ export function mount(root) {
     dialogs.add(d);
   }
 
-  const plateList = group('list', { tone: 'go', mark: 'plates' }, 'Plate list', 'The plates each read is checked against.',
-    h('div', { class: 's-row' }, listSummary),
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' }, replaceBtn, fileInput),
-      h('p', { class: 's-hint' }, 'A CSV with the columns id, plate, special_code.'),
-      listResult, listError));
+  const plateList = group('list', 'plates', 'Plate list', 'The plates each read is checked against.',
+    box([
+      h('div', { class: 's-row is-block' }, listSummary),
+      h('div', { class: 's-row' },
+        rowText(h('span', { class: 's-label' }, 'Replace the list'), null,
+          h('p', { class: 's-hint' }, 'A CSV with the columns id, plate, special_code.')),
+        h('div', { class: 's-ctl' }, replaceBtn, fileInput),
+        listResult, listError),
+    ]));
 
   // ---- vehicle lookup ----------------------------------------------------------------
-  const lookupStatus = h('p', { class: 's-lookup' });
-  const lookupError = h('p', { class: 's-error', hidden: true });
-  const lookupHint = h('p', { class: 's-hint' });
+  const lookupStatus = h('span', { class: 's-lookup' });
+  const lookupError = h('p', { class: 's-error s-foot-error', hidden: true });
+  const lookupHint = h('p', { class: 's-foot' });
   function renderLookup(v) {
     const name = (v && v.provider) || null; // the service's own name, such as Auto.dev
     // Why the service refused (a key or plan it would not accept), when it has this session.
     const refused = v && typeof v.error === 'string' && v.error.trim() ? v.error.trim() : null;
     fill(lookupStatus,
-      h('span', { class: `dot ${name ? 'go' : refused ? 'stop' : 'fog'}` }),
-      h('span', { class: 's-lookup-name' }, name || 'Off'),
-      name ? h('span', { class: 'muted' }, 'Looks up make and model for plates in photos you scan on the Scan page. The results show there and are not saved to your history.') : null);
+      h('span', { class: `dot ${name ? 'go' : refused ? 'stop' : 'fog'}`, 'aria-hidden': 'true' }),
+      h('span', { class: 's-lookup-name' }, name || 'Off'));
     lookupError.textContent = refused ? lookupFailed(refused) : '';
     lookupError.hidden = !refused;
     // The "how to turn it on" steps only make sense while it is off.
     lookupHint.textContent = name
-      ? `If ${name} refuses the key or the plan, lookup turns off until platescan restarts.`
+      ? 'Looks up make and model for plates in photos you scan on the Scan page. The results show there and are not '
+        + `saved to your history. If ${name} refuses the key or the plan, lookup turns off until platescan restarts.`
       : refused
         ? 'Lookup is off until platescan restarts. Check the key and the plan with the service, then restart platescan.'
         : 'To turn it on, put an Auto.dev key in apikey.txt, or a CarsXE key in carsxe_key.txt, in the platescan folder, then restart platescan. Online lookups need a paid plan with either service.';
   }
-  const lookup = group('lookup', { tone: 'xenon', mark: 'search' }, 'Vehicle lookup', 'Make and model from an online service.',
-    h('div', { class: 's-row' }, lookupStatus, lookupError, lookupHint));
+  const lookup = group('lookup', 'search', 'Vehicle lookup', 'Make and model from an online service.',
+    box([h('div', { class: 's-row' },
+      rowText(h('span', { class: 's-label' }, 'Service'), null, null),
+      h('div', { class: 's-ctl' }, lookupStatus))]),
+    lookupError, lookupHint);
 
   // ---- data export -------------------------------------------------------------------
-  const exportsGroup = group('export', { tone: 'dusk', mark: 'download' }, 'Data export', 'Your history as files.',
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' },
-        h('a', { class: 'btn', href: '/api/events.csv', download: 'platescan-events.csv' }, icon('download'), 'Download all history (CSV)')),
-      h('p', { class: 's-hint' }, 'One row per sighting, with its plate, time, source and vehicle.')),
-    h('div', { class: 's-row' },
-      h('div', { class: 's-line' },
-        h('a', { class: 'btn', href: '/api/export/corrections.zip', download: 'platescan-corrections.zip' }, icon('download'), 'Download corrections for training (ZIP)')),
-      h('p', { class: 's-hint' }, 'The plate photos you corrected, each with the right text.')));
+  const exportRow = (label, hint, href, file, text, aria) => h('div', { class: 's-row' },
+    rowText(h('span', { class: 's-label' }, label), null, h('p', { class: 's-hint' }, hint)),
+    h('div', { class: 's-ctl' }, h('a', { class: 'btn', href, download: file, 'aria-label': aria }, text)));
+  const exportsGroup = group('export', 'download', 'Data export', 'Your history as files.',
+    box([
+      exportRow('All history', 'One row per sighting, with its plate, time, source and vehicle.',
+        '/api/events.csv', 'platescan-events.csv', 'Download CSV', 'Download CSV of all history'),
+      exportRow('Corrections for training', 'The plate photos you corrected, each with the right text.',
+        '/api/export/corrections.zip', 'platescan-corrections.zip', 'Download ZIP', 'Download ZIP of corrections for training'),
+    ]));
 
   // ---- about -------------------------------------------------------------------------
-  const aboutBody = h('div', { class: 's-about' }, h('p', { class: 'muted' }, 'Loading…'));
-  const about = group('about', { tone: 'fog', mark: 'settings' }, 'About', null, h('div', { class: 's-row' }, aboutBody));
+  const aboutBody = h('div', { class: 's-about' }, h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Loading…')));
+  const about = group('about', 'settings', 'About', null, box([aboutBody]));
 
   async function loadAbout() {
     try {
@@ -1007,8 +1018,54 @@ export function mount(root) {
         h('div', null, h('dt', null, 'Photo scans'), h('dd', null, list(models.photo))),
         h('div', null, h('dt', null, 'Cameras and videos'), h('dd', null, list(models.frame)))));
     } catch (err) {
-      if (alive) aboutBody.replaceChildren(h('p', { class: 's-error' }, failed('Version details', 'load', err)));
+      if (alive) aboutBody.replaceChildren(h('div', { class: 's-row' }, h('p', { class: 's-error' }, failed('Version details', 'load', err))));
     }
+  }
+
+  // ---- the index (wide screens): the groups, as System Settings' sidebar ---------------
+  let indexWatch = null;
+  const indexLinks = new Map(); // group id -> link
+
+  function indexNav() {
+    const list = h('ul', null, GROUPS.map(g => {
+      const link = h('a', { href: `#s-${g.id}`, class: 's-index-link' },
+        h('span', { class: 's-tile sm', 'aria-hidden': 'true' }, sign(g.mark)), g.title);
+      // The router owns the address; a jump scrolls and moves focus to the group's title.
+      link.addEventListener('click', e => {
+        e.preventDefault();
+        const target = document.getElementById(`s-${g.id}`);
+        if (!target) return;
+        target.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+        target.querySelector('h2')?.focus({ preventScroll: true });
+        markCurrent(g.id);
+      });
+      indexLinks.set(g.id, link);
+      return h('li', null, link);
+    }));
+    return h('nav', { class: 's-index', 'aria-label': 'Settings groups' }, list);
+  }
+
+  function markCurrent(id) {
+    for (const [gid, link] of indexLinks) {
+      if (gid === id) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    }
+  }
+
+  /** The index marks the group at the top of the window. */
+  function watchIndex(groups) {
+    markCurrent(GROUPS[0].id);
+    if (typeof IntersectionObserver !== 'function') return;
+    const visible = new Set();
+    indexWatch = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      const top = groups.find(g => visible.has(g));
+      if (top) markCurrent(top.id.slice(2));
+    }, { rootMargin: '-12% 0px -60% 0px' });
+    groups.forEach(g => indexWatch.observe(g));
   }
 
   // ---- load and live updates ---------------------------------------------------------
@@ -1032,7 +1089,8 @@ export function mount(root) {
       if (!built) {
         built = true;
         const groups = [recognition, visits, storage, notifications, phone, plateList, lookup, exportsGroup, about];
-        view.replaceChildren(...groups);
+        view.replaceChildren(h('div', { class: 's-layout' }, indexNav(), h('div', { class: 's-main' }, groups)));
+        watchIndex(groups);
         applyPayload(r);
         watchGroups(groups);
         return;
@@ -1083,7 +1141,8 @@ export function mount(root) {
     refreshUsage.cancel();
     saveConf.cancel();
     if (groupWatch) groupWatch.disconnect();
-    if (phoneMotion) phoneMotion.stop();
+    if (indexWatch) indexWatch.disconnect();
+    phoneGen += 1;
     eventsPill.destroy();
     timers.forEach(clearTimeout);
     timers.clear();
