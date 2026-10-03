@@ -1,0 +1,269 @@
+TEMPLATE — HAVE A LAWYER REVIEW BEFORE USE
+
+This is a starting draft, not a finished agreement and not legal advice. Fill in every
+[BRACKETED] item, have counsel licensed in [JURISDICTION] and in each customer's market
+review it, and delete this notice before use.
+
+================================================================================
+
+PLATESCAN END-USER LICENCE AGREEMENT
+
+Version [VERSION], effective [DATE]
+
+This End-User Licence Agreement ("Agreement") is between [COMPANY NAME], a [ENTITY TYPE]
+organised under the laws of [JURISDICTION], with its address at [ADDRESS] ("Vendor"), and
+the person or organisation that accepts it ("Customer"). Customer accepts this Agreement by
+signing an order form that refers to it, or by installing, setting up or using the Software.
+The person accepting for an organisation confirms they have authority to bind it.
+
+1. DEFINITIONS
+
+"Software" means the platescan licence plate recognition application, its models,
+documentation and updates that Vendor provides, excluding Third-Party Components.
+
+"Site" means one physical location named in the Order (for example, one parking facility
+or one business premises).
+
+"Installation" means one copy of the Software running on one Mac computer.
+
+"Order" means the order form, quote or invoice that Customer accepts, stating the Sites,
+Installations, term and fees.
+
+"Customer Data" means everything the Software captures, derives or stores for Customer,
+including images, licence plate reads, times, locations, alerts, watchlists, plate lists,
+user accounts and audit records.
+
+"Applicable Law" means every law and regulation that applies to Customer's use of the
+Software, including privacy, data protection, surveillance, licence plate reader, consumer
+protection and motor vehicle records laws.
+
+2. LICENCE GRANT
+
+2.1 Subject to this Agreement and payment of the fees, Vendor grants Customer a
+non-exclusive, non-transferable, non-sublicensable licence, for the term in the Order, to
+install and use the Software on the number of Installations, at the Sites, stated in the
+Order, for Customer's internal business purposes.
+
+2.2 Customer may make one backup copy of the Software for each Installation.
+
+2.3 Customer may allow its employees and contractors ("Authorised Users") to use the
+Software on its behalf. Customer is responsible for their acts and omissions.
+
+3. RESTRICTIONS
+
+Customer will not, and will not allow anyone to:
+
+(a) use the Software at more Sites or Installations than licensed;
+(b) copy, modify, translate or create derivative works of the Software, except as
+    permitted by this Agreement or by a Third-Party Component's own licence;
+(c) reverse engineer, decompile or disassemble the Software, except to the extent
+    Applicable Law expressly permits despite this restriction;
+(d) sell, rent, lease, lend, sublicense, host or offer the Software as a service to
+    third parties;
+(e) remove or alter any proprietary, licence or attribution notice;
+(f) circumvent the Software's access controls, audit log, jurisdiction blocks, retention
+    controls or model integrity checks; or
+(g) use the Software to build a competing product.
+
+4. CUSTOMER IS THE OPERATOR AND DATA CONTROLLER
+
+4.1 Customer decides whether, where, why and how the Software is used. Customer is the
+"ALPR operator" and "ALPR end-user" (as those terms are used in California Civil Code
+section 1798.90.5 and similar laws), and the controller or organisation responsible for
+Customer Data under Applicable Law. Vendor is neither.
+
+4.2 Customer is solely responsible for using the Software lawfully in each jurisdiction
+where it operates, including, where Applicable Law requires:
+
+(a) confirming before deployment that private licence plate recognition is lawful at
+    each Site, and not using the Software where it is prohibited or for purposes it does
+    not allow (for example, at the date of this template, private use is prohibited or
+    restricted in New Hampshire, Maine, Vermont, Arkansas, Nebraska and Montana);
+(b) posting clear signage before the point of capture;
+(c) adopting, publishing (including on its website, if it has one) and following a usage
+    and privacy policy, which the Software can generate at /privacy from Customer's
+    settings;
+(d) giving each Authorised User their own account, requiring a stated purpose for access,
+    and keeping and reviewing the access log;
+(e) setting retention periods no longer than necessary and within legal limits;
+(f) answering access, correction and deletion requests from individuals;
+(g) conducting privacy impact assessments, appointing a privacy officer, and notifying
+    individuals and regulators of security breaches; and
+(h) securing the computers, networks and cameras on which the Software runs, including
+    disk encryption and HTTPS for network access.
+
+4.3 Settings, checklists, templates, warnings and jurisdiction rules in the Software and
+its documentation are aids only. They are not legal advice, may be incomplete or out of
+date, and do not make any use lawful. Customer must obtain its own legal advice.
+
+5. ACCEPTABLE USE
+
+Customer will not use the Software, or Customer Data, to:
+
+(a) stalk, harass, intimidate or unlawfully track or surveil any person;
+(b) look up the registered owner or any personal information of a vehicle's owner from a
+    licence plate, unless Customer has a permissible purpose under the U.S. Driver's
+    Privacy Protection Act (18 U.S.C. 2721 et seq.), or the equivalent law where Customer
+    operates, and keeps records of that purpose;
+(c) sell, rent, trade or otherwise make available licence plate data or location
+    histories to data brokers or any third party for consideration;
+(d) share Customer Data with any person, including law enforcement, except as Applicable
+    Law permits and Customer's published policy states;
+(e) discriminate unlawfully, or make decisions with legal or similarly significant effects
+    on a person based solely on an unverified machine read; or
+(f) process faces or other biometric identifiers.
+
+Vendor may suspend the licence on written notice if it reasonably believes Customer is in
+material breach of this section 5.
+
+6. MACHINE READS ARE PROBABILISTIC — HUMAN VERIFICATION REQUIRED
+
+6.1 Licence plate recognition is probabilistic. The Software will misread plates, miss
+plates and match the wrong plate, especially with poor lighting, weather, motion, angle,
+damage, dirt, unusual plate designs or camera quality. Measured accuracy in testing does
+not predict accuracy at any Site.
+
+6.2 Every read, match and alert is an unverified lead, not proof. Before taking any action
+that affects a person (including towing, ticketing, charging, refusing entry, confronting
+anyone, or reporting to police), an Authorised User must compare the stored image with the
+read, including every character and the issuing jurisdiction, and confirm the vehicle
+description. Customer is responsible for training Authorised Users to do so.
+
+6.3 Vendor makes no warranty that any read, match, alert, vehicle type, colour, make or
+model is accurate or complete.
+
+7. CUSTOMER DATA AND THIRD-PARTY SERVICES
+
+7.1 The Software runs on Customer's computers. Vendor does not receive, host, access or
+process Customer Data, and Customer Data is not sent to Vendor.
+
+7.2 Customer Data leaves Customer's computer only through services Customer chooses to
+configure, such as a webhook destination or an online vehicle make and model lookup.
+Lookup services must be used with Customer's own account and API key, under that
+provider's terms. Customer is responsible for those services, for the data it sends to
+them, and for any agreement it needs with them. Vendor is not responsible for third-party
+services.
+
+7.3 If Customer asks Vendor for support and chooses to share Customer Data (for example,
+screenshots or logs), Vendor will use it only to provide that support and will delete it
+when no longer needed. [ADD DATA PROCESSING TERMS IF VENDOR WILL EVER ACCESS CUSTOMER DATA.]
+
+7.4 The Software downloads model files from third-party hosts on first use and checks
+them against pinned hashes. Updates are provided [DESCRIBE UPDATE CHANNEL].
+
+8. THIRD-PARTY COMPONENTS
+
+The Software includes or downloads open-source software, model weights and fonts
+("Third-Party Components") licensed under their own terms, listed with their licence texts
+in THIRD_PARTY_NOTICES.md. Those terms govern the Third-Party Components, and nothing in
+this Agreement limits Customer's rights under them. Where a licence requires Vendor to offer
+source code, Vendor will provide it on request to [CONTACT EMAIL].
+
+9. FEES
+
+Customer will pay the fees in the Order within [30] days of invoice. Fees exclude taxes,
+which Customer will pay (other than taxes on Vendor's income). [ADD RENEWAL, LATE PAYMENT
+AND REFUND TERMS.]
+
+10. SUPPORT
+
+[DESCRIBE SUPPORT, IF ANY: hours, channel, response targets, supported versions.] Support
+does not include on-site work, camera installation or legal advice.
+
+11. DISCLAIMER OF WARRANTIES
+
+[OPTIONAL LIMITED WARRANTY: Vendor warrants for [90] days from delivery that the Software
+will perform substantially as described in its documentation. Customer's sole remedy for
+breach is repair, replacement or refund of fees paid for the non-conforming Software.]
+
+EXCEPT AS EXPRESSLY STATED IN THIS AGREEMENT, THE SOFTWARE IS PROVIDED "AS IS" AND "AS
+AVAILABLE". TO THE MAXIMUM EXTENT PERMITTED BY LAW, VENDOR DISCLAIMS ALL WARRANTIES AND
+CONDITIONS, EXPRESS, IMPLIED OR STATUTORY, INCLUDING MERCHANTABILITY, MERCHANTABLE QUALITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, ACCURACY, AND THAT THE SOFTWARE
+WILL BE UNINTERRUPTED, ERROR-FREE OR SECURE, OR THAT IT WILL CAPTURE EVERY VEHICLE. VENDOR
+DOES NOT WARRANT THAT ANY USE OF THE SOFTWARE COMPLIES WITH APPLICABLE LAW.
+
+12. LIMITATION OF LIABILITY
+
+12.1 TO THE MAXIMUM EXTENT PERMITTED BY LAW, NEITHER PARTY WILL BE LIABLE FOR ANY
+INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY OR PUNITIVE DAMAGES, OR FOR LOST
+PROFITS, REVENUE, GOODWILL OR DATA, HOWEVER CAUSED, EVEN IF ADVISED OF THEIR POSSIBILITY.
+
+12.2 TO THE MAXIMUM EXTENT PERMITTED BY LAW, VENDOR'S TOTAL LIABILITY ARISING OUT OF OR
+RELATING TO THIS AGREEMENT WILL NOT EXCEED THE FEES CUSTOMER PAID UNDER THIS AGREEMENT IN
+THE [12] MONTHS BEFORE THE EVENT GIVING RISE TO THE CLAIM.
+
+12.3 The limits in 12.1 and 12.2 do not apply to Customer's obligations under sections 3,
+4, 5 and 13, or to a party's fraud or wilful misconduct, or to liability that cannot be
+limited by law.
+
+13. INDEMNIFICATION
+
+Customer will defend, indemnify and hold harmless Vendor and its officers, employees and
+agents from and against all claims, losses, damages, fines, penalties, costs and expenses
+(including reasonable legal fees) arising out of or relating to: (a) Customer's or its
+Authorised Users' use of the Software or Customer Data in breach of Applicable Law or of
+sections 4, 5 or 6; (b) any action taken on a read, match or alert; (c) Customer's
+signage, policies, retention, data sharing, or response to individuals and regulators; or
+(d) third-party services Customer configures. Vendor will give Customer prompt notice of
+the claim, reasonable cooperation at Customer's expense, and control of the defence, but
+Customer will not settle a claim that imposes obligations on Vendor without Vendor's
+written consent.
+
+[OPTIONAL: VENDOR INDEMNITY FOR CLAIMS THAT THE SOFTWARE, AS PROVIDED, INFRINGES A THIRD
+PARTY'S INTELLECTUAL PROPERTY, EXCLUDING THIRD-PARTY COMPONENTS AND MODIFIED SOFTWARE.]
+
+14. TERM AND TERMINATION
+
+14.1 This Agreement lasts for the term in the Order, unless terminated earlier.
+
+14.2 Either party may terminate this Agreement on written notice if the other materially
+breaches it and does not cure the breach within [30] days of notice. Vendor may terminate
+immediately on notice for breach of section 5.
+
+14.3 On termination or expiry, the licence ends, and Customer will stop using and delete
+the Software. Customer remains responsible for Customer Data, and will delete or retain it
+as Applicable Law and its policy require; the Software's export and deletion tools remain
+available to Customer for [30] days for that purpose [OR: describe how].
+
+14.4 Sections 1, 3, 4, 5 (as to Customer Data retained), 6.3, 7, 8, 11, 12, 13, 14.3, 14.4
+and 15 survive termination.
+
+15. GENERAL
+
+15.1 Governing law. This Agreement is governed by the laws of [GOVERNING LAW JURISDICTION],
+without regard to conflict-of-laws rules. The courts of [VENUE] have exclusive jurisdiction,
+[OR: ARBITRATION CLAUSE]. The UN Convention on Contracts for the International Sale of
+Goods does not apply.
+
+15.2 Export. Customer will comply with export control and sanctions laws applicable to the
+Software.
+
+15.3 Assignment. Customer may not assign this Agreement without Vendor's written consent.
+Vendor may assign it to a successor of its business.
+
+15.4 Entire agreement. This Agreement and the Order are the entire agreement on their
+subject and replace prior agreements. If they conflict, the Order controls only as to Sites,
+Installations, term and fees. Changes must be in writing and signed by both parties.
+
+15.5 Severability and waiver. If a provision is unenforceable, it will be enforced to the
+maximum extent permitted and the rest stays in effect. Failure to enforce a provision is not
+a waiver.
+
+15.6 Notices. Notices must be in writing to the addresses in the Order (for Vendor:
+[NOTICE EMAIL AND ADDRESS]).
+
+15.7 Language. [FOR QUEBEC CUSTOMERS: The parties have required that this Agreement and all
+related documents be drawn up in English. Les parties ont exigé que la présente convention et
+tous les documents connexes soient rédigés en anglais. CONFIRM WITH COUNSEL WHETHER A FRENCH
+VERSION MUST BE OFFERED FIRST UNDER THE CHARTER OF THE FRENCH LANGUAGE AS AMENDED BY BILL 96.]
+
+15.8 Consumer law. If Customer is a consumer, nothing in this Agreement limits rights that
+cannot be limited under consumer protection law.
+
+[COMPANY NAME]                                 [CUSTOMER NAME]
+
+By: ______________________                     By: ______________________
+Name:                                          Name:
+Title:                                         Title:
+Date:                                          Date:
