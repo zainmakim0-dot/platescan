@@ -164,6 +164,29 @@ def test_username_lockout_and_its_end(app, svc, monkeypatch):
     assert login(other).status_code == 303
 
 
+def test_unknown_usernames_never_reach_the_lockout_table(app, svc):
+    make_user(svc, "admin")
+    for i in range(30):                       # made-up names, each from its own address
+        c = TestClient(app, client=(f"10.0.2.{i}", 1), base_url=LOCAL_URL)
+        assert login(c, username=f"nobody{i}", password="wrong password!").status_code == 401
+    assert not svc.accounts.throttle._fails and not svc.accounts.throttle._locked
+    assert login(TestClient(app, client=("10.0.3.1", 1), base_url=LOCAL_URL)).status_code == 303
+
+
+def test_an_administrator_set_password_must_be_changed_before_anything_else(app, svc):
+    make_user(svc, "admin")
+    admin = signed_in(app, "admin", base_url=LOCAL_URL)
+    uid = admin.post("/api/users", json={"username": "kim", "password": "temporary-pass-1", "role": "operator"}).json()["id"]
+    assert svc.store.get_user(user_id=uid)["must_change"]
+    kim = TestClient(app, client=("10.0.4.1", 1), base_url=LOCAL_URL)
+    assert login(kim, username="kim", password="temporary-pass-1").status_code == 303
+    r = kim.get("/api/events")
+    assert r.status_code == 403 and "new password" in r.json()["detail"]
+    assert kim.get("/api/me").json()["must_change"] is True
+    assert kim.post("/api/me/password", json={"current": "temporary-pass-1", "new": "kims-own-password"}).status_code == 200
+    assert kim.get("/api/events").status_code == 200
+
+
 def test_throttle_groups_ipv6_by_64_and_its_window_moves():
     t = LoginThrottle()
     for i in range(10):
@@ -304,6 +327,7 @@ def test_users_api_and_the_last_administrator(app, svc):
     assert admin.delete(f"/api/users/{me['id']}").status_code == 400
     assert admin.patch(f"/api/users/{me['id']}", json={"active": "no"}).status_code == 400
     sam_id = svc.store.get_user(username="sam")["id"]
+    svc.store.update_user(sam_id, must_change=False)                        # sam chose their own password
     sam = signed_in(app, "operator", "sam", client=LOCAL, base_url=LOCAL_URL)
     assert admin.patch(f"/api/users/{sam_id}", json={"role": "admin"}).json()["role"] == "admin"
     assert sam.get("/api/me").status_code == 401                            # role changed: signed out

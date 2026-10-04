@@ -312,7 +312,10 @@ def install_signin_routes(app) -> None:
             return login_form("Too many wrong passwords for this account. Try again in 15 minutes.", 429, **keep)
         user = await run_in_threadpool(accounts.authenticate, username, form.get("password", ""))
         if user is None:
-            accounts.throttle.failed(username)
+            # Only real accounts count towards a lockout: failures for made-up names would
+            # otherwise fill the bounded table and push a real account's count out of it.
+            if await run_in_threadpool(accounts.store.user_login, username):
+                accounts.throttle.failed(username)
             record(request, "sign_in_failed", username=username, role="", detail={"why": "wrong"})
             return login_form("That username and password don't match an active account.", 401, **keep)
         accounts.throttle.succeeded(username)
