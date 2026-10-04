@@ -12,10 +12,11 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 
+from ..audit import record
 from ..cameras import probe_source
-from .deps import MAX_VIDEO, bool_field, json_body, services, str_field
+from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
 
-router = APIRouter()
+router = APIRouter(dependencies=[VIEWER])
 RESTART_GRACE_S = 15.0  # how long an MJPEG stream waits for a restarting camera's new watcher
 TOO_BIG = "Videos are limited to 500 MB."
 
@@ -80,7 +81,13 @@ def _stored(source):
         return source
 
 
-@router.post("/api/cameras")
+def _camera_detail(fields: dict) -> dict:
+    """What a camera change records: every field but the source's value, which can hold a
+    password (rtsp://user:pass@...); only that it changed."""
+    return {k: ("changed" if k == "source" else v) for k, v in fields.items()}
+
+
+@router.post("/api/cameras", dependencies=[ADMIN])
 async def add_camera(request: Request):
     svc = services(request)
     body = await json_body(request)
@@ -89,7 +96,9 @@ async def add_camera(request: Request):
         raise HTTPException(400, "A camera needs a name and a source.")
     loop, enabled = bool_field(body, "loop", False), bool_field(body, "enabled", True)
     config = _clean_config(body.get("config"))
-    return await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
+    cam = await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
+    record(request, "camera_add", target=f"camera {cam['id']}", detail={"name": name, "enabled": enabled})
+    return cam
 
 
 @router.get("/api/cameras/{camera_id}")
@@ -100,7 +109,7 @@ def get_camera(request: Request, camera_id: int):
     return s
 
 
-@router.patch("/api/cameras/{camera_id}")
+@router.patch("/api/cameras/{camera_id}", dependencies=[ADMIN])
 async def patch_camera(request: Request, camera_id: int):
     svc = services(request)
     body = await json_body(request)
@@ -121,17 +130,21 @@ async def patch_camera(request: Request, camera_id: int):
     cam = await run_in_threadpool(lambda: svc.cameras.update(camera_id, **fields))
     if cam is None:
         raise HTTPException(404, "No such camera.")
+    record(request, "camera_edit", target=f"camera {camera_id}", detail=_camera_detail(fields))
     return cam
 
 
-@router.delete("/api/cameras/{camera_id}")
+@router.delete("/api/cameras/{camera_id}", dependencies=[ADMIN])
 async def delete_camera(request: Request, camera_id: int):
-    if not await run_in_threadpool(services(request).cameras.remove, camera_id):
+    svc = services(request)
+    cam = await run_in_threadpool(svc.store.get_camera, camera_id)
+    if not await run_in_threadpool(svc.cameras.remove, camera_id):
         raise HTTPException(404, "No such camera.")
+    record(request, "camera_remove", target=f"camera {camera_id}", detail={"name": cam["name"] if cam else None})
     return {"ok": True}
 
 
-@router.post("/api/cameras/probe")
+@router.post("/api/cameras/probe", dependencies=[ADMIN])
 async def probe(request: Request):
     body = await json_body(request)
     source = str(body.get("source", "")).strip()
@@ -231,7 +244,7 @@ def _save_upload(src, dest, known_size: int | None) -> None:
         raise
 
 
-@router.post("/api/videos")
+@router.post("/api/videos", dependencies=[OPERATOR])
 async def upload_video(request: Request, video: UploadFile = File(...)):
     svc = services(request)
     if video.size is not None and video.size > MAX_VIDEO:
@@ -252,7 +265,7 @@ def get_video(request: Request, job_id: int):
     return {**job, "events": svc.store.events_for_job(job_id)}
 
 
-@router.delete("/api/videos/{job_id}")
+@router.delete("/api/videos/{job_id}", dependencies=[OPERATOR])
 def cancel_video(request: Request, job_id: int):
     svc = services(request)
     if svc.store.get_job(job_id) is None:

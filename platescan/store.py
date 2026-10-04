@@ -1,5 +1,5 @@
 """Everything platescan remembers: plate events with their images, cameras, the watchlist,
-alerts, video jobs, and settings. One SQLite file (WAL) plus a media folder of JPEGs.
+alerts, video jobs, settings, user accounts with their sign-in sessions, and the audit log. One SQLite file (WAL) plus a media folder of JPEGs.
 
 One connection guarded by a lock: writes are tiny and infrequent (a few per second at most),
 so this is simpler than a pool and safe across the camera threads.
@@ -23,7 +23,7 @@ import numpy as np
 from .formats import REGIONS, lookalike_class
 
 log = logging.getLogger("platescan")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -63,6 +63,25 @@ CREATE TABLE IF NOT EXISTS jobs (
   duration REAL, created_at REAL NOT NULL, finished_at REAL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pw_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+  created_at REAL NOT NULL, last_login REAL, must_change INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL, expires_at REAL NOT NULL, last_seen REAL NOT NULL,
+  ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS se_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '',
+  query TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  prev_hash TEXT NOT NULL, hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS au_at ON audit(at);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 DEFAULT_SETTINGS: dict = {
@@ -78,8 +97,16 @@ DEFAULT_SETTINGS: dict = {
     "webhook_url": "",
     "webhook_events": "alerts",   # "alerts" | "all"
     "alert_unlisted": False,
-    "access_code": "",
+    # Who may see plate history, and why: the sign-in page asks for one of these purposes (or
+    # "Other" with words) and every audit row carries it.
+    "purposes": ["Parking enforcement", "Access control", "Security incident investigation"],
+    "require_purpose": True,
+    "audit_retention_days": 730,
 }
+# Keys earlier versions stored that mean nothing now; the v3 migration deletes them.
+RETIRED_SETTINGS = ("access_code",)
+USER_COLS = "id, username, role, active, created_at, last_login, must_change"
+GENESIS = "0" * 64  # prev_hash of the first audit row ever written
 
 EVENT_COLS = {"plate", "display", "read", "confidence", "chars", "region", "country", "source",
               "camera_id", "job_id", "video_ts", "first_seen", "last_seen", "frames", "match_kind",
@@ -153,7 +180,9 @@ class Store:
         whole upgrade is one transaction, so a crash half-way leaves the v1 database as it was.
 
         v2: events gain image_w/image_h (the box's coordinate space) and vehicle_rgb; cameras
-        get AUTOINCREMENT ids, so a new camera never takes a deleted one's id (and its visits)."""
+        get AUTOINCREMENT ids, so a new camera never takes a deleted one's id (and its visits).
+        v3: users, sessions, audit and meta tables (made by SCHEMA, since they are new); the
+        shared access code that accounts replaced is deleted from settings."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
@@ -176,6 +205,8 @@ class Store:
                                      "UNION ALL SELECT MAX(camera_id) FROM events)").fetchone()[0] or 0
                     db.execute("DELETE FROM sqlite_sequence WHERE name='cameras'")
                     db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('cameras', ?)", (top,))
+                for key in RETIRED_SETTINGS:
+                    db.execute("DELETE FROM settings WHERE key=?", (key,))
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 db.execute("COMMIT")
@@ -525,3 +556,191 @@ class Store:
                     self._db.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
                                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, json.dumps(v)))
         return self.settings()
+
+    # -- users & sessions ------------------------------------------------------------
+    # The rules (password strength, roles, the last administrator) live in accounts.py; these
+    # are the rows. A user dict never carries the password hash except from user_login().
+    @staticmethod
+    def _user(r) -> dict | None:
+        if r is None:
+            return None
+        d = dict(r)
+        d.pop("pw_hash", None)
+        d["active"], d["must_change"] = bool(d["active"]), bool(d["must_change"])
+        return d
+
+    def user_count(self) -> int:
+        return self._q("SELECT COUNT(*) FROM users")[0][0]
+
+    def add_user(self, username: str, pw_hash: str, role: str, must_change: bool = False,
+                 only_if_none: bool = False) -> int | None:
+        """A new user's id. sqlite3.IntegrityError if the name is taken (any case). With
+        only_if_none, None instead when any user exists: the first administrator is made
+        once, even when two setup forms are sent at the same moment."""
+        with self._lock:
+            if only_if_none and self.user_count():
+                return None
+            return self._x("INSERT INTO users (username, pw_hash, role, active, created_at, must_change) "
+                           "VALUES (?,?,?,1,?,?)",
+                           (username, pw_hash, role, time.time(), int(must_change))).lastrowid
+
+    def get_user(self, user_id: int | None = None, username: str | None = None) -> dict | None:
+        if user_id is not None:
+            rows = self._q(f"SELECT {USER_COLS} FROM users WHERE id=?", (user_id,))
+        else:
+            rows = self._q(f"SELECT {USER_COLS} FROM users WHERE username=?", (username,))
+        return self._user(rows[0] if rows else None)
+
+    def user_login(self, username: str) -> tuple[dict, str] | None:
+        """(user, password hash) for a sign-in check; None for an unknown name."""
+        rows = self._q(f"SELECT {USER_COLS}, pw_hash FROM users WHERE username=?", (username,))
+        return (self._user(rows[0]), rows[0]["pw_hash"]) if rows else None
+
+    def user_pw_hash(self, user_id: int) -> str | None:
+        rows = self._q("SELECT pw_hash FROM users WHERE id=?", (user_id,))
+        return rows[0][0] if rows else None
+
+    def list_users(self) -> list[dict]:
+        return [self._user(r) for r in self._q(f"SELECT {USER_COLS} FROM users ORDER BY username")]
+
+    def active_admins(self) -> int:
+        return self._q("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")[0][0]
+
+    def update_user(self, user_id: int, **fields) -> None:
+        f = {}
+        for k, v in fields.items():
+            if k in ("role", "pw_hash"):
+                f[k] = str(v)
+            elif k in ("active", "must_change"):
+                f[k] = int(bool(v))
+            elif k == "last_login":
+                f[k] = float(v)
+        if f:
+            self._x(f"UPDATE users SET {', '.join(f'{k}=?' for k in f)} WHERE id=?", (*f.values(), user_id))
+
+    def delete_user(self, user_id: int) -> bool:
+        with self._lock:
+            self._db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            return self._db.execute("DELETE FROM users WHERE id=?", (user_id,)).rowcount > 0
+
+    def add_session(self, token_hash: str, user_id: int, now: float, expires_at: float, ip: str = "",
+                    user_agent: str = "", purpose: str = "") -> None:
+        self._x("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen, ip, user_agent, "
+                "purpose) VALUES (?,?,?,?,?,?,?,?)",
+                (token_hash, user_id, now, expires_at, now, ip, user_agent, purpose))
+
+    def get_session(self, token_hash: str) -> dict | None:
+        """The session with its user's name, role and active flag."""
+        rows = self._q("SELECT s.*, u.username, u.role, u.active, u.must_change FROM sessions s "
+                       "JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (token_hash,))
+        if not rows:
+            return None
+        d = dict(rows[0])
+        d["active"], d["must_change"] = bool(d["active"]), bool(d["must_change"])
+        return d
+
+    def update_session(self, token_hash: str, **fields) -> None:
+        f = {k: v for k, v in fields.items() if k in ("last_seen", "purpose")}
+        if f:
+            self._x(f"UPDATE sessions SET {', '.join(f'{k}=?' for k in f)} WHERE token_hash=?",
+                    (*f.values(), token_hash))
+
+    def delete_session(self, token_hash: str) -> None:
+        self._x("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+
+    def delete_user_sessions(self, user_id: int, keep: str | None = None) -> int:
+        return self._x("DELETE FROM sessions WHERE user_id=? AND token_hash IS NOT ?", (user_id, keep)).rowcount
+
+    def prune_sessions(self, now: float, idle_s: float) -> int:
+        return self._x("DELETE FROM sessions WHERE expires_at<=? OR last_seen<?", (now, now - idle_s)).rowcount
+
+    # -- meta: small values that are not settings people change ----------------------------
+    def get_meta(self, key: str) -> str | None:
+        rows = self._q("SELECT value FROM meta WHERE key=?", (key,))
+        return rows[0][0] if rows else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._x("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value))
+
+    # -- audit log (the chain itself is audit.py's) -----------------------------------------
+    AUDIT_ANCHOR = "audit_anchor"  # meta key: the hash of the last row retention removed
+
+    def audit_last_hash(self) -> str:
+        rows = self._q("SELECT hash FROM audit ORDER BY id DESC LIMIT 1")
+        return rows[0][0] if rows else (self.get_meta(self.AUDIT_ANCHOR) or GENESIS)
+
+    def append_audit(self, row: dict, chain) -> int:
+        """Insert one audit row. `chain(prev_hash, row_with_id)` returns its hash; it is called
+        under the lock with the id the row will get, so no two rows ever share a prev_hash."""
+        with self._lock:
+            prev = self.audit_last_hash()
+            seq = self._q("SELECT seq FROM sqlite_sequence WHERE name='audit'")
+            top = self._q("SELECT MAX(id) FROM audit")[0][0] or 0
+            rid = max(top, seq[0][0] if seq else 0) + 1
+            full = {**row, "id": rid}
+            digest = chain(prev, full)
+            cols = ["id", *row.keys(), "prev_hash", "hash"]
+            self._db.execute(f"INSERT INTO audit ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                             (rid, *row.values(), prev, digest))
+            return rid
+
+    @staticmethod
+    def _audit_where(username=None, action=None, since=None, until=None, q=None) -> tuple[str, list]:
+        w, a = [], []
+        if username:
+            w.append("username=? COLLATE NOCASE"); a.append(username)
+        if action:
+            w.append("action=?"); a.append(action)
+        if since is not None:
+            w.append("at>=?"); a.append(since)
+        if until is not None:
+            w.append("at<?"); a.append(until)
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            w.append("(target LIKE ? ESCAPE '\\' OR query LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' "
+                     "OR purpose LIKE ? ESCAPE '\\')")
+            a += [like] * 4
+        return (" WHERE " + " AND ".join(w)) if w else "", a
+
+    def audit_rows(self, limit: int = 100, offset: int = 0, **filters) -> tuple[list[dict], int]:
+        """Newest first, with the total that match."""
+        where, args = self._audit_where(**filters)
+        total = self._q(f"SELECT COUNT(*) FROM audit{where}", args)[0][0]
+        rows = self._q(f"SELECT * FROM audit{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                       (*args, int(limit), int(offset)))
+        return [dict(r) for r in rows], total
+
+    def audit_chain(self, batch: int = 1000):
+        """Every audit row oldest first, read a batch at a time (the log can be large)."""
+        after = 0
+        while True:
+            rows = self._q("SELECT * FROM audit WHERE id>? ORDER BY id LIMIT ?", (after, batch))
+            if not rows:
+                return
+            for r in rows:
+                yield dict(r)
+            after = rows[-1]["id"]
+
+    def prune_audit(self, before: float) -> int:
+        """Delete the oldest rows written before `before`, as an unbroken prefix of the chain
+        (a clock set back never punches a hole in the middle), and keep the last deleted row's
+        hash as the anchor the first remaining row must point at."""
+        with self._lock:
+            first_kept = self._q("SELECT MIN(id) FROM audit WHERE at>=?", (before,))[0][0]
+            cond, args = ("id<?", (first_kept,)) if first_kept is not None else ("1", ())
+            last = self._q(f"SELECT hash FROM audit WHERE {cond} ORDER BY id DESC LIMIT 1", args)
+            if not last:
+                return 0
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                n = self._db.execute(f"DELETE FROM audit WHERE {cond}", args).rowcount
+                self._db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                 (self.AUDIT_ANCHOR, last[0][0]))
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            return n

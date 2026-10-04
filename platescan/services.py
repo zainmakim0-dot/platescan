@@ -8,13 +8,14 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
+from .accounts import Accounts
 from .alerts import AlertService, MacNotifier, valid_webhook
+from .audit import AuditLog
 from .bus import Bus
 from .cameras import CameraManager, LiveSessions
 from .formats import REGIONS
 from .pipeline import Recognizer
 from .registry import CsvRegistry
-from .security import canonical_code
 from .store import Store
 from .videojobs import VideoJobs
 
@@ -51,7 +52,9 @@ class Paths:
 # people see for each in the app (validation messages never show internal key names).
 BOOL_KEYS = {"save_images": "Save photos with each read", "vehicle_attrs": "Estimate vehicle type and colour",
              "notify_macos": "Mac notifications", "notify_sound": "Alert sound",
-             "notify_browser": "Browser notifications", "alert_unlisted": "Alert on plates not on your list"}
+             "notify_browser": "Browser notifications", "alert_unlisted": "Alert on plates not on your list",
+             "require_purpose": "Ask for a reason for access at sign-in"}
+MAX_PURPOSES, MAX_PURPOSE_LEN = 20, 100
 
 
 def _is_number(x) -> bool:
@@ -95,11 +98,20 @@ def validate_settings(patch: dict) -> dict:
             raise ValueError("The webhook address must start with http:// or https://.")
     if "webhook_events" in p and p["webhook_events"] not in ("alerts", "all"):
         raise ValueError("Send the webhook only alerts or every read.")
-    if "access_code" in p:
-        code = canonical_code(p["access_code"])  # None for anything but a well-formed code string
-        if code is None:
-            raise ValueError("The access code must be 8 letters and digits, without 0, O, 1, I or L.")
-        p["access_code"] = code
+    if "access_code" in p:  # retired in schema v3: accounts replaced the shared code
+        raise ValueError("There is no access code any more: everyone signs in with their own account.")
+    if "purposes" in p:
+        v = p["purposes"]
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ValueError("Reasons for access must be a list of short texts.")
+        v = list(dict.fromkeys(" ".join(x.split()) for x in v if x.strip()))
+        if not 1 <= len(v) <= MAX_PURPOSES or any(len(x) > MAX_PURPOSE_LEN for x in v):
+            raise ValueError(f"Give 1 to {MAX_PURPOSES} reasons for access, each up to {MAX_PURPOSE_LEN} characters.")
+        p["purposes"] = v
+    if "audit_retention_days" in p:
+        v = p["audit_retention_days"]
+        if not _is_intlike(v) or not (365 <= int(v) <= 3650):
+            raise ValueError("Keep the audit log for a whole number of days, from 365 to 3650.")
     for k, label in BOOL_KEYS.items():
         if k in p and not isinstance(p[k], bool):
             raise ValueError(f"{label} must be on or off.")
@@ -112,6 +124,8 @@ class Services:
         self.paths = paths or Paths()
         self.paths.root.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.paths.db, self.paths.media)
+        self.accounts = Accounts(self.store)
+        self.audit = AuditLog(self.store)
         self._settings = self.store.settings()
         self._settings_lock = threading.Lock()
         self.bus = Bus()
@@ -170,10 +184,15 @@ class Services:
 
     # -- background ------------------------------------------------------------------
     def janitor_once(self, now: float | None = None) -> int:
-        days = int(self.settings().get("retention_days", 30))
+        """Prune expired sessions, audit rows past their own retention, and plate history past
+        retention_days. Returns how many plate events were removed."""
+        now = time.time() if now is None else now
+        settings = self.settings()
+        self.accounts.prune(now)
+        self.audit.prune(int(settings.get("audit_retention_days", 730)), now)
+        days = int(settings.get("retention_days", 30))
         if days <= 0:
             return 0
-        now = time.time() if now is None else now
         return self.store.prune(before=now - days * 86400)
 
     def _loop(self, every: float, fn) -> None:

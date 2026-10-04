@@ -15,16 +15,18 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, engine
-from .api import cameras, events, manage, scan, stream
-from .security import (AccessMiddleware, Guard, LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host,
-                       install_login_routes, load_secret)
+from .api import auditlog, cameras, events, manage, scan, stream, users
+from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
+from .signin import AuthMiddleware, install_signin_routes
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CROSS_SITE = "Another website can't change platescan's data. Open platescan itself and try there."
-ALLOW_HOST_NEEDS_LAN = "--allow-host needs --host 0.0.0.0 (names outside this Mac must sign in with the access code)"
+ALLOW_HOST_NEEDS_LAN = "--allow-host needs --host 0.0.0.0 (without it platescan only listens on this Mac)"
+NEW_CODE_GONE = ("platescan: --new-code is gone: everyone now signs in with their own account. "
+                 "To set someone a new password, run: platescan users reset-password NAME")
 # Their INFO lines carry whole request URLs: the CarsXE key rides in its query string, and a
 # webhook URL often holds a token.
 QUIET_LOGGERS = ("httpx", "httpcore")
@@ -107,11 +109,12 @@ class NoFraming:
 
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
                https: bool = False, allow_hosts=()) -> FastAPI:
-    """`lan`: other devices can connect, so everyone but this Mac must sign in with the access
-    code, and only requests addressed to this Mac's own names are answered (see security.py);
-    otherwise only requests addressed to a loopback name are. `allow_hosts`: more names to
-    answer at (--allow-host), LAN mode only: without it nobody signs in, so another name would
-    open the app to whoever reaches it. `https`: the server runs with TLS (Secure cookies)."""
+    """Everyone signs in, in either mode (signin.py). `lan`: other devices can connect, so only
+    requests addressed to this Mac's own names are answered (see security.py); otherwise only
+    requests addressed to a loopback name are. `allow_hosts`: more names to answer at
+    (--allow-host), LAN mode only: the server listens on loopback otherwise, so another name
+    could only arrive through a local proxy or tunnel. `https`: the server runs with TLS
+    (Secure cookies)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if start:
@@ -132,18 +135,17 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     # watch it and end, instead of waiting out the graceful-shutdown timeout and being cancelled.
     app.state.stopping = threading.Event()
     app.add_middleware(SameOriginWrites)
+    install_signin_routes(app)
+    app.add_middleware(AuthMiddleware, services=services)  # runs before the CSRF check
     if lan:
-        guard = Guard(load_secret(services.paths.tls / "session.key"),
-                      lambda: services.settings().get("access_code"), https)
-        install_login_routes(app, guard)
-        app.add_middleware(AccessMiddleware, guard=guard)  # runs before the CSRF check
-        # outermost check: a DNS-rebinding page never reaches sign-in (or its shared attempt limit)
+        # outermost check: a DNS-rebinding page never reaches sign-in (or spends its tries)
         app.state.lan_hosts = LanHosts(allow_hosts)  # looked up now, not on the first request
         app.add_middleware(LanHostOnly, hosts=app.state.lan_hosts)
     else:
         app.add_middleware(LoopbackHostOnly)  # outermost check: DNS rebinding never reaches a route
     app.add_middleware(NoFraming)  # wraps everything, so even a refusal carries its headers
-    for r in (scan.router, events.router, manage.router, cameras.router, stream.router):
+    for r in (scan.router, events.router, manage.router, cameras.router, stream.router, users.router,
+              auditlog.router):
         app.include_router(r)
 
     @app.get("/api/health")
@@ -215,8 +217,7 @@ def camera_source(raw: str) -> str:
 def main() -> None:
     import argparse
 
-    from .security import canonical_code, ensure_cert, format_code, is_loopback, lan_addresses, lan_urls, \
-        new_access_code
+    from .security import ensure_cert, is_loopback, lan_addresses, lan_urls
     from .services import default_services
     from .vehicle import provider_name
 
@@ -227,8 +228,7 @@ def main() -> None:
     ap.add_argument("--loop", action="store_true", help="loop a video file camera (demo)")
     ap.add_argument("--https", action="store_true",
                     help="serve HTTPS with a self-signed certificate (phone cameras need it)")
-    ap.add_argument("--new-code", action="store_true",
-                    help="make a new access code for phones and other computers (signs them all out)")
+    ap.add_argument("--new-code", action="store_true", help=argparse.SUPPRESS)  # retired: explained below
 
     def host_arg(value: str) -> str:
         try:
@@ -240,9 +240,11 @@ def main() -> None:
                     help="also answer requests addressed to NAME (repeatable); by default only this Mac's "
                          "own names and addresses are answered")
     args = ap.parse_args()
-    # Any address but loopback lets other devices connect: they must then sign in.
+    if args.new_code:
+        raise SystemExit(NEW_CODE_GONE)
+    # Any address but loopback lets other devices connect.
     lan = not (args.host.lower() == "localhost" or is_loopback(args.host))
-    if args.allow_host and not lan:  # no sign-in without LAN mode: another name would be wide open
+    if args.allow_host and not lan:  # loopback only: another name could only come through a proxy
         ap.error(ALLOW_HOST_NEEDS_LAN)
     configure_logging()
     svc = default_services()
@@ -253,10 +255,6 @@ def main() -> None:
         except RuntimeError as e:
             raise SystemExit(f"platescan: {e}") from None
         tls = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
-    if args.new_code or (lan and canonical_code(svc.settings().get("access_code")) is None):
-        svc.update_settings({"access_code": new_access_code()})
-        if args.new_code:
-            print(f"New access code: {format_code(svc.settings()['access_code'])}")
     if args.camera:
         source = camera_source(args.camera)
         # also the camera an earlier start stored with the path as typed: it gets the absolute one
@@ -277,8 +275,10 @@ def main() -> None:
     scheme = "https" if args.https else "http"
     here = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"platescan running at {scheme}://{here}:{args.port}")
+    if svc.accounts.needs_setup():
+        print(f"Open {scheme}://127.0.0.1:{args.port}/setup on this Mac to create the administrator account")
     if lan:
-        print(f"Access code: {format_code(svc.settings()['access_code'])}  (phones and other computers need it)")
+        print("  everyone signs in with their own account")
         for url in lan_urls(args.https, args.port) or ["(no network address found)"]:
             print(f"  on your network: {url}")
         if not args.https:

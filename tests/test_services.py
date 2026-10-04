@@ -93,6 +93,13 @@ BAD_TYPE_PATCHES = [
     {"notify_browser": "true"},
     {"alert_unlisted": 1},
     {"access_code": 123},
+    {"purposes": "Parking"},
+    {"purposes": [1]},
+    {"purposes": []},
+    {"require_purpose": "yes"},
+    {"audit_retention_days": 364},
+    {"audit_retention_days": 3651},
+    {"audit_retention_days": "730"},
 ]
 
 
@@ -156,8 +163,10 @@ def test_second_services_instance_does_not_fail_a_running_video_job(tmp_path):
 def test_validation_messages_name_settings_as_people_see_them():
     with pytest.raises(ValueError, match=r"^Visit gap must be between 10 seconds and 24 hours\.$"):
         validate_settings({"revisit_gap_s": 5})
-    with pytest.raises(ValueError, match=r"^The access code must be 8 letters and digits"):
-        validate_settings({"access_code": "nope"})
+    with pytest.raises(ValueError, match=r"^There is no access code any more"):
+        validate_settings({"access_code": "ABCD2345"})                      # retired with schema v3
+    with pytest.raises(ValueError, match=r"^Keep the audit log for a whole number of days, from 365 to 3650\.$"):
+        validate_settings({"audit_retention_days": 30})
     with pytest.raises(ValueError, match=r"^Save photos with each read must be on or off\.$"):
         validate_settings({"save_images": "yes"})
     for bad in BAD_TYPE_PATCHES:

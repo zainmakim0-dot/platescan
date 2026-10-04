@@ -1,45 +1,27 @@
-"""Using platescan from a phone or another computer on your network.
+"""Which requests reach platescan at all, and the certificate for HTTPS on the network.
 
-A browser tab on this Mac is always trusted. Anyone else must enter the access code once;
-the browser then holds a signed, expiring cookie. The code (in settings) and the signing
-secret (data/tls/session.key) stay in data/. Changing the code signs every device out.
+Every request must be addressed (its Host header) to a name platescan answers at, so a web
+page that DNS-rebinds its own name to this Mac never reaches a route: without LAN mode the
+server only listens on loopback and LoopbackHostOnly accepts loopback names only; in LAN mode
+LanHostOnly also accepts this Mac's LAN addresses, <name>.local and --allow-host names.
+Signing in (accounts.py, signin.py) comes after this check, for everyone.
 
-Every request must also be addressed (its Host header) to a name platescan answers at, so a
-web page that DNS-rebinds its own name to this Mac never reaches a route: without LAN mode
-the server only listens on loopback and LoopbackHostOnly accepts loopback names only; in LAN
-mode LanHostOnly also accepts this Mac's LAN addresses, <name>.local and --allow-host names
-(everyone arriving by those still signs in, which is why --allow-host needs LAN mode).
+from_this_mac() recognises a browser tab on this Mac: only it may create the first account.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import html
 import ipaddress
-import os
 import re
-import secrets
 import socket
 import subprocess
 import time
-from collections import deque
 from pathlib import Path
-from urllib.parse import parse_qs, quote
 
 import anyio
-from starlette.requests import HTTPConnection, Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.requests import HTTPConnection
+from starlette.responses import HTMLResponse, JSONResponse
 
-ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: easy to read off a screen
-COOKIE = "ps_auth"
-LIFETIME = 30 * 86400
-ATTEMPTS, WINDOW = 10, 300  # wrong-or-right login tries per address per five minutes
-GLOBAL_ATTEMPTS = 100  # ... and from everyone together, so many addresses don't multiply the guesses
-MAX_ADDRESSES = 4096  # distinct addresses tracked at once; a new one beyond this waits
-PRUNE_EVERY = 30.0  # seconds between sweeps of quiet addresses (1 s while the table is full)
-MAX_LOGIN_BODY = 4096
-OPEN_PATHS = {"/login", "/favicon.ico"}
-OPEN_PREFIXES = ("/static/",)  # the login page's icon and font; nothing in it is private
 # A request carrying one of these came through a proxy, so its TCP peer says nothing about
 # who sent it: a loopback peer then gets no exemption.
 FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
@@ -54,45 +36,6 @@ HOST_RE = re.compile(rf"(?:(?P<name>{_LABEL}(?:\.{_LABEL})*)|\[(?P<ip6>[0-9a-f:.
                      re.IGNORECASE)
 OPENSSL = "openssl"
 CERT_DAYS = 825  # the longest validity Apple platforms accept for a TLS server certificate
-
-
-def new_access_code() -> str:
-    return "".join(secrets.choice(ALPHABET) for _ in range(8))
-
-
-def normalize_code(code: str) -> str:
-    """What the code check compares: upper case, letters and digits only ("abcd-2345" == "ABCD2345")."""
-    return "".join(ch for ch in code.upper() if ch.isascii() and ch.isalnum())
-
-
-def format_code(code: str) -> str:
-    c = normalize_code(code)
-    return f"{c[:4]}-{c[4:]}" if len(c) == 8 else c
-
-
-def canonical_code(code) -> str | None:
-    """The stored form of an access code ("abcd-2345" -> "ABCD2345"), or None if it is not
-    8 characters from ALPHABET once dashes and spaces are removed."""
-    if not isinstance(code, str):
-        return None
-    c = code.upper().replace("-", "").replace(" ", "")
-    return c if len(c) == 8 and all(ch in ALPHABET for ch in c) else None
-
-
-def load_secret(path: Path) -> bytes:
-    """The cookie-signing key, made on first use. Every load makes the key file 0600 and its
-    folder 0700 again, in case either was loosened (a copy, a restore, an unzip)."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
-    if path.exists() and len(key := path.read_bytes()) >= 32:
-        path.chmod(0o600)
-        return key
-    key = secrets.token_bytes(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(key)
-    path.chmod(0o600)
-    return key
 
 
 def is_loopback(host: str | None) -> bool:
@@ -179,9 +122,9 @@ class LoopbackHostOnly:
 
     The server only listens on loopback then, so the peer is always this Mac, but a web page
     can DNS-rebind its own name to 127.0.0.1 and then read and write as a same-origin page.
-    Its requests still carry its own name in Host, and that is what this refuses. There is no
-    sign-in in this mode, so no other name is ever answered (--allow-host needs LAN mode).
-    Pure ASGI.
+    Its requests still carry its own name in Host, and that is what this refuses. The server is
+    only reachable from this Mac in this mode, so no other name is ever answered (--allow-host
+    needs LAN mode). Pure ASGI.
     """
     message = WRONG_HOST
 
@@ -226,8 +169,7 @@ class LanHosts:
 
 class LanHostOnly(LoopbackHostOnly):
     """LAN mode: answer only at LanHosts names; everything else is a 403 before sign-in, so a
-    page that DNS-rebinds its name to this Mac can't reach the API or spend the sign-in limit
-    everyone shares. An unknown name may trigger a new look (off the event loop, rate-limited)."""
+    page that DNS-rebinds its name to this Mac can't reach the API or spend sign-in tries. An unknown name may trigger a new look (off the event loop, rate-limited)."""
     message = WRONG_LAN_HOST
 
     def __init__(self, app, hosts: LanHosts) -> None:
@@ -245,243 +187,6 @@ class LanHostOnly(LoopbackHostOnly):
         addresses = await anyio.to_thread.run_sync(lan_addresses)
         self.hosts.refresh(addresses)
         return self.hosts.allows(name)
-
-
-def _limit_key(ip: str) -> str:
-    """Rate-limit bucket: the address, or its /64 for IPv6 (one device can hold a whole /64)."""
-    try:
-        a = ipaddress.ip_address(ip)
-    except ValueError:
-        return ip
-    if isinstance(a, ipaddress.IPv6Address):
-        if a.ipv4_mapped is not None:
-            return str(a.ipv4_mapped)
-        return str(ipaddress.IPv6Network((a, 64), strict=False))
-    return str(a)
-
-
-class Guard:
-    def __init__(self, secret: bytes, code_getter, https: bool = False) -> None:
-        self.secret, self.code_getter, self.https = secret, code_getter, https
-        self._attempts: dict[str, deque] = {}  # rate-limit bucket -> times of recent tries
-        self._everyone: deque = deque()  # times of recent tries from any address
-        self._swept = float("-inf")
-        self.max_attempts, self.global_attempts, self.max_addresses = ATTEMPTS, GLOBAL_ATTEMPTS, MAX_ADDRESSES
-
-    def _code(self) -> str:
-        return normalize_code(self.code_getter() or "")
-
-    def _sig(self, expiry: str, code: str) -> bytes:
-        # The code is part of what is signed, so a new code invalidates every cookie.
-        return hmac.new(self.secret, f"{expiry}.{code}".encode(), hashlib.sha256).hexdigest().encode()
-
-    def cookie_value(self, now: float | None = None) -> str:
-        expiry = str(int((time.time() if now is None else now) + LIFETIME))
-        return f"{expiry}.{self._sig(expiry, self._code()).decode()}"
-
-    def valid(self, value: str | None, now: float | None = None) -> bool:
-        code = self._code()
-        if not code or not value or "." not in value:
-            return False
-        expiry, sig = value.split(".", 1)
-        if not (expiry.isascii() and expiry.isdigit()):
-            return False
-        if not hmac.compare_digest(sig.encode(), self._sig(expiry, code)):
-            return False
-        return int(expiry) > (time.time() if now is None else now)
-
-    def check_code(self, code: str | None) -> bool:
-        expected = self._code()
-        return bool(expected) and hmac.compare_digest(normalize_code(code or "").encode(), expected.encode())
-
-    def allow_attempt(self, ip: str, now: float | None = None) -> bool:
-        """Count one sign-in try; False (answer 429) when it is over a limit: per address
-        (IPv6 per /64), for everyone together, or for how many addresses are tracked."""
-        now = time.time() if now is None else now
-        self._maybe_sweep(now)
-        while self._everyone and now - self._everyone[0] > WINDOW:
-            self._everyone.popleft()
-        if len(self._everyone) >= self.global_attempts:
-            return False
-        key = _limit_key(ip)
-        q = self._attempts.get(key)
-        if q is None:
-            if len(self._attempts) >= self.max_addresses:
-                return False
-            q = self._attempts[key] = deque()
-        while q and now - q[0] > WINDOW:
-            q.popleft()
-        if len(q) >= self.max_attempts:
-            return False
-        q.append(now)
-        self._everyone.append(now)
-        return True
-
-    def _maybe_sweep(self, now: float) -> None:
-        # A sweep walks the whole table, so it runs every PRUNE_EVERY seconds (every second
-        # while the table is full), never on every try.
-        full = len(self._attempts) >= self.max_addresses
-        if now - self._swept < (1.0 if full else PRUNE_EVERY):
-            return
-        self._swept = now
-        self._sweep(now)
-
-    def _sweep(self, now: float) -> None:
-        for key in [k for k, q in self._attempts.items() if not q or now - q[-1] > WINDOW]:
-            del self._attempts[key]
-
-
-def safe_next(target: str) -> str:
-    """A path on this site to return to after signing in; anything else becomes "/"."""
-    if not target.startswith("/") or target.startswith("//") or "\\" in target:
-        return "/"
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):  # browsers drop tabs/newlines: "/\t/x" is "//x"
-        return "/"
-    if target == "/login" or target.startswith(("/login?", "/login/")):
-        return "/"
-    return target
-
-
-# The sign-in page's look: the app's Apple look (static/app.css), self-contained. It follows
-# the Mac's light or dark setting and uses only the vendored plate font and the icon under
-# /static/ (open before sign-in); no script, no CDN. The colours are app.css's own values
-# (tests/test_security.py checks they stay the same), so scripts/check_contrast.py's ratios
-# hold here too. The access code is typed onto a plate, the app's hero object.
-LOGIN_CSS = """
-@font-face{font-family:"Barlow Condensed";src:url("/static/fonts/barlow-condensed-700.woff2") format("woff2");font-weight:700;font-display:swap}
-:root{color-scheme:light;--bg:#FFFFFF;--surface:#F5F5F7;--text:#1D1D1F;--text-2:#6E6E73;--accent:#0071E3;
---red:#FF3B30;--red-text:#D70015;--control-line:rgba(0,0,0,.42);
---shadow-sm:0 1px 3px rgba(0,0,0,.08);--shadow-md:0 4px 12px rgba(0,0,0,.08);
---accent-fill:#0071E3;--plate:#F4F0E2;--plate-ink:#1F3B8F;
---font:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;
---font-plate:"Barlow Condensed","Arial Narrow","Helvetica Neue",sans-serif;--ease:cubic-bezier(.25,.1,.25,1)}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000000;--surface:#1C1C1E;--text:#F5F5F7;--text-2:#A1A1A6;
---accent:#2997FF;--red:#FF453A;--red-text:#FF7B73;--control-line:rgba(255,255,255,.36);
---shadow-sm:0 1px 3px rgba(0,0,0,.3);--shadow-md:0 4px 12px rgba(0,0,0,.4)}}
-*,*::before,*::after{box-sizing:border-box}
-html{background:var(--bg)}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:var(--bg);
-color:var(--text);font:400 15px/1.47 var(--font);letter-spacing:-.01em;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
-form{width:min(360px,100%);display:grid;justify-items:center;gap:12px;text-align:center;animation:rise .3s var(--ease) both}
-.brand{display:grid;justify-items:center;gap:14px;margin:0 0 6px;color:var(--text-2);font-size:15px;font-weight:500}
-.brand img{width:64px;height:64px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.18))}
-h1{margin:0;font-size:28px;font-weight:700;line-height:1.14;letter-spacing:-.02em}
-p{margin:0;color:var(--text-2)}
-.err{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;font-weight:500;text-align:left;
-background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red-text)}
-.err::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--red)}
-/* the plate the code is typed onto; its rivets sit inside the rim, clear of the focus ring */
-.plate{position:relative;display:block;width:100%;margin-top:14px}
-.plate::before,.plate::after{content:"";position:absolute;top:10px;width:5px;height:5px;border-radius:50%;z-index:1;pointer-events:none;
-background:radial-gradient(circle at 35% 30%,#ffffff 0 18%,#b7b09a 55%,#7a7461 100%)}
-.plate::before{left:24%}.plate::after{right:24%}
-.code{display:block;width:100%;margin:0;padding:18px 8px 14px;border:0;border-radius:10px;
-font:700 34px/1.1 var(--font-plate);letter-spacing:.16em;text-transform:uppercase;text-align:center;color:var(--plate-ink);
-background:var(--plate);box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--plate-ink) 22%,var(--plate)),var(--shadow-md);
-transition:box-shadow .15s var(--ease)}
-.code::placeholder{color:color-mix(in srgb,var(--plate-ink) 75%,var(--plate));opacity:1}
-/* focus: an accent outline around the plate, on the page (3:1 in both themes) */
-.code:focus{outline:2px solid var(--accent);outline-offset:3px}
-button{width:100%;min-height:44px;margin-top:8px;padding:0 16px;border:0;border-radius:8px;background:var(--accent-fill);color:#fff;
-font:500 17px/1 var(--font);letter-spacing:-.01em;cursor:pointer;transition:background-color .15s var(--ease),transform .15s var(--ease)}
-button:hover{background:color-mix(in srgb,#000 9%,var(--accent-fill))}
-button:active{transform:scale(.98)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@keyframes rise{from{opacity:0;transform:translateY(8px)}}
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-@media (max-width:420px){.code{font-size:30px;letter-spacing:.12em}h1{font-size:26px}}
-"""
-
-
-def login_page(error: str | None = None, next_path: str = "/", status_code: int = 200) -> HTMLResponse:
-    """The sign-in page: self-contained apart from the app's vendored plate font and icon.
-
-    Referrer policy same-origin, not no-referrer: no-referrer makes the browser send the form's
-    POST with `Origin: null`, which the CSRF check (server.SameOriginWrites) refuses as another
-    site, so nobody could sign in. same-origin still sends no referrer to any other site."""
-    err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
-    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
-<meta name="referrer" content="same-origin">
-<title>Enter access code · platescan</title><link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<style>{LOGIN_CSS}</style></head><body>
-<form method="post" action="/login">
-<p class="brand"><img src="/static/favicon.svg" alt="" width="64" height="64">platescan</p>
-<h1>Enter the access code</h1>
-<p>It is shown on the Mac running platescan: in the window where it started, and under Settings.</p>{err}
-<span class="plate"><input class="code" name="code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"
- spellcheck="false" maxlength="12" placeholder="XXXX-XXXX" required autofocus aria-label="Access code"></span>
-<input type="hidden" name="next" value="{html.escape(next_path)}">
-<button type="submit">Open platescan</button>
-</form></body></html>"""
-    return HTMLResponse(body, status_code=status_code,
-                        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
-
-
-class AccessMiddleware:
-    """Everyone but this Mac needs a valid sign-in cookie.
-
-    Pages redirect to /login; the API, media and every write get a 401. Pure ASGI, so
-    streaming responses (SSE, MJPEG) pass through unwrapped.
-    """
-
-    def __init__(self, app, guard: Guard) -> None:
-        self.app, self.guard = app, guard
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] not in ("http", "websocket") or self.allowed(scope):
-            await self.app(scope, receive, send)
-            return
-        if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 1008})
-            return
-        path = scope["path"]
-        if path.startswith(("/api/", "/media/")) or scope["method"] not in ("GET", "HEAD"):
-            response = JSONResponse({"detail": "Enter the access code first."}, status_code=401)
-        else:
-            qs = scope.get("query_string", b"").decode("latin-1")
-            target = path + (f"?{qs}" if qs else "")
-            response = RedirectResponse(f"/login?next={quote(target)}", status_code=303)
-        await response(scope, receive, send)
-
-    def allowed(self, scope) -> bool:
-        path = scope["path"]
-        if path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
-            return True
-        conn = HTTPConnection(scope)
-        return from_this_mac(conn) or self.guard.valid(conn.cookies.get(COOKIE))
-
-
-async def _read_capped(request: Request, limit: int) -> bytes | None:
-    body = b""
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > limit:
-            return None
-    return body
-
-
-def install_login_routes(app, guard: Guard) -> None:
-    @app.get("/login", include_in_schema=False)
-    def login_form(next: str = "/"):
-        return login_page(None, safe_next(next))
-
-    @app.post("/login", include_in_schema=False)
-    async def login(request: Request):
-        ip = request.client.host if request.client else "?"
-        if not guard.allow_attempt(ip):
-            return login_page("Too many tries. Wait five minutes, then try again.", "/", status_code=429)
-        raw = await _read_capped(request, MAX_LOGIN_BODY)
-        if raw is None:
-            return JSONResponse({"detail": "That sign-in request is too large."}, status_code=413)
-        form = parse_qs(raw.decode("utf-8", "replace"))
-        nxt = safe_next((form.get("next") or ["/"])[0])
-        if not guard.check_code((form.get("code") or [""])[0]):
-            return login_page("That code is not right. Check Settings on the Mac running platescan.", nxt)
-        response = RedirectResponse(nxt, status_code=303)
-        response.set_cookie(COOKIE, guard.cookie_value(), max_age=LIFETIME, httponly=True, samesite="lax",
-                            secure=guard.https)
-        return response
 
 
 def lan_addresses() -> list[str]:

@@ -4,8 +4,10 @@ usage: uv run python scripts/dev_server.py --port 8801 --data /tmp/ps-8801 [--ca
                                            [--seed]
 
 The data folder gets a copy of data/plates.csv so the plate list works. --seed scans the
-sample photos once (saved to history) so views have something to show. Nothing touches the
-real data/ folder.
+sample photos once (saved to history) so views have something to show. A scratch folder with no
+accounts gets an administrator, DEV_USER / DEV_PASSWORD (printed), so the app can be signed in
+to at once; --setup leaves it without one, to see the setup page. Nothing touches the real
+data/ folder.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from pathlib import Path
 import cv2
 
 ROOT = Path(__file__).resolve().parent.parent
+DEV_USER, DEV_PASSWORD = "dev", "platescan-dev-password"  # scratch data only, never the real folder
 sys.path.insert(0, str(ROOT))
 
 
@@ -30,6 +33,7 @@ def main() -> None:
     ap.add_argument("--camera", help="add a camera with this source (index, URL, or video file)")
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--seed", action="store_true", help="scan the sample photos into history once")
+    ap.add_argument("--setup", action="store_true", help="make no account, to see the first-run setup page")
     args = ap.parse_args()
 
     data = Path(args.data).resolve()
@@ -48,8 +52,12 @@ def main() -> None:
             img = cv2.imread(str(ROOT / "samples" / name))
             results = svc.photo.analyze(img, "photo")
             svc.photo.save(svc.store, results, img, "photo")
+    if not args.setup and svc.accounts.needs_setup():
+        svc.accounts.add_user(DEV_USER, DEV_PASSWORD, "admin")
     app = create_app(svc, start=True)
     print(f"dev server on http://127.0.0.1:{args.port} (data: {data})", flush=True)
+    if svc.store.get_user(username=DEV_USER):
+        print(f"sign in as {DEV_USER} / {DEV_PASSWORD}", flush=True)
     # Ctrl+C ends open SSE/MJPEG streams first (server.Server); 3 s is the backstop.
     serve(app, host="127.0.0.1", port=args.port, log_level="warning", timeout_graceful_shutdown=3)
 

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from fastapi import HTTPException, Request, UploadFile
+from fastapi import Depends, HTTPException, Request, UploadFile
+
+from ..accounts import role_at_least
 
 MAX_IMAGE = 25 * 1024 * 1024
 MAX_VIDEO = 500 * 1024 * 1024
@@ -11,6 +13,44 @@ _MISSING = object()
 
 def services(request: Request):
     return request.app.state.services
+
+
+# -- who may do what -----------------------------------------------------------------------
+# The API enforces roles; the app only hides controls. Each router requires a viewer and
+# routes that change things ask for more (see accounts.ROLES).
+NEEDS = {"viewer": "Sign in first.",
+         "operator": "This needs an operator or administrator account. Ask an administrator.",
+         "admin": "Only an administrator can do this."}
+MAX_REASON = 200
+
+
+def current_user(request: Request) -> dict:
+    """The signed-in user (set by signin.AuthMiddleware); 401 without one."""
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(401, "Sign in first.")
+    return user
+
+
+def require(role: str):
+    async def check(request: Request) -> dict:
+        user = current_user(request)
+        if not role_at_least(user.get("role"), role):
+            raise HTTPException(403, NEEDS[role])
+        return user
+    check.__name__ = f"require_{role}"
+    return check
+
+
+VIEWER, OPERATOR, ADMIN = (Depends(require(r)) for r in ("viewer", "operator", "admin"))
+
+
+def export_reason(request: Request) -> str:
+    """The `reason` query parameter every export must give (it goes in the audit log)."""
+    reason = " ".join((request.query_params.get("reason") or "").split())
+    if not reason or len(reason) > MAX_REASON:
+        raise HTTPException(400, f"Say why you are exporting this, in up to {MAX_REASON} characters.")
+    return reason
 
 
 async def read_limited(upload: UploadFile, limit: int) -> bytes:

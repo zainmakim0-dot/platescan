@@ -14,11 +14,12 @@ from fastapi.responses import PlainTextResponse, Response
 
 from .. import formats
 from ..alerts import pattern_matches
+from ..audit import record
 from ..normalize import clean_plate
 from ..store import csv_cell
-from .deps import bool_q, json_body, services
+from .deps import ADMIN, OPERATOR, VIEWER, bool_q, export_reason, json_body, services
 
-router = APIRouter()
+router = APIRouter(dependencies=[VIEWER])
 EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "country", "source", "camera_id",
                "first_seen", "last_seen", "dwell", "frames", "direction", "match_kind", "record_id", "special_code",
                "vehicle_type", "vehicle_color", "corrected", "original", "note", "crop_url", "frame_url"]
@@ -42,16 +43,38 @@ def _filters(request: Request) -> dict:
     return f
 
 
+def _searched(f: dict) -> dict:
+    """The filters a search actually used, for the audit log."""
+    return {k: v for k, v in f.items() if k != "q" and v not in (None, False, "")}
+
+
+def _audit_export(request: Request, kind: str, reason: str, f: dict | None, rows: int) -> None:
+    record(request, "export", target=kind, query=(f or {}).get("q", ""),
+           detail={"reason": reason, "rows": rows, **({"filters": _searched(f)} if f else {})})
+
+
 @router.get("/api/events")
 def list_events(request: Request, limit: int = 50, offset: int = 0):
-    items, total = services(request).store.search(**_filters(request), limit=min(500, max(1, limit)),
+    """A plate search. Searching is what the audit log is for: who looked for which plates, and
+    why. Paging through the same search (or a search box refreshing) is one row per 10 s."""
+    f = _filters(request)
+    items, total = services(request).store.search(**f, limit=min(500, max(1, limit)),
                                                   offset=min(MAX_OFFSET, max(0, offset)))
+    searched = _searched(f)
+    # Opening the history unfiltered, or a camera's own recent reads (the Cameras view polls
+    # them), is browsing, not looking for someone: everything else is logged.
+    if f["q"] or set(searched) - {"camera_id"}:
+        record(request, "search", query=f["q"], detail={"filters": searched, "results": total} if searched
+               else {"results": total}, debounce=True)
     return {"items": items, "total": total}
 
 
-@router.get("/api/events.csv", response_class=PlainTextResponse)
+@router.get("/api/events.csv", response_class=PlainTextResponse, dependencies=[ADMIN])
 def export_csv(request: Request):
-    items, _ = services(request).store.search(**_filters(request), limit=100_000)
+    reason = export_reason(request)
+    f = _filters(request)
+    items, _ = services(request).store.search(**f, limit=100_000)
+    _audit_export(request, "events.csv", reason, f, len(items))
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(EXPORT_COLS)
@@ -61,9 +84,12 @@ def export_csv(request: Request):
                     headers={"Content-Disposition": 'attachment; filename="platescan-events.csv"'})
 
 
-@router.get("/api/events.jsonl")
+@router.get("/api/events.jsonl", dependencies=[ADMIN])
 def export_jsonl(request: Request):
-    items, _ = services(request).store.search(**_filters(request), limit=100_000)
+    reason = export_reason(request)
+    f = _filters(request)
+    items, _ = services(request).store.search(**f, limit=100_000)
+    _audit_export(request, "events.jsonl", reason, f, len(items))
     body = "".join(json.dumps(e, default=str) + "\n" for e in items)
     return Response(body, media_type="application/x-ndjson",
                     headers={"Content-Disposition": 'attachment; filename="platescan-events.jsonl"'})
@@ -74,16 +100,26 @@ def get_event(request: Request, event_id: int):
     e = services(request).store.get_event(event_id)
     if e is None:
         raise HTTPException(404, "No such event.")
+    record(request, "event_view", target=f"event {event_id}", query=e["plate"], debounce=True)
     return e
 
 
-@router.patch("/api/events/{event_id}")
+@router.patch("/api/events/{event_id}", dependencies=[OPERATOR])
 async def patch_event(request: Request, event_id: int):
     svc = services(request)
     body = await json_body(request)
     if body.get("plate") is not None and not isinstance(body["plate"], str):
         raise HTTPException(400, "plate must be text.")
-    return await run_in_threadpool(_patch_event, svc, event_id, body)
+    before = await run_in_threadpool(svc.store.get_event, event_id)
+    out = await run_in_threadpool(_patch_event, svc, event_id, body)
+    changed = {}
+    if out["plate"] != before["plate"]:
+        changed["plate"] = {"from": before["plate"], "to": out["plate"]}
+    if out["note"] != before["note"]:
+        changed["note"] = out["note"]
+    if changed:
+        record(request, "event_edit", target=f"event {event_id}", query=out["plate"], detail=changed)
+    return out
 
 
 def _patch_event(svc, event_id: int, body: dict) -> dict:
@@ -112,10 +148,13 @@ def _patch_event(svc, event_id: int, body: dict) -> dict:
     return {**ev, "alerts": created}
 
 
-@router.delete("/api/events/{event_id}")
+@router.delete("/api/events/{event_id}", dependencies=[ADMIN])
 def delete_event(request: Request, event_id: int):
-    if not services(request).store.delete_event(event_id):
+    store = services(request).store
+    e = store.get_event(event_id)
+    if e is None or not store.delete_event(event_id):
         raise HTTPException(404, "No such event.")
+    record(request, "event_delete", target=f"event {event_id}", query=e["plate"])
     return {"ok": True}
 
 
@@ -139,6 +178,7 @@ def plate(request: Request, plate: str):
     summary["found"] = found
     summary["record"] = rec.to_dict() if rec else None
     summary["watch"] = [w for w in svc.store.list_watch() if w["active"] and pattern_matches(w["pattern"], key)]
+    record(request, "plate_view", target=key, query=key, debounce=True)
     return summary
 
 
@@ -167,9 +207,11 @@ def stats(request: Request, range: str = "24h"):
     return services(request).store.stats(edges=bucket_edges(range, time.time()))
 
 
-@router.get("/api/export/corrections.zip")
+@router.get("/api/export/corrections.zip", dependencies=[ADMIN])
 def corrections(request: Request):
+    reason = export_reason(request)
     svc = services(request)
+    files = 0
     buf = io.BytesIO()
     labels = io.StringIO()
     w = csv.writer(labels)
@@ -185,9 +227,11 @@ def corrections(request: Request):
                         name = f"crops/{e['id']}.jpg"
                         z.write(p, name)
                         w.writerow([name, e["plate"], e["original"] or ""])
+                        files += 1
             offset += 500
             if offset >= total:
                 break
         z.writestr("labels.csv", labels.getvalue())
+    _audit_export(request, "corrections.zip", reason, None, files)
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="platescan-corrections.zip"'})

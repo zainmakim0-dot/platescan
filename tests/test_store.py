@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from platescan.store import DEFAULT_SETTINGS, Store
+from platescan.store import DEFAULT_SETTINGS, SCHEMA_VERSION, Store
 
 
 @pytest.fixture
@@ -202,7 +202,7 @@ def test_migration_from_v1_keeps_data_and_adds_v2_columns(tmp_path):
     _v1_db(path)
     st = Store(path)
     try:
-        assert st._q("PRAGMA user_version")[0][0] == 2
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION
         cols = {r["name"] for r in st._q("PRAGMA table_info(events)")}
         assert {"image_w", "image_h", "vehicle_rgb"} <= cols
         cams = st.list_cameras()
@@ -224,7 +224,7 @@ def test_migration_from_v1_keeps_data_and_adds_v2_columns(tmp_path):
         st.close()
     again = Store(path)                                   # idempotent: a second open changes nothing
     try:
-        assert again._q("PRAGMA user_version")[0][0] == 2
+        assert again._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION
         assert [c["id"] for c in again.list_cameras()] == [1, 2, 4] and again.search()[1] == 2
         assert again.add_camera("Newer", "1") == 5
     finally:
@@ -255,7 +255,7 @@ def test_camera_ids_are_never_reused(st):
     b = st.add_camera("B", "1")
     assert st.delete_camera(b)
     assert st.add_camera("C", "2") == b + 1               # not b again: b's visits stay b's
-    assert st.delete_camera(a) and st._q("PRAGMA user_version")[0][0] == 2
+    assert st.delete_camera(a) and st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION
 
 
 def test_events_carry_image_size_rgb_region_name_and_alerts(st):
@@ -336,3 +336,48 @@ def test_a_picture_opencv_cannot_write_is_logged_not_silent(st, monkeypatch, cap
     assert out == {} and st.get_event(i)["crop_path"] is None
     msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(msgs) == 2 and all(f"event {i}" in m for m in msgs), msgs
+
+
+# -- ship readiness (schema v3) -------------------------------------------------------------
+
+# v2 as it shipped: v1 plus the image size and colour columns, and AUTOINCREMENT camera ids.
+V2_SCHEMA = V1_SCHEMA.replace(
+    "note TEXT NOT NULL DEFAULT ''\n);",
+    "note TEXT NOT NULL DEFAULT '',\n  image_w INTEGER, image_h INTEGER, vehicle_rgb TEXT\n);").replace(
+    "CREATE TABLE IF NOT EXISTS cameras (\n  id INTEGER PRIMARY KEY,",
+    "CREATE TABLE IF NOT EXISTS cameras (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,")
+
+
+def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp_path):
+    import sqlite3
+    assert V2_SCHEMA.count("AUTOINCREMENT") == 1 and "vehicle_rgb" in V2_SCHEMA
+    path = tmp_path / "v2.db"
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.executescript(V2_SCHEMA)
+    db.execute("PRAGMA user_version=2")
+    db.execute("INSERT INTO events (id, plate, display, source, first_seen, last_seen, image_w) VALUES "
+               "(4, 'AXJL595', 'AXJL-595', 'photo', 100.0, 100.0, 1920)")
+    db.execute("INSERT INTO settings (key, value) VALUES ('access_code', '\"ABCD2345\"'), ('retention_days', '7')")
+    db.close()
+    for _ in range(2):                                     # idempotent: a second open changes nothing
+        st = Store(path)
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 3
+        tables = {r[0] for r in st._q("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"users", "sessions", "audit", "meta"} <= tables
+        assert st.get_event(4)["image_w"] == 1920 and st.settings()["retention_days"] == 7
+        assert st._q("SELECT COUNT(*) FROM settings WHERE key='access_code'")[0][0] == 0
+        assert st.settings()["purposes"] and st.settings()["require_purpose"] is True
+        assert st.settings()["audit_retention_days"] == 730
+        st.close()
+    st = Store(path)
+    uid = st.add_user("admin", "scrypt$x", "admin")
+    assert st.get_user(username="ADMIN")["id"] == uid     # usernames are case-insensitive
+    st.close()
+
+
+def test_a_v1_database_goes_all_the_way_to_v3(tmp_path):
+    path = tmp_path / "v1.db"
+    _v1_db(path)
+    st = Store(path)
+    assert st._q("PRAGMA user_version")[0][0] == 3 and st.user_count() == 0
+    st.close()

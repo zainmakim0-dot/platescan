@@ -6,9 +6,9 @@ import time
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from .deps import MAX_IMAGE, decode_image, read_limited, services
+from .deps import MAX_IMAGE, OPERATOR, decode_image, read_limited, services
 
-router = APIRouter()
+router = APIRouter(dependencies=[OPERATOR])  # scanning saves reads and runs plate lookups
 
 
 def _scan(svc, img, save: bool) -> dict:

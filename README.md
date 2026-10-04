@@ -25,18 +25,20 @@ vehicle detector (about 115 MB) downloads the first time a photo or a camera fin
 uv run platescan-web
 ```
 
-Open <http://127.0.0.1:8765>. By default only this Mac can use it: the server listens on
-127.0.0.1 and only answers requests addressed to `localhost` or `127.0.0.1`. A name like
-`mymac.local` gets a 403.
+Open <http://127.0.0.1:8765>. The first time, platescan asks you to create the administrator
+account (at `/setup`, which only a browser on this Mac can open) and to accept the terms of
+use. After that everyone signs in with their own account, on this Mac too, and says why they
+are opening platescan (the **reason for access**, kept in the audit log). By default only this
+Mac can use it: the server listens on 127.0.0.1 and only answers requests addressed to
+`localhost` or `127.0.0.1`. A name like `mymac.local` gets a 403.
 
 | flag | what it does |
 |---|---|
 | `--port N` | listen on another port (default 8765) |
 | `--camera SOURCE` | add a camera, or turn on the one with that source: a USB index (`0`), an RTSP or HTTP URL, or a video file (saved as an absolute path) |
 | `--loop` | with `--camera` and a video file: play it in a loop |
-| `--host 0.0.0.0` | let phones and other computers on your network connect; they sign in with an access code |
+| `--host 0.0.0.0` | let phones and other computers on your network connect; they sign in with their accounts |
 | `--https` | serve HTTPS with a self-signed certificate; phone browsers need it for the camera |
-| `--new-code` | make a new access code, which signs every other device out |
 | `--allow-host NAME` | also answer at NAME, for example a tunnel's host name (repeatable; needs `--host 0.0.0.0`) |
 
 ```bash
@@ -54,21 +56,55 @@ also add, change, and remove cameras on the Cameras page.
 uv run platescan-web --host 0.0.0.0 --https
 ```
 
-1. The terminal prints an access code (like `KX7P-9MQD`) and this Mac's network addresses.
-   **Settings → Use on your phone** shows the same, with a QR code for the first address.
+1. The terminal prints this Mac's network addresses. **Settings → Use on your phone** shows
+   the same, with a QR code for the first address.
 2. Open the address on the phone. The phone warns once that the certificate is
    self-signed. That is expected on your own network; continue past it.
-3. Enter the access code. The phone stays signed in for 30 days. (Earlier versions refused
-   this sign-in from every browser with a 403; it works now.)
+3. Sign in with your username, password and reason for access. The phone stays signed in for
+   up to 7 days (12 hours without use ends it sooner).
 
 The Live page can then use the phone's back camera. Without `--https`, phone browsers block
-the camera. A browser on this Mac at 127.0.0.1 never needs the code. To change the code and
-sign every device out, restart with `--new-code`.
+the camera. (`--new-code` and the shared access code are gone: give each person an account.)
 
-Anyone on your network who has the code can see your plate history. In this mode platescan
-answers only at this Mac's own names: its network addresses, `<name>.local`, and loopback.
-`--allow-host NAME` adds a name (a tunnel, or your own DNS name). Everyone who arrives by it
-still signs in, which is why it only works with `--host 0.0.0.0`.
+In this mode platescan answers only at this Mac's own names: its network addresses,
+`<name>.local`, and loopback. `--allow-host NAME` adds a name (a tunnel, or your own DNS
+name); it only works with `--host 0.0.0.0`, since otherwise the server listens on this Mac only.
+
+### Accounts and roles
+
+- **Viewer**: the overview, live view, cameras, plate search and plate pages, alerts.
+- **Operator**: a viewer who can also scan photos and videos, use live scanning, correct and
+  note reads, acknowledge alerts, and edit the watchlist.
+- **Administrator**: everything, including settings, cameras, users, the audit log, exports
+  (each needs a reason), deletes, the plate list, and the test alert.
+
+The API enforces these roles. Passwords are at least 12 characters, stored as scrypt hashes.
+Sign-in allows 10 tries per address (an IPv6 /64 counts as one) every 5 minutes, and 10 wrong
+passwords for one account in 15 minutes lock it for 15 minutes. Changing someone's role or
+password, or disabling them, signs them out everywhere. platescan always keeps at least one
+active administrator.
+
+```bash
+uv run platescan users add sam --role operator      # asks for the password twice
+uv run platescan users list
+uv run platescan users set-role sam viewer
+uv run platescan users reset-password sam           # also: --password-stdin for scripts
+uv run platescan users disable sam                  # and: users enable sam
+```
+
+### Audit log
+
+Every sign-in (and failed sign-in), sign-out, change of reason for access, plate search, plate
+page and read viewed, correction, note, deletion, export (with its reason), watchlist change,
+alert acknowledgement, settings change (the names of the settings, never their values), camera
+change, user change, plate list import, delete-all and test alert is recorded with who, when,
+from which address, and why. The same search repeated within 10 seconds is one row; opening
+the history unfiltered or a camera's recent reads is not a search. The CLI's `search` and
+`export` are recorded as `cli:<your macOS user>`.
+
+Each row's hash covers the previous row's, so an edited or deleted row is found by
+`GET /api/audit/verify`. The log is kept for **audit_retention_days** (730 by default, 365 to
+3650), separately from plate history; pruning keeps the chain verifiable.
 
 ## Pages
 
@@ -265,9 +301,9 @@ extracted into DIR.
 uv run platescan photo.jpg                           # same as: platescan scan photo.jpg
 uv run platescan scan ~/Pictures/lot clip.mp4 --csv > reads.csv
 uv run platescan scan --json --save photo.jpg
-uv run platescan search 'AXJL*' --since 30d
-uv run platescan search ABC123 --lookalike --camera "Front gate"
-uv run platescan export --since all --format jsonl -o history.jsonl
+uv run platescan search 'AXJL*' --since 30d --reason "Gate incident 14"
+uv run platescan search ABC123 --lookalike --camera "Front gate" --reason "Tow request"
+uv run platescan export --since all --format jsonl -o history.jsonl --reason "Monthly report"
 uv run platescan web --host 0.0.0.0 --https         # same as platescan-web
 ```
 
@@ -291,6 +327,8 @@ samples/ten_cars.jpg  AXJL-555  100% sure  not on list  blue car  [Ontario]
   `--limit N` (default 50).
 - `export` writes your history as CSV (default) or `--format jsonl`, to stdout or `-o FILE`,
   for `--since` (default 7d).
+- `search` and `export` need `--reason`; both are written to the audit log.
+- `users` manages accounts (see Accounts and roles).
 - `platescan --help` and `platescan <command> --help` list everything.
 
 ## API
@@ -318,10 +356,20 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `GET`, `PATCH /api/settings` | settings, storage used, the region list, and the vehicle lookup (`provider`, and `error` once the provider refuses the key) |
 | `GET`, `POST /api/list` | the plate list; POST replaces it with the CSV in form field `file` |
 | `POST /api/notify/test` | send a test alert |
-| `GET /api/lan` | phone addresses, access code, and QR code (LAN mode only) |
+| `GET /api/lan` | phone addresses and QR code (LAN mode only) |
 | `DELETE /api/data` | delete all history |
 | `GET /api/stream` | Server-Sent Events: new and updated events, alerts, settings changes |
-| `GET /api/health` | version and models |
+| `GET /api/health` | version and models (open without signing in) |
+| `GET /api/me`; `POST /api/me/purpose`, `POST /api/me/password` | who is signed in, their role and reason for access; change the reason (`{"purpose"}`) or their password (`{"current", "new"}`) |
+| `GET`, `POST /api/users`; `PATCH`, `DELETE /api/users/{id}` | accounts, administrators only (`username`, `password`, `role`; PATCH `role`, `active`, `password`) |
+| `GET /api/audit`, `GET /api/audit.csv?reason=…`, `GET /api/audit/verify` | the audit log, administrators only (filters `user`, `action`, `since`, `until`, `q`) |
+| `POST /login`, `POST /logout` | sign in (form fields `username`, `password`, `purpose`, `purpose_other`, `next`) and out |
+
+Every route but `/login`, `/setup`, `/logout`, `/privacy`, `/api/health` and `/static/` needs
+a signed-in session (cookie `ps_session`): without one the API answers 401, and a role too low
+for the route gets 403. `/api/events.csv`, `/api/events.jsonl` and
+`/api/export/corrections.zip` are for administrators and need `?reason=` (up to 200
+characters).
 
 Request bodies are JSON (`Content-Type: application/json`) except the uploads.
 
@@ -331,12 +379,13 @@ Everything platescan keeps is in `data/`. Git ignores the database, the photos, 
 certificates:
 
 - `data/platescan.db` (SQLite): sightings, cameras, the watchlist, alerts, video jobs, and
-  settings, including the access code and the webhook address.
+  settings (including the webhook address), user accounts (scrypt password hashes), sign-in
+  sessions (only a hash of each cookie), and the audit log.
 - `data/media/<date>/`: for each sighting, the frame (at most 1280 px wide) and the plate
   crop. Turn off **Save photos with each read** to keep neither.
 - `data/uploads/`: an uploaded video while it is read. It is deleted when the job ends, or at
   the next start if platescan stopped first.
-- `data/tls/`: the HTTPS certificate and key, and the key that signs sign-in cookies.
+- `data/tls/`: the HTTPS certificate and key.
 - `data/plates.csv`: your plate list (`id`, `plate`, `special_code`). `data/sightings.csv` is
   the old version's log; the app no longer writes it.
 
@@ -357,17 +406,15 @@ The model downloads on first use are the only other network traffic.
 
 **On your network** (`--host 0.0.0.0`):
 
-- Every device but this Mac needs the access code: 8 letters and digits, without 0, O, 1, I,
-  or L. It is made the first time you start in this mode, printed at start, and shown under
-  Settings. The API never returns it except on `/api/lan`, and it can only be changed with
-  `--new-code`.
-- Signing in sets a cookie signed with HMAC-SHA256. It lasts 30 days, is HttpOnly and
-  SameSite=Lax, and is Secure under `--https`. The signature covers the code, so a new code
-  signs everyone out. Sign-in allows 10 tries per address every 5 minutes, and 100 from
-  everyone together.
-- This Mac is trusted without the code only when the request comes from loopback, is
-  addressed to a loopback name, and carries no proxy headers (`X-Forwarded-For` and the
-  like). A local proxy or tunnel therefore can't pass the whole internet off as this Mac.
+- Everyone signs in with their own account (see Accounts and roles), in this mode and on
+  this Mac alike.
+- Signing in sets the `ps_session` cookie: a random token of which only a SHA-256 hash is
+  stored. It lasts at most 7 days, ends after 12 hours unused or at sign-out, is HttpOnly and
+  SameSite=Lax, and is Secure under `--https`.
+- Before the first account exists, only a browser on this Mac may create it: the request must
+  come from loopback, be addressed to a loopback name, and carry no proxy headers
+  (`X-Forwarded-For` and the like). A local proxy or tunnel therefore can't pass the whole
+  internet off as this Mac.
 - **Rebinding protection.** A request addressed to any other name gets a 403 before it
   reaches sign-in (in the default mode, any name but `localhost` and 127.0.0.1). So a web
   page that points its own name at this Mac can't read or change anything.
@@ -413,12 +460,16 @@ saves uses a temporary data folder; only `data/plates.csv` is read, by the list-
 - `platescan/alerts.py`: watchlist matching, and the Mac and webhook notifiers.
 - `platescan/bus.py`: in-process messages behind `/api/stream`.
 - `platescan/services.py`: builds and owns everything above; settings checks; the retention job.
-- `platescan/security.py`: access code, signed cookie, Host checks, sign-in page, and certificate.
+- `platescan/security.py`: Host checks, "is this Mac", LAN addresses, and the certificate.
+- `platescan/accounts.py`: users, passwords, roles, sessions, and sign-in limits.
+- `platescan/signin.py`: the sign-in and setup pages, sign-out, and the session middleware.
+- `platescan/audit.py`: the hash-chained audit log.
 - `platescan/vehicle.py`: the optional online make/model lookup (Auto.dev, CarsXE).
 - `platescan/server.py`: the FastAPI app, the CSRF check, and `platescan-web`.
-- `platescan/cli.py`: `platescan scan|search|export|web`.
+- `platescan/cli.py`: `platescan scan|search|export|users|web`.
 - `platescan/api/`: the API routes: `scan.py`, `events.py`, `cameras.py`, `manage.py`
-  (watchlist, alerts, settings, list, data), `stream.py`, and `deps.py` (shared checks).
+  (watchlist, alerts, settings, list, data), `stream.py`, `users.py` (`/api/me`, `/api/users`),
+  `auditlog.py`, and `deps.py` (shared checks and roles).
 - `platescan/static/`: `index.html` (the shell), `app.css` and `css/<page>.css`,
   `js/app.js` (routing, events, alerts, search, theme), `js/api.js`, `js/ui.js`,
   `js/motion.js` (the animations), `js/views/<page>.js`, and the fonts, so it works offline.

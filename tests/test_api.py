@@ -15,6 +15,8 @@ from platescan.engine import PlateRead
 from platescan.server import create_app
 from platescan.services import Paths, Services
 
+from .conftest import signed_in
+
 # A browser on this Mac addresses the app by a loopback name; TestClient's default Host is
 # refused like any other name (the DNS-rebinding guard, see tests/test_security.py).
 LOCAL = "http://localhost"
@@ -42,7 +44,7 @@ def app_svc(tmp_path):
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                  start_threads=False)
     app = create_app(s, static_dir=static)
-    with TestClient(app, base_url=LOCAL) as c:
+    with signed_in(app, base_url=LOCAL) as c:
         yield c, s
     s.stop()
 
@@ -60,7 +62,7 @@ def test_real_static_shell_is_served(tmp_path):
     assert (STATIC / "index.html").is_file()                        # the default static_dir is the real shell
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                  start_threads=False)
-    with TestClient(create_app(s), base_url=LOCAL) as c:
+    with signed_in(create_app(s), base_url=LOCAL) as c:
         html = c.get("/cameras").text
         assert '<script type="module" src="/static/js/app.js"' in html
         for path in ("/static/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js"):
@@ -92,15 +94,15 @@ def test_events_search_export_patch_delete(app_svc):
         c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
     got = c.get("/api/events", params={"q": "AXJL"}).json()
     assert got["total"] == 2
-    csv_text = c.get("/api/events.csv", params={"q": "AXJL"}).text
+    csv_text = c.get("/api/events.csv", params={"q": "AXJL", "reason": "audit"}).text
     assert csv_text.splitlines()[0].startswith("id,plate,display") and len(csv_text.splitlines()) == 3
-    lines = c.get("/api/events.jsonl").text.strip().splitlines()
+    lines = c.get("/api/events.jsonl", params={"reason": "audit"}).text.strip().splitlines()
     assert len(lines) == 2 and json.loads(lines[0])["plate"] == "AXJL595"
     eid = got["items"][0]["id"]
     e = c.patch(f"/api/events/{eid}", json={"plate": "axjl-596", "note": "fixed"}).json()
     assert e["plate"] == "AXJL596" and e["display"] == "AXJL-596" and e["original"] == "AXJL595"
     assert e["corrected"] is True and e["note"] == "fixed" and e["record_id"] is None
-    z = c.get("/api/export/corrections.zip")
+    z = c.get("/api/export/corrections.zip", params={"reason": "training"})
     assert z.status_code == 200 and z.content[:2] == b"PK"
     assert c.delete(f"/api/events/{eid}").json() == {"ok": True}
     assert c.get(f"/api/events/{eid}").status_code == 404
@@ -215,15 +217,21 @@ def test_video_upload_job(app_svc, tmp_path):
 
 
 @pytest.fixture
-def live_server(app_svc):
+def live_server(app_svc, monkeypatch):
     """The same app on a real uvicorn server. Starlette's TestClient buffers a whole response
-    before returning it, so it can never read from an endless SSE stream."""
+    before returning it, so it can never read from an endless SSE stream. httpx's request
+    functions carry the test client's session cookie for the test's duration."""
+    import functools
     import socket
     import threading
 
+    import httpx
     import uvicorn
 
     c, s = app_svc
+    cookies = dict(c.cookies)
+    for name in ("get", "post", "patch", "delete", "stream"):
+        monkeypatch.setattr(httpx, name, functools.partial(getattr(httpx, name), cookies=cookies))
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     server = uvicorn.Server(uvicorn.Config(c.app, lifespan="off", log_level="warning",
@@ -272,7 +280,7 @@ def test_delete_all_data(app_svc):
 def test_bad_input_is_a_400_not_a_crash(app_svc):
     c, s = app_svc
     assert c.get("/api/events", params={"since": "yesterday"}).status_code == 400
-    assert c.get("/api/events.csv", params={"camera_id": "gate"}).status_code == 400
+    assert c.get("/api/events.csv", params={"camera_id": "gate", "reason": "x"}).status_code == 400
     assert c.post("/api/watchlist", content=b"not json", headers={"Content-Type": "application/json"}).status_code == 400
     assert c.post("/api/watchlist", json=["AXJL*"]).status_code == 400
     assert c.post("/api/cameras", json={"name": "Gate", "source": "0", "config": {"max_fps": "fast"}}).status_code == 400
@@ -425,7 +433,7 @@ def test_csv_export_neutralises_formulas(app_svc):
            for _ in range(3)]
     for eid, note in zip(ids, ("=1+2", "@SUM(A1)", "-2+3")):
         c.patch(f"/api/events/{eid}", json={"note": note})
-    rows = {int(r["id"]): r for r in csv.DictReader(io.StringIO(c.get("/api/events.csv").text))}
+    rows = {int(r["id"]): r for r in csv.DictReader(io.StringIO(c.get("/api/events.csv", params={"reason": "check"}).text))}
     assert [rows[i]["note"] for i in ids] == ["'=1+2", "'@SUM(A1)", "'-2+3"]
     assert rows[ids[0]]["plate"] == "AXJL595" and rows[ids[0]]["confidence"] == "0.95"
 
@@ -801,7 +809,7 @@ def test_ctrl_c_with_a_tab_open_ends_the_streams_without_a_traceback(app_svc, mo
 
     def read(name, path):
         try:
-            with httpx.stream("GET", base + path, timeout=10) as r:
+            with httpx.stream("GET", base + path, timeout=10, cookies=dict(c.cookies)) as r:
                 opened[name] = r.status_code
                 for _ in r.iter_bytes():
                     pass

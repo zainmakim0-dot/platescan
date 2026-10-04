@@ -14,17 +14,18 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from .. import formats, security
+from ..accounts import role_at_least
+from ..audit import record
 from ..formats import region_choices
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
-from .deps import bool_field, json_body, read_limited, services, str_field
+from .deps import ADMIN, OPERATOR, VIEWER, bool_field, json_body, read_limited, services, str_field
 
-router = APIRouter()
+router = APIRouter(dependencies=[VIEWER])
 LIST_COLUMNS = {"id", "plate", "special_code"}
 STORAGE_TTL = 30.0  # seconds: walking the media folder on every settings read is wasteful
-# Not in /api/settings: the access code is shown by /api/lan (only in LAN mode) and changed
-# only with `platescan-web --new-code`, so a settings read or write never leaks or resets it.
-PRIVATE_SETTINGS = ("access_code",)
+# Shown to administrators only: a webhook address often carries a token.
+ADMIN_SETTINGS = ("webhook_url",)
 
 
 def _shown(svc, rule: dict) -> dict:
@@ -49,7 +50,7 @@ def watchlist(request: Request):
     return [_shown(svc, w) for w in svc.store.list_watch()]
 
 
-@router.post("/api/watchlist")
+@router.post("/api/watchlist", dependencies=[OPERATOR])
 async def add_watch(request: Request):
     svc = services(request)
     body = await json_body(request)
@@ -66,12 +67,15 @@ async def add_watch(request: Request):
 
     def add():
         wid = svc.store.add_or_reuse_watch(pattern, label, fuzzy)
-        return _shown(svc, next(w for w in svc.store.list_watch() if w["id"] == wid))
+        rule = _shown(svc, next(w for w in svc.store.list_watch() if w["id"] == wid))
+        record(request, "watchlist_add", target=f"rule {wid}", query=pattern,
+               detail={"label": rule["label"], "fuzzy": rule["fuzzy"]})
+        return rule
 
     return await run_in_threadpool(add)
 
 
-@router.patch("/api/watchlist/{watch_id}")
+@router.patch("/api/watchlist/{watch_id}", dependencies=[OPERATOR])
 async def patch_watch(request: Request, watch_id: int):
     svc = services(request)
     body = await json_body(request)
@@ -89,13 +93,17 @@ async def patch_watch(request: Request, watch_id: int):
     w = await run_in_threadpool(patch)
     if w is None:
         raise HTTPException(404, "No such rule.")
+    record(request, "watchlist_change", target=f"rule {watch_id}", query=w["pattern"], detail=fields)
     return _shown(svc, w)
 
 
-@router.delete("/api/watchlist/{watch_id}")
+@router.delete("/api/watchlist/{watch_id}", dependencies=[OPERATOR])
 def delete_watch(request: Request, watch_id: int):
-    if not services(request).store.delete_watch(watch_id):
+    store = services(request).store
+    rule = next((w for w in store.list_watch() if w["id"] == watch_id), None)
+    if rule is None or not store.delete_watch(watch_id):
         raise HTTPException(404, "No such rule.")
+    record(request, "watchlist_delete", target=f"rule {watch_id}", query=rule["pattern"])
     return {"ok": True}
 
 
@@ -104,7 +112,7 @@ def alerts(request: Request, open: bool = False, limit: int = 100):
     return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)))
 
 
-@router.post("/api/alerts/ack")
+@router.post("/api/alerts/ack", dependencies=[OPERATOR])
 async def ack(request: Request):
     """{"id": n} acknowledges one alert; an empty body or {} acknowledges them all."""
     svc = services(request)
@@ -113,6 +121,8 @@ async def ack(request: Request):
     if alert_id is not None and (isinstance(alert_id, bool) or not isinstance(alert_id, int)):
         raise HTTPException(400, "id must be an alert number.")
     n = await run_in_threadpool(svc.store.ack_alert, alert_id)
+    record(request, "alert_ack", target=f"alert {alert_id}" if alert_id is not None else "all alerts",
+           detail={"acked": n})
     svc.bus.publish("alerts.ack", {"id": alert_id})
     return {"acked": n}
 
@@ -157,8 +167,8 @@ def _forget_storage(svc) -> None:
         _storage.pop(svc, None)
 
 
-def _settings_payload(svc) -> dict:
-    shown = {k: v for k, v in svc.settings().items() if k not in PRIVATE_SETTINGS}
+def _settings_payload(svc, admin: bool = True) -> dict:
+    shown = {k: v for k, v in svc.settings().items() if admin or k not in ADMIN_SETTINGS}
     return {"settings": shown, "regions": region_choices(),
             "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup), "error": svc.vehicle_lookup_error},
             "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
@@ -166,21 +176,25 @@ def _settings_payload(svc) -> dict:
 
 @router.get("/api/settings")
 def get_settings(request: Request):
-    return _settings_payload(services(request))
+    """Everyone signed in reads settings (the app needs regions and notification choices);
+    only administrators see the webhook address, and only they change anything."""
+    return _settings_payload(services(request), role_at_least(request.state.user["role"], "admin"))
 
 
-@router.patch("/api/settings")
+@router.patch("/api/settings", dependencies=[ADMIN])
 async def patch_settings(request: Request):
     svc = services(request)
     patch = await json_body(request)
-    if "access_code" in patch:
-        raise HTTPException(400, "The access code can't be changed here. Restart with platescan-web --new-code.")
 
     def apply():
+        before = svc.settings()
         try:
-            svc.update_settings(patch)
+            after = svc.update_settings(patch)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e))
+        changed = sorted(k for k in after if before.get(k) != after.get(k))
+        if changed:  # the keys only: never a value (the webhook address can hold a token)
+            record(request, "settings_change", detail={"keys": changed})
         svc.bus.publish("settings", {})
         return _settings_payload(svc)
 
@@ -189,12 +203,12 @@ async def patch_settings(request: Request):
 
 @router.get("/api/lan")
 def lan_info(request: Request):
-    """How to reach platescan from a phone: its addresses, the access code, and a QR code of
-    the first address. Empty unless the server accepts connections from other devices."""
+    """How to reach platescan from a phone: its addresses and a QR code of the first one. Empty
+    unless the server accepts connections from other devices (who then sign in as anyone does)."""
     state = request.app.state
     lan, https = bool(getattr(state, "lan", False)), bool(getattr(state, "https", False))
     if not lan:
-        return {"lan": False, "https": https, "urls": [], "access_code": None, "qr_svg": None}
+        return {"lan": False, "https": https, "urls": [], "qr_svg": None}
     server = request.scope.get("server") or (None, None)
     port = server[1] or request.url.port or 8765  # the port this server is listening on
     addresses = security.lan_addresses()
@@ -202,13 +216,13 @@ def lan_info(request: Request):
         hosts.refresh(addresses)  # the addresses shown here are always ones the server answers at
     urls = security.lan_urls(https, port, addresses)
     qr = segno.make(urls[0]).svg_inline(scale=4, dark="#1f3b8f", light="#f2eee0") if urls else None
-    return {"lan": True, "https": https, "urls": urls,
-            "access_code": services(request).settings().get("access_code") or None, "qr_svg": qr}
+    return {"lan": True, "https": https, "urls": urls, "qr_svg": qr}
 
 
-@router.delete("/api/data")
+@router.delete("/api/data", dependencies=[ADMIN])
 def delete_data(request: Request):
     svc = services(request)
+    record(request, "delete_all", detail={"events": svc.store.search(limit=1)[1]})
     try:
         svc.store.delete_all()
     finally:
@@ -231,7 +245,7 @@ def plate_list(request: Request):
     return _list_payload(services(request).registry)
 
 
-def _replace_list(svc, data: bytes) -> dict:
+def _replace_list(svc, data: bytes, request: Request | None = None) -> dict:
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -260,20 +274,23 @@ def _replace_list(svc, data: bytes) -> dict:
     os.replace(tmp, target)
     svc.reload_registry()
     out = _list_payload(svc.registry)
+    if request is not None:
+        record(request, "list_import", detail={"plates": out["count"]})
     svc.bus.publish("list", {"count": out["count"]})
     return out
 
 
-@router.post("/api/list")
+@router.post("/api/list", dependencies=[ADMIN])
 async def replace_list(request: Request, file: UploadFile = File(...)):
     svc = services(request)
     data = await read_limited(file, 20 * 1024 * 1024)
-    return await run_in_threadpool(_replace_list, svc, data)
+    return await run_in_threadpool(_replace_list, svc, data, request)
 
 
-@router.post("/api/notify/test")
+@router.post("/api/notify/test", dependencies=[ADMIN])
 def notify_test(request: Request):
     svc = services(request)
+    record(request, "webhook_test")
     payload = {"test": True, "time": time.time()}
     web = svc.alerts.webhook.send_sync("platescan test", "If you can read this, alerts reach you.", payload) \
         if svc.alerts.webhook.enabled() else None

@@ -8,9 +8,9 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from .deps import services
+from .deps import VIEWER, services
 
-router = APIRouter()
+router = APIRouter(dependencies=[VIEWER])
 PING_S = 15.0
 POLL_S = 0.5  # how often the stream looks at the server's shutdown flag between messages
 

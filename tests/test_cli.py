@@ -52,9 +52,9 @@ def test_search_and_export(tmp_path, capsys):
     s = svc(tmp_path)
     cli.main(["scan", "--save", str(photo(tmp_path / "a.jpg"))], services=s)
     capsys.readouterr()
-    assert cli.main(["search", "AXJL*", "--since", "all"], services=s) == 0
+    assert cli.main(["search", "AXJL*", "--since", "all", "--reason", "test"], services=s) == 0
     assert "AXJL-595" in capsys.readouterr().out
-    assert cli.main(["export", "--format", "jsonl"], services=s) == 0
+    assert cli.main(["export", "--format", "jsonl", "--reason", "test"], services=s) == 0
     assert json.loads(capsys.readouterr().out.splitlines()[0])["plate"] == "AXJL595"
 
 
@@ -115,13 +115,13 @@ def test_export_missing_directory_reports_error(tmp_path, capsys):
     # Finding 4: -o into a directory that doesn't exist must not raise; it's a clean error.
     s = svc(tmp_path)
     bad = tmp_path / "nope" / "out.csv"
-    assert cli.main(["export", "-o", str(bad)], services=s) == 1
+    assert cli.main(["export", "-o", str(bad), "--reason", "test"], services=s) == 1
     assert "nope" in capsys.readouterr().err
 
 
 def test_search_unknown_camera_is_a_usage_error(tmp_path, capsys):
     s = svc(tmp_path)
-    assert cli.main(["search", "AXJL*", "--camera", "Nope"], services=s) == 2
+    assert cli.main(["search", "AXJL*", "--camera", "Nope", "--reason", "test"], services=s) == 2
     err = capsys.readouterr().err
     assert "Nope" in err and "known cameras" in err
 
@@ -144,7 +144,7 @@ def test_export_csv_neutralises_formulas_like_the_web_export(tmp_path, capsys):
     for note in ("=1+2", "@SUM(A1)", "-2+3", "plain"):
         eid = s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=time.time())
         s.store.update_event(eid, note=note)
-    assert cli.main(["export", "--since", "all"], services=s) == 0
+    assert cli.main(["export", "--since", "all", "--reason", "test"], services=s) == 0
     rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
     assert sorted(r["note"] for r in rows) == sorted(["'=1+2", "'@SUM(A1)", "'-2+3", "plain"])
     assert rows[0]["plate"] == "AXJL595" and rows[0]["camera_id"] == ""       # None is blank, as before
@@ -167,3 +167,66 @@ def test_plate_status_never_mentions_simulated_records():
     assert cli._status_from_match(Match(made_up, "exact", "ABC1234", 0)) == "on list"
     assert cli._status_from_match(Match(listed, "exact", "AXJL595", 0)) == "id 00440  special code 84CRO"
     assert cli._status_from_match(None) == "not on list"
+
+
+# -- ship readiness: accounts and the audit log -----------------------------------------------
+
+def test_search_and_export_need_a_reason_and_are_audited(tmp_path, capsys, monkeypatch):
+    import getpass
+    monkeypatch.setattr(getpass, "getuser", lambda: "kim")
+    s = svc(tmp_path)
+    assert cli.main(["search", "AXJL*"], services=s) == 2
+    assert cli.main(["export"], services=s) == 2
+    assert "--reason" in capsys.readouterr().err
+    assert cli.main(["search", "AXJL*", "--since", "all", "--reason", "Case 7"], services=s) == 0
+    assert cli.main(["export", "--format", "jsonl", "--reason", "Annual report"], services=s) == 0
+    rows = list(reversed(s.store.audit_rows()[0]))
+    assert [(r["action"], r["username"], r["role"], r["purpose"]) for r in rows] == [
+        ("search", "cli:kim", "cli", "Case 7"), ("export", "cli:kim", "cli", "Annual report")]
+    assert rows[0]["query"] == "AXJL*" and json.loads(rows[1]["detail"])["reason"] == "Annual report"
+    assert s.audit.verify()["ok"]
+
+
+def test_users_commands(tmp_path, capsys, monkeypatch):
+    import io
+    import getpass
+    monkeypatch.setattr(getpass, "getuser", lambda: "kim")
+    s = svc(tmp_path)
+    assert cli.main(["users", "list"], services=s) == 0
+    assert "No users yet" in capsys.readouterr().out
+    monkeypatch.setattr("sys.stdin", io.StringIO("a very long password\n"))
+    assert cli.main(["users", "add", "boss", "--role", "admin", "--password-stdin"], services=s) == 0
+    assert s.accounts.authenticate("boss", "a very long password")["role"] == "admin"
+    answers = iter(["another long password", "another long password"])
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": next(answers))
+    assert cli.main(["users", "add", "sam"], services=s) == 0                     # viewer by default
+    assert s.store.get_user(username="sam")["role"] == "viewer"
+    monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
+    assert cli.main(["users", "add", "kim", "--password-stdin"], services=s) == 1
+    assert "12 characters" in capsys.readouterr().err
+    assert cli.main(["users", "set-role", "sam", "operator"], services=s) == 0
+    assert cli.main(["users", "set-role", "boss", "viewer"], services=s) == 1     # the last administrator
+    assert "at least one active administrator" in capsys.readouterr().err
+    token = s.accounts.start_session(s.store.get_user(username="sam"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("a brand new password\n"))
+    assert cli.main(["users", "reset-password", "sam", "--password-stdin"], services=s) == 0
+    assert s.accounts.session_user(token) is None                                 # signed out
+    assert s.accounts.authenticate("sam", "a brand new password")
+    assert cli.main(["users", "disable", "sam"], services=s) == 0
+    assert s.accounts.authenticate("sam", "a brand new password") is None
+    assert cli.main(["users", "enable", "sam"], services=s) == 0
+    assert cli.main(["users", "disable", "nobody"], services=s) == 1
+    capsys.readouterr()
+    assert cli.main(["users", "list"], services=s) == 0
+    out = capsys.readouterr().out
+    assert "boss  admin  active" in out and "sam  operator  active" in out
+    acts = [(r["action"], r["username"]) for r in reversed(s.store.audit_rows()[0])]
+    assert acts[0] == ("user_add", "cli:kim") and len(acts) == 6 and s.audit.verify()["ok"]
+
+
+def test_users_without_services_opens_only_the_database(tmp_path, monkeypatch, capsys):
+    import platescan.services as services_mod
+    monkeypatch.setattr(services_mod, "Paths", lambda: Paths(tmp_path))
+    monkeypatch.setattr(services_mod, "default_services", lambda *a, **k: (_ for _ in ()).throw(AssertionError("models")))
+    assert cli.main(["users", "list"]) == 0
+    assert (tmp_path / "platescan.db").exists()

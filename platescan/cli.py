@@ -1,5 +1,8 @@
-"""`platescan scan|search|export|web`: the CLI over the same Services (pipeline + history)
+"""`platescan scan|search|export|users|web`: the CLI over the same Services (pipeline + history)
 the web app uses.
+
+The CLI reads the database directly, so it is as trusted as whoever can open the data folder:
+search and export still ask for a reason and are written to the audit log as `cli:<OS user>`.
 
 `--help` must stay instant, so Services is only ever built (via `default_services()`) once
 argument parsing has succeeded and a command that actually needs it is about to run.
@@ -8,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import getpass
 import json
 import sys
 import tempfile
@@ -17,12 +21,13 @@ from pathlib import Path
 import cv2
 
 from . import videojobs
+from .accounts import ROLES
 from .cameras import VisitRecorder
 from .store import Store, csv_cell
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}  # what OpenCV decodes (not HEIC)
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
-SUBCOMMANDS = ("scan", "search", "export", "web")
+SUBCOMMANDS = ("scan", "search", "export", "users", "web")
 SINCE_CHOICES = ("24h", "7d", "30d", "all")
 _SINCE_SECONDS = {"24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
 CSV_FIELDS = ["file", "plate", "display", "confidence", "listed", "vehicle", "region", "video_ts", "status"]
@@ -55,11 +60,29 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--camera", help="filter to one camera by name")
     p_search.add_argument("--lookalike", action="store_true", help="also match visually similar characters")
     p_search.add_argument("--limit", type=int, default=50)
+    p_search.add_argument("--reason", required=True, help="why you are searching (written to the audit log)")
 
     p_export = sub.add_parser("export", help="export plate history")
+    p_export.add_argument("--reason", required=True, help="why you are exporting (written to the audit log)")
     p_export.add_argument("--since", choices=SINCE_CHOICES, default="7d")
     p_export.add_argument("--format", choices=("csv", "jsonl"), default="csv")
     p_export.add_argument("-o", "--output", metavar="FILE", help="write to this file (default: stdout)")
+
+    p_users = sub.add_parser("users", help="manage who can sign in to the web app")
+    usub = p_users.add_subparsers(dest="users_command", required=True)
+    u_add = usub.add_parser("add", help="add a user")
+    u_add.add_argument("username")
+    u_add.add_argument("--role", choices=ROLES, default="viewer", help="what they may do (default: viewer)")
+    u_add.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
+    usub.add_parser("list", help="list users")
+    u_role = usub.add_parser("set-role", help="change a user's role (signs them out)")
+    u_role.add_argument("username")
+    u_role.add_argument("role", choices=ROLES)
+    u_reset = usub.add_parser("reset-password", help="set a new password (signs them out)")
+    u_reset.add_argument("username")
+    u_reset.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
+    for name, what in (("disable", "stop a user signing in (signs them out)"), ("enable", "let a disabled user sign in again")):
+        usub.add_parser(name, help=what).add_argument("username")
 
     # Real dispatch for "web" happens before argparse ever sees it (it hands its own flags
     # straight to platescan.server:main); this pseudo-subparser exists only so --help lists it.
@@ -261,8 +284,10 @@ def _cmd_search(args, svc) -> int:
             known = ", ".join(sorted(c["name"] for c in cameras)) or "(none configured)"
             print(f"no camera named {args.camera!r}; known cameras: {known}", file=sys.stderr)
             return 2
-    items, _total = svc.store.search(q=args.pattern, lookalike=args.lookalike,
-                                     since=_since_seconds(args.since), camera_id=camera_id, limit=args.limit)
+    items, total = svc.store.search(q=args.pattern, lookalike=args.lookalike,
+                                    since=_since_seconds(args.since), camera_id=camera_id, limit=args.limit)
+    filters = {k: v for k, v in (("since", args.since), ("camera", args.camera), ("lookalike", args.lookalike)) if v}
+    _audit(svc, "search", query=args.pattern, purpose=args.reason, detail={"filters": filters, "results": total})
     for e in items:
         print(_search_line(e))
     return 0
@@ -270,8 +295,22 @@ def _cmd_search(args, svc) -> int:
 
 # -- export ---------------------------------------------------------------------------------
 
+def cli_user() -> str:
+    """How the audit log names someone using the CLI: their macOS account."""
+    try:
+        return f"cli:{getpass.getuser()}"
+    except Exception:  # no login name (some service accounts): still say it was the CLI
+        return "cli:unknown"
+
+
+def _audit(svc, action: str, **fields) -> None:
+    svc.audit.write(action, cli_user(), role="cli", **fields)
+
+
 def _cmd_export(args, svc) -> int:
     items, _total = svc.store.search(since=_since_seconds(args.since), limit=1_000_000)
+    _audit(svc, "export", target=f"cli {args.format}", purpose=args.reason,
+           detail={"reason": args.reason, "rows": len(items), "filters": {"since": args.since}})
     f = None
     if args.output:
         try:
@@ -293,6 +332,80 @@ def _cmd_export(args, svc) -> int:
         if f is not None:
             f.close()
     return 0
+
+
+# -- users ---------------------------------------------------------------------------------
+
+def _read_password(args) -> str | None:
+    if args.password_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    first = getpass.getpass("Password (at least 12 characters): ")
+    if getpass.getpass("Password again: ") != first:
+        print("The two passwords are not the same.", file=sys.stderr)
+        return None
+    return first
+
+
+def _cmd_users(args, svc) -> int:
+    accounts, store = svc.accounts, svc.store
+    cmd = args.users_command
+    if cmd == "list":
+        users = store.list_users()
+        if not users:
+            print("No users yet. Add the first administrator with: platescan users add NAME --role admin")
+        for u in users:
+            last = time.strftime("%Y-%m-%d %H:%M", time.localtime(u["last_login"])) if u["last_login"] else "never"
+            print(f"{u['username']}  {u['role']}  {'active' if u['active'] else 'disabled'}  last sign-in {last}")
+        return 0
+    if cmd == "add":
+        password = _read_password(args)
+        if password is None:
+            return 1
+        try:
+            u = accounts.add_user(args.username, password, args.role)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+        _audit(svc, "user_add", target=u["username"], detail={"role": u["role"]})
+        print(f"Added {u['username']} ({u['role']}).")
+        return 0
+    u = store.get_user(username=args.username)
+    if u is None:
+        print(f"There is no user called {args.username!r}. See them with: platescan users list", file=sys.stderr)
+        return 1
+    try:
+        if cmd == "set-role":
+            accounts.update_user(u["id"], role=args.role)
+            detail, done = {"role": args.role}, f"{u['username']} is now {args.role}."
+        elif cmd == "reset-password":
+            password = _read_password(args)
+            if password is None:
+                return 1
+            accounts.update_user(u["id"], password=password, must_change=False)
+            detail, done = {"password": "reset"}, f"New password set for {u['username']}."
+        else:
+            active = cmd == "enable"
+            accounts.update_user(u["id"], active=active)
+            detail, done = {"active": active}, f"{u['username']} is {'active' if active else 'disabled'}."
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    _audit(svc, "user_change", target=u["username"], detail=detail)
+    print(done)
+    return 0
+
+
+def _account_services():
+    """Just the database, for `platescan users`: no models are loaded."""
+    from types import SimpleNamespace
+
+    from .accounts import Accounts
+    from .audit import AuditLog
+    from .services import Paths
+
+    paths = Paths()
+    store = Store(paths.db, paths.media)
+    return SimpleNamespace(store=store, accounts=Accounts(store), audit=AuditLog(store), stop=store.close)
 
 
 # -- web ---------------------------------------------------------------------------------
@@ -331,7 +444,9 @@ def main(argv: list[str] | None = None, services=None) -> int:
         return 2
 
     owns_services = services is None
-    if owns_services:
+    if owns_services and args.command == "users":
+        services = _account_services()
+    elif owns_services:
         from .services import default_services
         services = default_services()
     try:
@@ -339,6 +454,8 @@ def main(argv: list[str] | None = None, services=None) -> int:
             return _cmd_scan(args, services)
         if args.command == "search":
             return _cmd_search(args, services)
+        if args.command == "users":
+            return _cmd_users(args, services)
         return _cmd_export(args, services)
     finally:
         if owns_services:
