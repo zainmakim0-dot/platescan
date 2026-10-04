@@ -52,7 +52,7 @@ Overviews: [NCSL statute table](https://www.ncsl.org/technology-and-communicatio
 | New Hampshire (RSA 261:75-b) | Near-total ban; limited uses purge within 3 minutes | blocked |
 | Maine (29-A § 2117-A) | Private use not authorised (government: 21-day retention) | blocked |
 | Vermont (23 V.S.A. § 1607) | Law enforcement / government only | blocked |
-| Arkansas (Ark. Code § 12-12-1801 et seq.) | Banned except parking enforcement, controlling access to secured areas, and safety on private property; retention cap; no sale or trade. **⚠ verify** retention figure (NCSL reports 60 days private / 150 days government) | restricted |
+| Arkansas (Ark. Code § 12-12-1801 et seq.) | Banned except parking enforcement, controlling access to secured areas, and safety on private property; captured data may not be kept more than 150 days (§ 12-12-1805), and Act 668 (2025) added a separate 60-day limit with an exception for active investigations; no sale, sharing or transfer. platescan treats 60 days as the cap. **⚠ verify** which limit applies to a given private use with counsel. [NCSL](https://www.ncsl.org/technology-and-communication/automated-license-plate-readers-state-statutes), [Ark. rules](https://www.law.cornell.edu/regulations/arkansas/130-01-24-Ark-Code-R-002) | restricted |
 | Nebraska | Private use limited to parking and access control; government gets private data only with a warrant | restricted |
 | Montana | Private use limited to parking and access control | restricted |
 | Utah (Code § 41-6a-2001 et seq.) | Government may obtain private ALPR data only with a warrant and only if the private system keeps it 30 days or less | retention guidance ≤ 30 days |
