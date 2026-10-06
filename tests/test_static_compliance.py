@@ -77,3 +77,33 @@ def test_camera_health_messages_are_handled():
     assert "'camera.offline'" in app and "'camera.online'" in app
     assert "bus.on('camera.offline'" in app and "bus.on('camera.online'" in app
     assert "camera.offline" in _src("views/cameras.js")
+
+
+# ---- slice 2: legal holds and requests from a plate's owner -------------------------
+
+def test_reasons_go_through_the_one_reason_dialog():
+    ui = _src("ui.js")
+    assert re.search(r"export function askReason\(", ui)
+    assert "return askReason({" in ui  # exportWithReason is built on it
+    plate = _src("views/plate.js")
+    assert plate.count("askReason({") >= 2  # the hold and the deletion request
+    assert "hold: on, reason" in plate
+
+
+def test_plate_page_offers_holds_and_owner_requests():
+    plate = _src("views/plate.js")
+    assert "/export.zip" in plate and "exportWithReason(" in plate
+    assert "send('DELETE', url(`/api/plates/" in plate and "held_back" in plate
+    assert "Export everything for this plate" in plate
+    assert "Delete every sighting of this plate" in plate
+    assert "disabled: Boolean(ev.hold)" in plate
+    assert "release the hold before deleting" in plate
+    assert "holdBadge(ev)" in plate and "holdBadge(ev)" in _src("views/plates.js")
+    assert "On legal hold" in _src("ui.js")
+
+
+def test_plates_list_filters_by_hold():
+    plates = _src("views/plates.js")
+    assert "hold: s.hold ? 1 : undefined" in plates
+    assert "u.set('hold', '1')" in plates
+    assert "'On hold'" in plates

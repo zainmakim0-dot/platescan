@@ -462,3 +462,9 @@
 .pd-alert-label .icon { flex: none; width: 16px; height: 16px; color: var(--red-text); }
 .pd-alert.is-answered .pd-alert-label { font-weight: 500; color: var(--text-2); }
 .pd-alert.is-answered .pd-alert-label .icon { color: var(--text-2); }
+
+/* requests from a plate's owner (administrators): export everything, delete every sighting */
+.v-plate .pd-requests { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 16px 20px; }
+.v-plate .pd-requests h2 { font-size: 17px; }
+.v-plate .pd-requests .hint { margin: 2px 0 0; }
+.pd-held-note { margin: 0; color: var(--text-2); font-size: 13px; letter-spacing: 0; }

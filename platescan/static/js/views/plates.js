@@ -15,7 +15,7 @@ import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import { isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  alertBadge, coalesce, debounce, emptyState, errMessage, exportWithReason, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
+  alertBadge, coalesce, holdBadge, debounce, emptyState, errMessage, exportWithReason, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
   plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
 } from '../ui.js';
 
@@ -76,6 +76,7 @@ function readState(query) {
     range, from, to, source, camera,
     listed: truthy(listed) ? '1' : falsy(listed) ? '0' : '',
     alerts: truthy(query.get('alerts_only')),
+    hold: truthy(query.get('hold')),
     page, limit,
   };
 }
@@ -93,6 +94,7 @@ function toQuery(s) {
   if (s.camera) u.set('camera_id', s.camera);
   if (s.listed) u.set('listed', s.listed);
   if (s.alerts) u.set('alerts_only', '1');
+  if (s.hold) u.set('hold', '1');
   if (s.limit !== PAGE_SIZE) u.set('limit', String(s.limit));
   if (s.page > 1) u.set('page', String(s.page));
   return u.toString();
@@ -133,10 +135,11 @@ function apiFilters(s) {
     camera_id: s.camera && CAMERA_SOURCES.has(s.source) ? s.camera : undefined,
     listed: s.listed || undefined,
     alerts_only: s.alerts ? 1 : undefined,
+    hold: s.hold ? 1 : undefined,
   };
 }
 
-const filtersActive = s => Boolean(s.q || s.range !== 'all' || s.source || s.camera || s.listed || s.alerts);
+const filtersActive = s => Boolean(s.q || s.range !== 'all' || s.source || s.camera || s.listed || s.alerts || s.hold);
 
 // ---- row parts ------------------------------------------------------------------------
 
@@ -207,6 +210,7 @@ export function mount(root, params) {
   const cameraField = h('label', { class: 'pl-mini' }, h('span', null, 'Camera'), cameraSel);
   const listSel = h('select', { value: state.listed }, LISTS.map(([v, l]) => h('option', { value: v }, l)));
   const alertsOnly = h('input', { type: 'checkbox', role: 'switch', checked: state.alerts });
+  const holdOnly = h('input', { type: 'checkbox', role: 'switch', checked: state.hold });
   // On phones the filters below the search fold away behind this button.
   const moreLabel = h('span', null, 'Filters');
   const moreBtn = h('button', {
@@ -228,7 +232,8 @@ export function mount(root, params) {
       h('label', { class: 'pl-mini' }, h('span', null, 'Source'), sourceSel),
       cameraField,
       h('label', { class: 'pl-mini' }, h('span', null, 'List'), listSel),
-      h('label', { class: 'switch pl-alerts' }, alertsOnly, h('span', null, 'Only alerts'))));
+      h('label', { class: 'switch pl-alerts' }, alertsOnly, h('span', null, 'Only alerts')),
+      h('label', { class: 'switch pl-alerts' }, holdOnly, h('span', null, 'On hold'))));
   const filters = h('section', { class: 'pl-filters', role: 'search', 'aria-label': 'Filter sightings', 'data-reveal': '' },
     h('div', { class: 'pl-search' },
       h('div', { class: 'field pl-q' },
@@ -302,12 +307,13 @@ export function mount(root, params) {
     sourceSel.value = state.source;
     listSel.value = state.listed;
     alertsOnly.checked = state.alerts;
+    holdOnly.checked = state.hold;
     fillCameras();
     countFilters();
   }
 
   function countFilters() {
-    const n = [state.range !== 'all', state.source, state.camera, state.listed, state.alerts].filter(Boolean).length;
+    const n = [state.range !== 'all', state.source, state.camera, state.listed, state.alerts, state.hold].filter(Boolean).length;
     moreLabel.textContent = n ? `Filters (${n} on)` : 'Filters';
   }
 
@@ -363,6 +369,7 @@ export function mount(root, params) {
   cameraSel.addEventListener('change', () => update({ camera: cameraSel.value }));
   listSel.addEventListener('change', () => update({ listed: listSel.value }));
   alertsOnly.addEventListener('change', () => update({ alerts: alertsOnly.checked }));
+  holdOnly.addEventListener('change', () => update({ hold: holdOnly.checked }));
 
   function clearFilters() {
     state = { ...readState(new URLSearchParams()), limit: state.limit };
@@ -401,7 +408,7 @@ export function mount(root, params) {
       h('td', { class: 'num' }, hasDwell(ev) ? fmtDuration(ev.dwell) : none('Not measured for photos')),
       h('td', null, vehicleNode({ type: ev.vehicle_type, color: ev.vehicle_color, rgb: ev.vehicle_rgb })),
       h('td', null, h('span', { class: 'badges' },
-        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alert)),
+        listBadge(ev.match_kind, display, ev.corrected ? null : ev.read), alert, holdBadge(ev))),
       h('td', { class: 'num c-conf' }, confNode(ev.confidence)));
   }
 

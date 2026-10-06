@@ -8,12 +8,12 @@
 // fade up once. A sighting that arrives live fades in and its row tints once.
 // Nothing waits for the camera names: the page renders at once with "Camera 2" and the names
 // are written into those places when they come.
-import { get, send } from '../api.js';
+import { get, send, url } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
+  DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, askReason, exportWithReason, holdBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
   isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
   outcomeChoice, outcomeLine, verifyNotice, watchPlate, whereOf,
 } from '../ui.js';
@@ -78,7 +78,7 @@ export function mount(root, params) {
   let loadCtl = null; // the summary request in flight: a newer one, or leaving, aborts it
   const life = new AbortController();
   const offs = [];
-  const ids = { timeline: uid('plate-timeline') };
+  const ids = { timeline: uid('plate-timeline'), requests: uid('plate-requests') };
   let painted = false; // the entrance has played (it plays once, on the first answer)
   let shownIds = null; // the sightings the last render showed: new ones arrive with motion
   let visitsShown = null;
@@ -205,6 +205,74 @@ export function mount(root, params) {
         },
       ],
     });
+  }
+
+  /** A legal hold (administrators): asks why, as the audit log keeps the reason. */
+  function setHold(ev, on) {
+    askReason({
+      title: on ? 'Put this sighting on legal hold?' : 'Release the legal hold?',
+      intro: on
+        ? 'A held sighting is kept past the retention period, the storage cap and deletion requests, and cannot be deleted until the hold is released.'
+        : 'Once released, this sighting is deleted by the retention period like any other, and it can be deleted by hand.',
+      question: on ? 'Why is it on hold?' : 'Why release it?',
+      placeholder: on ? 'Like: Insurance claim 4471' : 'Like: Claim closed',
+      action: { label: on ? 'Put on hold' : 'Release hold', icon: 'hold', failed: [on ? 'The hold' : 'Releasing the hold', 'work'] },
+      onClose: refocus(`hold-${ev.id}`),
+      fn: async reason => {
+        await send('PATCH', `/api/events/${ev.id}`, { hold: on, reason });
+        toast(on ? 'Sighting on legal hold' : 'Legal hold released', { kind: 'ok' });
+        reload(`hold-${ev.id}`);
+      },
+    });
+  }
+
+  /** A request from the plate's owner (administrators): everything about it, as a zip. */
+  function exportPlate() {
+    const display = (summary && summary.display) || key;
+    exportWithReason({
+      href: `/api/plates/${encodeURIComponent(key)}/export.zip`, file: `platescan-${key}.zip`,
+      what: `everything about ${display}`,
+      intro: 'For an access request: every sighting of this exact plate still kept, with its photos and alerts, in one zip file.',
+    });
+  }
+
+  /** A deletion request: every sighting not on legal hold goes, with its photos and alerts. */
+  function deletePlate() {
+    const display = (summary && summary.display) || key;
+    const events = (summary && summary.events) || [];
+    const held = events.filter(ev => ev.hold).length;
+    const n = events.length - held;
+    const many = k => (k === 1 ? '1 sighting' : `${k.toLocaleString()} sightings`);
+    askReason({
+      title: `Delete every sighting of ${display}?`,
+      intro: [
+        h('p', null, `${many(n)} of ${display}, with ${n === 1 ? 'its' : 'their'} photos and alerts, will be deleted. This cannot be undone.`),
+        held ? h('p', null, `${many(held)} on legal hold ${held === 1 ? 'stays' : 'stay'} until the hold is released.`) : null,
+      ],
+      question: 'Why are you deleting this?',
+      placeholder: 'Like: Deletion request from the owner, 2026-10-06',
+      action: { label: `Delete ${many(n)}`, kind: 'primary danger', icon: 'trash', failed: ['Deleting the sightings', 'work'] },
+      onClose: refocus('delete-plate'),
+      fn: async reason => {
+        const r = await send('DELETE', url(`/api/plates/${encodeURIComponent(key)}`, { reason }));
+        const kept = Number(r && r.held_back) || 0;
+        toast(`Deleted ${many(Number(r && r.deleted) || 0)}.${kept ? ` ${many(kept)} on legal hold kept.` : ''}`, { kind: 'ok' });
+        reload(kept ? 'timeline' : 'watch');
+      },
+    });
+  }
+
+  function requestsNode(s) {
+    if (!isAdmin() || !(s.events || []).length) return null;
+    return h('section', { class: 'panel pd-requests', 'aria-labelledby': ids.requests },
+      h('div', null,
+        h('h2', { id: ids.requests }, 'Requests about this plate'),
+        h('p', { class: 'hint' }, 'When the owner of this plate asks for their data, or asks for it to be deleted.')),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'btn sm', 'data-key': 'export-plate', onClick: exportPlate },
+          icon('download'), 'Export everything for this plate'),
+        h('button', { type: 'button', class: 'btn sm danger', 'data-key': 'delete-plate', onClick: deletePlate },
+          icon('trash'), 'Delete every sighting of this plate')));
   }
 
   async function stopWatching(rule) {
@@ -436,7 +504,7 @@ export function mount(root, params) {
             display: ev.display || ev.plate, read: ev.read, chars: ev.chars, match: ev.match_kind, corrected: ev.corrected,
             size: 'sm',
           }),
-          listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read), alert),
+          listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read), alert, holdBadge(ev)),
         alertsNode(ev),
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
@@ -445,8 +513,16 @@ export function mount(root, params) {
         canOperate() ? h('div', { class: 'actions pd-actions' },
           h('button', { type: 'button', class: 'btn sm', 'data-key': `correct-${ev.id}`, onClick: () => correct(ev) }, icon('edit'), 'Correct read'),
           h('button', { type: 'button', class: 'btn sm', 'data-key': `note-${ev.id}`, onClick: () => editNote(ev) }, ev.note ? 'Edit note' : 'Add note'),
-          isAdmin() ? h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete') : null)
-          : null));
+          isAdmin() ? h('button', {
+            type: 'button', class: 'btn sm', 'data-key': `hold-${ev.id}`, onClick: () => setHold(ev, !ev.hold),
+          }, icon('hold'), ev.hold ? 'Release hold' : 'Legal hold') : null,
+          // A held sighting cannot be deleted: the button stays, disabled, with the reason.
+          isAdmin() ? h('button', {
+            type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev), disabled: Boolean(ev.hold),
+            'aria-describedby': ev.hold ? `held-${ev.id}` : null,
+          }, icon('trash'), 'Delete') : null)
+          : null,
+        isAdmin() && ev.hold ? h('p', { class: 'pd-held-note', id: `held-${ev.id}` }, 'On legal hold: release the hold before deleting.') : null));
   }
 
   /** The alerts this sighting raised: open ones carry the unverified-read notice beside the
@@ -534,7 +610,8 @@ export function mount(root, params) {
     view.replaceChildren(
       h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, chip, status), facts.node),
       about,
-      timeline);
+      timeline,
+      requestsNode(s));
     if (keep) {
       const target = view.querySelector(`[data-key="${CSS.escape(keep)}"]`) || view.querySelector('[data-key="timeline"]');
       if (target) target.focus({ preventScroll: true });

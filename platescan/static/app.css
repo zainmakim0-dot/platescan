@@ -1104,7 +1104,7 @@ a.row:focus-visible { outline-offset: -2px; }
 .badge.neutral { --tone: var(--text-3); --tone-text: var(--text-2); background: var(--surface); }
 .badge.neutral::before { background: var(--text-3); }
 /* a sighting's alert badge (ui.js alertBadge), and a row of badges that wraps */
-.alert-badge .icon { width: 13px; height: 13px; }
+.alert-badge .icon, .hold-badge .icon { width: 13px; height: 13px; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
 /* the off-screen field copyText() selects when the async clipboard is not allowed */
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }

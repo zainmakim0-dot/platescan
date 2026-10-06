@@ -328,6 +328,14 @@ export function outcomeLine(a = {}) {
     who || when ? h('span', { class: 'outcome-who' }, [who, when].filter(Boolean).join(', ')) : null);
 }
 
+/** "On legal hold": a sighting kept by retention, the storage cap and deletion requests
+ *  until an administrator releases it. null when not held. */
+export function holdBadge(ev) {
+  if (!ev || !ev.hold) return null;
+  return h('span', { class: 'badge blue hold-badge', title: 'Kept until an administrator releases the hold' },
+    icon('hold'), 'On legal hold');
+}
+
 /** The list status as a badge, from the list match kind: "On your list" (exact), "Matched
  *  to <display>" (a lookalike or near match to a listed plate; its title says what was
  *  read), or "Not on your list". `read` is what the reader saw; pass null for a plate a
@@ -742,39 +750,60 @@ export function toast(message, { kind = 'info', action, timeout = 5000 } = {}) {
 
 export const MAX_REASON = 200;
 
-/** Every export asks why first: the reason goes in the audit log with the export. Then the
- *  browser downloads `href` (which may carry filters) with ?reason=. `what` names the file
- *  for the title ("history as CSV"). */
-export function exportWithReason({ href, file, what }) {
+/** The shared reason dialog: anything the audit log records with a reason (a download, a
+ *  legal hold, a deletion request) asks for it here first. `intro` (text or nodes) goes above
+ *  the field; fn(reason, ctx) runs with the cleaned reason and may throw to keep the dialog
+ *  open with the error (or return false). Returns the dialog. */
+export function askReason({
+  title, intro, question = 'Why?', placeholder = 'Like: Police request 2026-118',
+  hint = 'The audit log records this with your name and this reason.', action = {}, fn, onClose,
+} = {}) {
   const id = uid('reason');
   const hintId = uid('reason-hint');
   const input = h('input', {
-    id, type: 'text', maxlength: MAX_REASON, autocomplete: 'off', 'aria-describedby': hintId,
-    placeholder: 'Like: Police request 2026-118',
+    id, type: 'text', maxlength: MAX_REASON, autocomplete: 'off', 'aria-describedby': hintId, placeholder,
   });
-  dialog({
-    title: `Download ${what}`,
+  return dialog({
+    title,
+    onClose,
     body: [
-      h('div', { class: 'field' }, h('label', { for: id }, 'Why are you downloading this?'), input,
-        h('p', { class: 'hint', id: hintId }, 'The audit log records every download with your name and this reason.')),
+      intro ? (intro instanceof Node || Array.isArray(intro) ? intro : h('p', null, intro)) : null,
+      h('div', { class: 'field' }, h('label', { for: id }, question), input,
+        h('p', { class: 'hint', id: hintId }, hint)),
     ],
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
-        label: 'Download', kind: 'primary', icon: 'download',
-        fn: () => {
-          const reason = input.value.replace(/\s+/g, ' ').trim();
-          if (!reason) { input.focus(); throw new Error('Say why you are downloading this.'); }
-          const u = new URL(href, location.href);
-          u.searchParams.set('reason', reason.slice(0, MAX_REASON));
-          const a = h('a', { href: u.pathname + u.search, download: file || '', hidden: true });
-          document.body.append(a);
-          a.click();
-          a.remove();
-          toast(`Downloading ${what}`, { kind: 'ok' });
+        label: action.label || 'Continue', kind: action.kind || 'primary', icon: action.icon, failed: action.failed,
+        fn: ctx => {
+          const reason = input.value.replace(/\s+/g, ' ').trim().slice(0, MAX_REASON);
+          if (!reason) { input.focus(); throw new Error('Say why first: the audit log keeps the reason.'); }
+          return fn(reason, ctx);
         },
       },
     ],
+  });
+}
+
+/** Every export asks why first: the reason goes in the audit log with the export. Then the
+ *  browser downloads `href` (which may carry filters) with ?reason=. `what` names the file
+ *  for the title ("history as CSV"). */
+export function exportWithReason({ href, file, what, intro }) {
+  return askReason({
+    title: `Download ${what}`,
+    intro,
+    question: 'Why are you downloading this?',
+    hint: 'The audit log records every download with your name and this reason.',
+    action: { label: 'Download', icon: 'download' },
+    fn: reason => {
+      const u = new URL(href, location.href);
+      u.searchParams.set('reason', reason);
+      const a = h('a', { href: u.pathname + u.search, download: file || '', hidden: true });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      toast(`Downloading ${what}`, { kind: 'ok' });
+    },
   });
 }
 
