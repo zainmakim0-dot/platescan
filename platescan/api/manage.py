@@ -301,7 +301,7 @@ def notify_test(request: Request):
     svc = services(request)
     record(request, "webhook_test")
     payload = {"test": True, "time": time.time()}
-    web = svc.alerts.webhook.send_sync("platescan test", "If you can read this, alerts reach you.", payload) \
+    web = svc.alerts.webhook.test_sync("platescan test", "If you can read this, alerts reach you.", payload) \
         if svc.alerts.webhook.enabled() else None
     mac = False
     for n in svc.alerts.notifiers:

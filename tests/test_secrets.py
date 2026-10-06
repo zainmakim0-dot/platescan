@@ -111,3 +111,27 @@ def test_watcher_state_and_open_errors_never_hold_the_password():
     w = Watcher(SECRET, R(), name="Gate")
     w.error = "frame failed"
     assert w.state()["source"] == MASKED
+
+
+@pytest.mark.parametrize("behaviour,ok,message", [
+    ("refused", False, "Couldn't connect."),
+    ("timeout", False, "Timed out."),
+    (404, False, "The webhook answered HTTP 404."),
+    (503, False, "The webhook answered HTTP 503."),
+    (200, True, "The webhook answered HTTP 200."),
+])
+def test_notify_test_says_what_happened_in_plain_words(admin, svc, behaviour, ok, message):
+    import httpx
+
+    def handler(request):
+        if behaviour == "refused":
+            raise httpx.ConnectError("[Errno 61] Connection refused to 10.1.2.3:443 T0KEN", request=request)
+        if behaviour == "timeout":
+            raise httpx.ReadTimeout("timed out reading hooks.example/T0KEN", request=request)
+        return httpx.Response(behaviour)
+
+    svc.update_settings({"webhook_url": "https://hooks.example/T0KEN"})
+    svc.alerts.webhook._client = httpx.Client(transport=httpx.MockTransport(handler))
+    r = admin.post("/api/notify/test")
+    assert r.status_code == 200 and r.json()["webhook"] == [ok, message]
+    assert "T0KEN" not in r.text and "10.1.2.3" not in r.text

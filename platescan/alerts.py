@@ -112,6 +112,21 @@ class WebhookNotifier:
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             return False, _redact(str(e), url) or type(e).__name__
 
+    def test_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
+        """send_sync for a person pressing "Send a test": (ok, a plain sentence). Never the
+        exception's text, which can name hosts, addresses and parts of the URL."""
+        url = self.settings().get("webhook_url", "")
+        if not valid_webhook(url):
+            return False, "The webhook address must start with http:// or https://."
+        try:
+            r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
+                                  headers={"Content-Type": "application/json"})
+        except httpx.TimeoutException:
+            return False, "Timed out."
+        except (httpx.HTTPError, httpx.InvalidURL):
+            return False, "Couldn't connect."
+        return r.status_code < 400, f"The webhook answered HTTP {r.status_code}."
+
     def send(self, title: str, body: str, payload: dict) -> None:
         def run():
             ok, detail = self.send_sync(title, body, payload)
