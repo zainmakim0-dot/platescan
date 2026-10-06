@@ -34,6 +34,12 @@ NEW_CODE_GONE = ("platescan: --new-code is gone: everyone now signs in with thei
 QUIET_LOGGERS = ("httpx", "httpcore")
 NO_FRAMES = "frame-ancestors 'none'"
 THREAD_LIMIT = 200  # anyio's worker threads for sync routes and run_in_threadpool
+LAN_NEEDS_HTTPS = ("--host {host} lets other devices connect, so platescan needs HTTPS: add --https "
+                   "(a self-signed certificate) or --cert PATH --key PATH (your own). To serve plain HTTP "
+                   "on your network anyway, add --insecure-http: passwords and plates then cross it unencrypted.")
+INSECURE_HTTP_WARNING = ("platescan: WARNING: serving plain HTTP on your network (--insecure-http). Passwords, "
+                         "session cookies and plate photos cross it unencrypted.")
+CERT_KEY_TOGETHER = "--cert and --key go together: give both, or neither"
 
 
 def _host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
@@ -326,6 +332,10 @@ def main() -> None:
     ap.add_argument("--loop", action="store_true", help="loop a video file camera (demo)")
     ap.add_argument("--https", action="store_true",
                     help="serve HTTPS with a self-signed certificate (phone cameras need it)")
+    ap.add_argument("--cert", metavar="PATH", help="your own TLS certificate (PEM); implies --https, needs --key")
+    ap.add_argument("--key", metavar="PATH", help="the private key for --cert (PEM)")
+    ap.add_argument("--insecure-http", action="store_true",
+                    help="allow plain HTTP with a network --host (not recommended)")
     ap.add_argument("--new-code", action="store_true", help=argparse.SUPPRESS)  # retired: explained below
 
     def host_arg(value: str) -> str:
@@ -344,10 +354,24 @@ def main() -> None:
     lan = not (args.host.lower() == "localhost" or is_loopback(args.host))
     if args.allow_host and not lan:  # loopback only: another name could only come through a proxy
         ap.error(ALLOW_HOST_NEEDS_LAN)
+    if bool(args.cert) != bool(args.key):
+        ap.error(CERT_KEY_TOGETHER)
+    if args.cert:
+        args.cert, args.key = (str(Path(p).expanduser().resolve()) for p in (args.cert, args.key))
+        for flag, path in (("--cert", args.cert), ("--key", args.key)):
+            if not Path(path).is_file():
+                ap.error(f"{flag}: no such file: {path}")
+        args.https = True
+    if lan and not args.https:
+        if not args.insecure_http:
+            ap.error(LAN_NEEDS_HTTPS.format(host=args.host))
+        print(INSECURE_HTTP_WARNING, file=sys.stderr)
     configure_logging()
     svc = default_services()
     tls = {}
-    if args.https:
+    if args.cert:
+        tls = {"ssl_certfile": args.cert, "ssl_keyfile": args.key}
+    elif args.https:
         try:
             cert, key = ensure_cert(svc.paths.tls, lan_addresses())
         except RuntimeError as e:
@@ -380,7 +404,7 @@ def main() -> None:
         for url in lan_urls(args.https, args.port) or ["(no network address found)"]:
             print(f"  on your network: {url}")
         if not args.https:
-            print("  add --https so phone browsers allow the camera (they will warn once about the certificate)")
+            print("  add --https so phone browsers allow the camera, and passwords cross the network encrypted")
     print("vehicle lookup:", provider_name(svc.vehicle_lookup) or "off")
     # Open SSE and MJPEG streams end when shutdown starts (Server); the 3 s timeout is a backstop.
     # proxy_headers off: the client address is always the real TCP peer, never X-Forwarded-For

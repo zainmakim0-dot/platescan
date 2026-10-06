@@ -422,13 +422,13 @@ def test_lan_names_are_looked_up_with_the_app_again_on_api_lan_and_rarely_otherw
 
 def test_main_allow_host(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(security, "lan_addresses", lambda: [LAN_IP])
-    s, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--allow-host", "Platescan.Example",
+    s, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--insecure-http", "--allow-host", "Platescan.Example",
                        "--allow-host", "cam.lan:8765")
     app = ran["app"]
     for base in ("http://platescan.example:8765", "http://cam.lan:8765", REMOTE_URL):   # 503: past the Host
         assert TestClient(app, client=REMOTE, base_url=base).get(CLOSED).status_code == 503, base  # check, not set up
     assert TestClient(app, client=REMOTE, base_url="http://other.example").get("/api/health").status_code == 403
-    s2, ran2 = _run_main(monkeypatch, tmp_path, "--host", "100.64.1.2")   # a specific address is answered at
+    s2, ran2 = _run_main(monkeypatch, tmp_path, "--host", "100.64.1.2", "--insecure-http")   # a specific address is answered at
     assert TestClient(ran2["app"], client=REMOTE, base_url="http://100.64.1.2:8765").get(CLOSED).status_code == 503
     with pytest.raises(SystemExit):
         _run_main(monkeypatch, tmp_path, "--allow-host", "evil.example/x")
@@ -611,3 +611,38 @@ def test_login_page_is_self_contained_and_signs_in_from_a_browser(svc):
     assert ok.status_code == 303 and COOKIE in ok.cookies
 
 
+
+
+# -- LAN mode needs HTTPS ------------------------------------------------------------------
+
+
+def test_lan_without_https_is_refused_unless_insecure_http(monkeypatch, tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0")
+    assert e.value.code == 2 and "--insecure-http" in capsys.readouterr().err
+    s, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--insecure-http")
+    assert "WARNING: serving plain HTTP" in capsys.readouterr().err
+    assert ran["app"].state.lan is True and ran["app"].state.https is False and "ssl_certfile" not in ran
+    _, ran = _run_main(monkeypatch, tmp_path, "--host", "127.0.0.1")    # loopback: plain HTTP is fine
+    assert ran["app"].state.https is False and "WARNING" not in capsys.readouterr().err
+
+
+def test_cert_and_key_serve_your_own_certificate(monkeypatch, tmp_path, capsys):
+    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+    for bad in (("--cert", str(cert)), ("--key", str(key)), ("--cert", str(cert), "--key", str(key))):
+        with pytest.raises(SystemExit):
+            _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", *bad)     # one alone, or missing files
+    err = capsys.readouterr().err
+    assert "--cert and --key go together" in err and "no such file" in err
+    cert.write_text("cert"), key.write_text("key")
+    _, ran = _run_main(monkeypatch, tmp_path, "--host", "0.0.0.0", "--cert", str(cert), "--key", str(key))
+    assert ran["app"].state.https is True                               # --cert implies --https
+    assert (ran["ssl_certfile"], ran["ssl_keyfile"]) == (str(cert.resolve()), str(key.resolve()))
+
+
+def test_session_cookie_is_secure_under_https_from_main(monkeypatch, tmp_path):
+    s, ran = _run_main(monkeypatch, tmp_path, "--https")
+    s.accounts.add_user("admin", PASSWORD, "admin")
+    c = TestClient(ran["app"], client=LOCAL, base_url="https://localhost")
+    r = login(c, username="admin")
+    assert r.status_code == 303 and "Secure" in r.headers["set-cookie"] and "HttpOnly" in r.headers["set-cookie"]
