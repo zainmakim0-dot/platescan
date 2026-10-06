@@ -1023,6 +1023,28 @@ class Store:
                        (*args, int(limit), int(offset)))
         return [dict(r) for r in rows], total
 
+    def audit_snapshot(self, **filters) -> tuple[int, int]:
+        """(the newest id now, how many rows up to it match): what an export will hold."""
+        with self._lock:
+            upto = self._q("SELECT MAX(id) FROM audit")[0][0] or 0
+            where, args = self._audit_where(**filters)
+            where = f"{where} AND id<=?" if where else " WHERE id<=?"
+            return upto, self._q(f"SELECT COUNT(*) FROM audit{where}", (*args, upto))[0][0]
+
+    def iter_audit(self, upto: int, batch: int = 1000, **filters):
+        """The matching rows with id <= `upto`, newest first, read a batch at a time (keyset
+        paging: memory stays bounded however large the log)."""
+        where, args = self._audit_where(**filters)
+        where = f"{where} AND id<?" if where else " WHERE id<?"
+        before = upto + 1
+        while True:
+            rows = self._q(f"SELECT * FROM audit{where} ORDER BY id DESC LIMIT ?", (*args, before, batch))
+            if not rows:
+                return
+            for r in rows:
+                yield dict(r)
+            before = rows[-1]["id"]
+
     def audit_chain(self, batch: int = 1000):
         """Every audit row oldest first, read a batch at a time (the log can be large)."""
         after = 0
