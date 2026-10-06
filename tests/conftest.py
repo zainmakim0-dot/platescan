@@ -1,6 +1,9 @@
 """Shared test helpers: accounts and signed-in clients (everyone signs in, on this Mac too)."""
 from __future__ import annotations
 
+import socket
+
+import pytest
 from fastapi.testclient import TestClient
 
 from platescan.accounts import COOKIE
@@ -23,3 +26,12 @@ def signed_in(app, role: str = "admin", username: str | None = None, purpose: st
     client = TestClient(app, **client_kw)
     client.cookies.set(COOKIE, token)
     return client
+
+
+@pytest.fixture(autouse=True)
+def no_camera_dns(monkeypatch):
+    """Camera hosts added in tests are not looked up on the real network (a name that doesn't
+    resolve is allowed); tests of the lookup patch getaddrinfo themselves."""
+    def unresolved(*a, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "not looked up in tests")
+    monkeypatch.setattr("platescan.api.cameras.getaddrinfo", unresolved)

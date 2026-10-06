@@ -68,3 +68,32 @@ def test_probe_errors_are_generic_from_elsewhere(app, probed):
     assert there.post("/api/cameras/probe", json={"source": "rtsp://cam.local/x"}).json()["error"] == \
         "couldn't open that camera"
     assert "cam.local" in here.post("/api/cameras/probe", json={"source": "rtsp://cam.local/x"}).json()["error"]
+
+
+@pytest.mark.parametrize("source", ["http://2852039166/", "http://0xA9FEA9FE/", "http://169.254.43518/",
+                                    "rtsp://0251.0376.0251.0376/live", "http://0/"])
+def test_numeric_host_spellings_are_refused(app, probed, source):
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    assert c.post("/api/cameras", json={"name": "X", "source": source, "enabled": False}).status_code == 400
+
+
+def test_names_are_refused_by_what_they_resolve_to(app, probed, monkeypatch):
+    answers = {"metadata.evil": ["10.0.0.5", "169.254.169.254"], "mapped.evil": ["::ffff:169.254.1.1"],
+               "multi.evil": ["224.0.0.1"], "cam.example": ["10.0.0.7", "fd00::7"]}
+
+    def fake(host, port, *a, **kw):
+        if host not in answers:
+            raise OSError("no such name")
+        return [(None, None, None, "", (a_, 0)) for a_ in answers[host]]
+
+    monkeypatch.setattr(camapi, "getaddrinfo", fake)
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    for host in ("metadata.evil", "mapped.evil", "multi.evil"):
+        r = c.post("/api/cameras", json={"name": "X", "source": f"rtsp://{host}/live", "enabled": False})
+        assert r.status_code == 400, host
+        assert c.post("/api/cameras/probe", json={"source": f"http://{host}/"}).status_code == 400
+    ok = c.post("/api/cameras", json={"name": "Gate", "source": "rtsp://cam.example/live", "enabled": False})
+    assert ok.status_code == 200
+    # a name that doesn't resolve (a network not reachable yet) can still be saved
+    assert c.post("/api/cameras", json={"name": "Later", "source": "rtsp://not-yet.example/live",
+                                        "enabled": False}).status_code == 200
