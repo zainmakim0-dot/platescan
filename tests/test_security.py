@@ -482,7 +482,7 @@ def test_the_web_app_logs_no_api_key_or_webhook_token(caplog):
     def lookups_and_hooks():
         client = httpx.Client(transport=httpx.MockTransport(answer))
         assert CarsXELookup(key, client=client).lookup("AXJL595").make == "Honda"
-        assert WebhookNotifier(lambda: {"webhook_url": hook}, client).send_sync("t", "b", {}) == (True, "HTTP 200")
+        assert WebhookNotifier(lambda: {"webhook_url": hook}, client).send_sync("t", "b", {}) == (True, "The webhook answered HTTP 200.")
         down = hook.replace("hooks.example", "down.example")
         ok, detail = WebhookNotifier(lambda: {"webhook_url": down}, client).send_sync("t", "b", {})
         assert not ok and token not in detail                                  # shown in Settings, and logged
