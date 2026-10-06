@@ -745,3 +745,57 @@ def test_data_folder_is_private(tmp_path):
         assert stat.S_IMODE(root.stat().st_mode) == 0o700
     finally:
         s.stop()
+
+
+def test_uvicorn_tracebacks_are_masked_and_reach_the_log_file(tmp_path):
+    """An exception uvicorn itself logs (an error escaping a route) goes through the root
+    logger's handlers: masked, and into --log-file."""
+    import logging
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+    from fastapi import FastAPI
+
+    from platescan.server import MaskSecrets, configure_logging, server_config
+
+    app = FastAPI()
+
+    @app.get("/boom")
+    def boom():
+        raise RuntimeError("cannot open rtsp://admin:hunter2@cam.local/stream")
+
+    log_file = tmp_path / "logs" / "platescan.log"
+    root = logging.getLogger()
+    before = list(root.handlers)
+    # an earlier test's uvicorn.Config (its default logging) gave uvicorn's loggers their own handlers
+    logging.getLogger("uvicorn").addHandler(logging.StreamHandler())
+    logging.getLogger("uvicorn").propagate = False
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    try:
+        configure_logging(log_file)
+        server = uvicorn.Server(server_config(app, lifespan="off", log_level="warning"))
+        t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        t.start()
+        deadline = time.time() + 5
+        while not server.started and time.time() < deadline:
+            time.sleep(0.02)
+        assert httpx.get(f"http://127.0.0.1:{sock.getsockname()[1]}/boom", timeout=5).status_code == 500
+        server.should_exit = True
+        t.join(5)
+        for h in root.handlers:
+            h.flush()
+        text = log_file.read_text()
+        assert "Exception in ASGI application" in text and "RuntimeError" in text
+        assert "hunter2" not in text and "admin:•••@cam.local" in text
+    finally:
+        sock.close()
+        for h in [h for h in root.handlers if h not in before]:
+            root.removeHandler(h)
+            h.close()
+        for h in root.handlers:
+            for f in [f for f in h.filters if isinstance(f, MaskSecrets)]:
+                h.removeFilter(f)

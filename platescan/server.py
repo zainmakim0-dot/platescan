@@ -296,9 +296,27 @@ class Server(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
+UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+def server_config(app: FastAPI, **config) -> uvicorn.Config:
+    """uvicorn's Config without uvicorn's own logging setup: its loggers get no handlers of
+    their own and pass every line to the root logger, whose handlers (configure_logging) mask
+    secrets and write --log-file. Otherwise a traceback uvicorn logs (an error in a route, a
+    URL in an exception) would go to stderr unmasked and never reach the log file."""
+    config.setdefault("log_config", None)
+    cfg = uvicorn.Config(app, **config)
+    for name in UVICORN_LOGGERS:
+        logger = logging.getLogger(name)
+        for h in list(logger.handlers):
+            logger.removeHandler(h)
+        logger.propagate = True
+    return cfg
+
+
 def serve(app: FastAPI, **config) -> None:
     """uvicorn.run(app, **config), with the Server above."""
-    server = Server(uvicorn.Config(app, **config), app.state.stopping)
+    server = Server(server_config(app, **config), app.state.stopping)
     try:
         server.run()
     except KeyboardInterrupt:  # uvicorn re-raises the Ctrl+C it caught once it has shut down
