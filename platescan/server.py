@@ -22,7 +22,7 @@ from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
 from .signin import AuthMiddleware, install_signin_routes
 
 STATIC = Path(__file__).parent / "static"
-SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings"]
+SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings", "/audit"]
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CROSS_SITE = "Another website can't change platescan's data. Open platescan itself and try there."

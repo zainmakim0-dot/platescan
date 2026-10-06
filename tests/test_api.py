@@ -54,7 +54,7 @@ def test_health_and_spa_routes(app_svc):
     c, s = app_svc
     h = c.get("/api/health").json()
     assert h["ok"] is True and h["plates_on_list"] == 1
-    for path in ("/", "/scan", "/plates/AXJL595", "/settings"):
+    for path in ("/", "/scan", "/plates/AXJL595", "/settings", "/audit"):
         assert c.get(path).status_code == 200 and "platescan" in c.get(path).text
 
 

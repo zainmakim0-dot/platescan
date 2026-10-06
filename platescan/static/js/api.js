@@ -58,16 +58,17 @@ export function markSignedIn() {
 window.addEventListener('pageshow', e => { if (e.persisted) signingIn = false; });
 
 // An administrator set this account's password: until its owner chooses one, every call but
-// /api/me and /api/me/password answers 403 with this text. The shell asks for a new password.
-const MUST_CHANGE = 'Choose a new password first';
+// /api/me and /api/me/password answers 403 with the header X-Platescan-Error: must-change.
+// The shell asks for a new password.
+const MUST_CHANGE = 'must-change';
 let mustChangeHook = null;
 
 /** onMustChange(fn): fn() runs when a request is refused until the password is changed. */
 export function onMustChange(fn) { mustChangeHook = fn; }
 
-function refused(status, message) {
+function refused(status, marker) {
   if (status === 401) signInAgain();
-  else if (status === 403 && message.startsWith(MUST_CHANGE) && mustChangeHook) mustChangeHook();
+  else if (status === 403 && marker === MUST_CHANGE && mustChangeHook) mustChangeHook();
 }
 
 // ---- requests ------------------------------------------------------------------------
@@ -95,7 +96,7 @@ async function handle(r, signal) {
     if (isAbort(err, signal)) throw err; /* otherwise the body is not JSON */
   }
   const message = detailText(detail, r.statusText || `Request failed (${r.status})`);
-  refused(r.status, message);
+  refused(r.status, r.headers.get('X-Platescan-Error'));
   throw new ApiError(message, r.status);
 }
 
@@ -137,7 +138,7 @@ export function upload(path, field, file, { onProgress, params, signal } = {}) {
       done();
       if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.response); return; }
       const message = detailText(xhr.response && xhr.response.detail, `Upload failed (${xhr.status})`);
-      refused(xhr.status, message);
+      refused(xhr.status, xhr.getResponseHeader('X-Platescan-Error'));
       reject(new ApiError(message, xhr.status));
     };
     xhr.onerror = () => { done(); reject(new ApiError(UNREACHABLE, 0)); };

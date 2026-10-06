@@ -1,4 +1,6 @@
 """Accounts, sessions, roles and the audit log (spec 2026-10-03 §1 and §2)."""
+import csv
+import io
 import json
 
 import pytest
@@ -182,6 +184,7 @@ def test_an_administrator_set_password_must_be_changed_before_anything_else(app,
     assert login(kim, username="kim", password="temporary-pass-1").status_code == 303
     r = kim.get("/api/events")
     assert r.status_code == 403 and "new password" in r.json()["detail"]
+    assert r.headers["X-Platescan-Error"] == "must-change"
     assert kim.get("/api/me").json()["must_change"] is True
     assert kim.post("/api/me/password", json={"current": "temporary-pass-1", "new": "kims-own-password"}).status_code == 200
     assert kim.get("/api/events").status_code == 200
@@ -413,6 +416,8 @@ def test_audit_api_filters_and_verify(app, svc):
     assert admin.get("/api/audit/verify").json() == {"ok": True, "checked": 5, "broken_at": None}
     csv_text = admin.get("/api/audit.csv", params={"reason": "Annual review"}).text
     assert csv_text.splitlines()[0].startswith("id,at,username") and "AB3" in csv_text
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert rows[0]["action_label"] == "Searched plates" and rows[0]["detail"] == ""
 
 
 def test_audit_chain_detects_tampering(svc):

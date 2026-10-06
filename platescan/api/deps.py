@@ -23,6 +23,7 @@ NEEDS = {"viewer": "Sign in first.",
          "admin": "Only an administrator can do this."}
 MAX_REASON = 200
 MUST_CHANGE = "Choose a new password first: an administrator set this one."
+MUST_CHANGE_HEADER = {"X-Platescan-Error": "must-change"}  # machine-readable, for the SPA
 MUST_CHANGE_OPEN = {"/api/me", "/api/me/password"}
 
 
@@ -40,7 +41,7 @@ def require(role: str):
         # A password an administrator set (or reset) is known to them: until its owner picks
         # their own, the account can only see who it is and change the password.
         if user.get("must_change") and request.url.path not in MUST_CHANGE_OPEN:
-            raise HTTPException(403, MUST_CHANGE)
+            raise HTTPException(403, MUST_CHANGE, headers=MUST_CHANGE_HEADER)
         if not role_at_least(user.get("role"), role):
             raise HTTPException(403, NEEDS[role])
         return user

@@ -45,9 +45,10 @@ def audit_csv(request: Request):
                                             "filters": {k: v for k, v in f.items() if v is not None}})
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow([*HASHED, "prev_hash", "hash"])
+    cols = (*HASHED, "prev_hash", "hash")
+    w.writerow([*cols, "action_label"])      # the label is not hashed: it is only for reading
     for r in rows:
-        w.writerow([csv_cell(r[k]) for k in (*HASHED, "prev_hash", "hash")])
+        w.writerow([*(csv_cell(r[k]) for k in cols), csv_cell(ACTIONS.get(r["action"], r["action"]))])
     stamp = time.strftime("%Y-%m-%d")
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="platescan-audit-{stamp}.csv"'})
