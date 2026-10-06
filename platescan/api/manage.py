@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from .. import formats, security
 from ..accounts import role_at_least
 from ..alerts import OUTCOMES
-from ..audit import record
+from ..audit import VIEW_DEBOUNCE_S, record
 from ..compliance import is_blocked
 from ..formats import region_choices
 from ..redact import is_webhook_echo, webhook_shown
@@ -112,6 +112,7 @@ def delete_watch(request: Request, watch_id: int):
 
 @router.get("/api/alerts")
 def alerts(request: Request, open: bool = False, limit: int = 100):
+    record(request, "alerts_view", detail={"open": open}, debounce=VIEW_DEBOUNCE_S)
     return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)))
 
 

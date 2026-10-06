@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, engine, policy
-from .api import auditlog, cameras, compliance, events, manage, scan, stream, users
+from .api import auditlog, cameras, compliance, events, manage, media, scan, stream, users
 from .redact import mask_source
 from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
 from .signin import AuthMiddleware, install_signin_routes
@@ -253,7 +253,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     app.add_middleware(BodyLimit)  # before anything reads a body (sign-in included)
     app.add_middleware(NoFraming)  # wraps everything, so even a refusal carries its headers
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router, users.router,
-              auditlog.router, compliance.router, policy.router):
+              auditlog.router, compliance.router, policy.router, media.router):
         app.include_router(r)
 
     @app.get("/api/health")
@@ -262,8 +262,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
                 "models": {"photo": list(engine.PHOTO_MODELS), "frame": list(engine.FRAME_MODELS)},
                 "plates_on_list": len(services.registry) if services.registry is not None else None}
 
-    services.paths.media.mkdir(parents=True, exist_ok=True)
-    app.mount("/media", StaticFiles(directory=services.paths.media), name="media")
+    services.paths.media.mkdir(parents=True, exist_ok=True)  # served by api/media.py (checked, audited)
     if static_dir.exists():
         app.mount("/static", StaticFiles(directory=static_dir), name="static")
 

@@ -17,7 +17,7 @@ from starlette.background import BackgroundTask
 
 from .. import formats
 from ..alerts import pattern_matches
-from ..audit import record
+from ..audit import VIEW_DEBOUNCE_S, record
 from ..normalize import clean_plate
 from ..store import csv_cell
 from ..accounts import role_at_least
@@ -348,6 +348,7 @@ def bucket_edges(span: str, now: float) -> list[float]:
 
 @router.get("/api/stats")
 def stats(request: Request, range: str = "24h"):
+    record(request, "stats_view", detail={"range": range[:10]}, debounce=VIEW_DEBOUNCE_S)
     return services(request).store.stats(edges=bucket_edges(range, time.time()))
 
 

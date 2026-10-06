@@ -6,8 +6,10 @@ import json
 import time
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
+from ..audit import VIEW_DEBOUNCE_S, record
 from .deps import VIEWER, SessionWatch, services
 
 router = APIRouter(dependencies=[VIEWER])
@@ -20,6 +22,7 @@ async def stream(request: Request):
     bus = services(request).bus
     stopping = request.app.state.stopping
     watch = SessionWatch(request)
+    await run_in_threadpool(lambda: record(request, "stream_open", debounce=VIEW_DEBOUNCE_S))
 
     async def gen():
         async with bus.subscribe() as q:

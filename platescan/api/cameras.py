@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from starlette.datastructures import UploadFile
 
-from ..audit import record
+from ..audit import VIEW_DEBOUNCE_S, record
 from ..cameras import probe_source
 from ..camhosts import forbidden_host
 from ..compliance import blocked_message, is_blocked
@@ -237,6 +237,7 @@ def frame(request: Request, camera_id: int):
     jpg = services(request).cameras.still(camera_id)
     if jpg is None:
         raise HTTPException(404, "No frame yet.")
+    record(request, "camera_view", target=f"camera {camera_id}", debounce=VIEW_DEBOUNCE_S)
     return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -248,6 +249,8 @@ async def mjpeg(request: Request, camera_id: int):
     if await run_in_threadpool(svc.cameras.watcher, camera_id) is None:
         raise HTTPException(404, "Camera is not running.")
     watch = SessionWatch(request)
+    await run_in_threadpool(lambda: record(request, "camera_view", target=f"camera {camera_id}",
+                                           debounce=VIEW_DEBOUNCE_S))
 
     async def gen():
         seq, current, missing_since = 0, None, None
@@ -382,6 +385,7 @@ def get_video(request: Request, job_id: int):
     job = svc.store.get_job(job_id)
     if job is None:
         raise HTTPException(404, "No such video job.")
+    record(request, "video_view", target=f"video {job_id}", debounce=VIEW_DEBOUNCE_S)
     return {**job, "events": svc.store.events_for_job(job_id)}
 
 

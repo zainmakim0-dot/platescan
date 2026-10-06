@@ -55,8 +55,17 @@ ACTIONS = {
     "delete_all": "Deleted all history",
     "webhook_test": "Sent a test alert",
     "audit_export": "Exported the audit log",
+    "stats_view": "Viewed read statistics",
+    "alerts_view": "Viewed alerts",
+    "stream_open": "Opened the live feed of reads",
+    "media_view": "Viewed a read's photo",
+    "video_view": "Viewed a video's reads",
+    "camera_view": "Watched a camera",
 }
 DEBOUNCE_S = 10.0  # the same read action, by the same person, with the same query: one row
+# Views that poll or open often (stats, alerts, photos, streams, a camera's picture): one row per
+# person and target per 10 minutes, so the log records every view without a row per request.
+VIEW_DEBOUNCE_S = 600.0
 MAX_RECENT = 2048
 HASHED = ("id", "at", "username", "role", "ip", "action", "target", "query", "purpose", "detail")
 clock = time.time  # tests replace this
