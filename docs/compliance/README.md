@@ -25,7 +25,8 @@ delete, a generated public policy, jurisdiction blocks); these documents cover t
 ## Pre-deployment checklist (one per site)
 
 Copy this list into the site's file and tick each item before the first camera goes live.
-**Settings → Compliance** (`GET /api/compliance`) checks the items marked ⚙ automatically.
+The compliance checklist (`GET /api/compliance`, administrators) checks the items marked ⚙
+automatically.
 
 **Is it lawful here?**
 
@@ -74,18 +75,20 @@ Copy this list into the site's file and tick each item before the first camera g
 - [ ] **Webhook destinations documented**: who receives the data, where it is stored, for
       how long, and under what agreement. Listed in the policy's sharing statement. ⚙ (warns)
 - [ ] **Vehicle lookup uses the site's own API key** under the site's own account with the
-      provider; never a shared or vendor key.
+      provider; never a shared or vendor key. Listed in the sharing statement. ⚙ (warns)
 
 **Running**
 
 - [ ] **LaunchAgent installed** (`platescan service install`) so it survives restarts.
-- [ ] **Heartbeat / camera-offline alerts** go to someone who will act on them.
+- [ ] **Heartbeat / camera-offline alerts** go to someone who will act on them (camera-offline
+      notifications are automatic; set `heartbeat_minutes` for a webhook heartbeat).
 - [ ] **Staff trained on verify-before-acting**: every alert is an unverified machine read;
       compare the photo (every character and the issuing state/province) and the vehicle
       before towing, ticketing, refusing entry, or calling police. Ack alerts with the true
       outcome (`confirmed`, `misread`, `dismissed`).
 - [ ] **Data-subject request procedure** known to the privacy contact (plate export and
-      delete in the app; reply within 30 days, or as local law requires).
+      delete: `GET /api/plates/{plate}/export.zip`, `DELETE /api/plates/{plate}`; sightings on
+      legal hold are kept and counted; reply within 30 days, or as local law requires).
 - [ ] **Breach contacts** filled in [breach-response.md](breach-response.md).
 - [ ] **Audit chain verified** (`GET /api/audit/verify`) and a monthly access-log review
       scheduled.

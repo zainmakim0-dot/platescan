@@ -244,21 +244,37 @@ Where alerts go:
 - **A webhook**: an HTTP POST of JSON to the address in Settings, for either only alerts or
   every read. **Send test alert** tries every channel that is on.
 
-A failed notification is logged and never stops reading. The webhook is not retried.
+A failed notification is logged and never stops reading. Webhook posts are queued on disk
+and retried with backoff (10 s, 20 s, ... up to an hour apart) for a day.
+
+**Verify before acting.** Every alert is an unverified machine read, and says so everywhere
+it goes (the app, macOS, the webhook, the API): "Unverified machine read — compare the photo
+with the plate before acting." Answering an alert (`POST /api/alerts/ack`) records what the
+person found: `confirmed` (they compared the photo and it matches), `misread` or
+`dismissed`, with who answered and when, in the alert and the audit log.
+
+**Camera offline.** A camera that has been failing for 2 minutes raises one "Camera offline"
+notification (macOS, the webhook, the app's live stream) per outage, and "Camera back online"
+when it recovers. These are logged, not audited. The webhook gets
+`{"type": "camera_offline" | "camera_online", "camera": {"id", "name", ...}, "since": ...}`.
+
+**Heartbeat.** Set `heartbeat_minutes` (1 to 1440; 0, the default, is off) and the webhook
+receives `{"type": "heartbeat", "site": <operator name>, "at": ..., "cameras": [...]}` that
+often, so a monitor elsewhere notices when the site goes quiet.
 
 The webhook body for an alert looks like this. `reason` is `watchlist`, `watchlist-possible`,
 or `unlisted` (then `watch_id` is null), and the title starts with "Possible match:" for a
 lookalike hit. `event` is the whole event, as `GET /api/events/{id}` returns it (shortened
-here). `frame_url` and `crop_url` are relative `/media/...` paths on this Mac, not full
+here). `verified` is always false: the alert is a machine read until a person checks it. `frame_url` and `crop_url` are relative `/media/...` paths on this Mac, not full
 addresses. With `--host 0.0.0.0` they also need the sign-in cookie, so a webhook receiver
 elsewhere can't fetch the pictures. It gets the plate text and the other details only.
 
 ```json
 {
   "title": "Plate alert: AXJL-595",
-  "body": "Stolen",
+  "body": "Stolen. Unverified machine read — compare the photo with the plate before acting.",
   "alert": {"id": 1, "event_id": 1, "watch_id": 1, "reason": "watchlist", "label": "Stolen",
-            "plate": "AXJL595", "display": "AXJL-595"},
+            "plate": "AXJL595", "display": "AXJL-595", "verified": false, "notice": "Unverified machine read — ..."},
   "event": {"id": 1, "plate": "AXJL595", "display": "AXJL-595", "read": "AXJL595",
             "confidence": 0.97, "chars": [0.99, 0.98, 0.99, 0.97, 0.99, 0.98, 0.99],
             "region": "CA-ON", "region_name": "Ontario", "source": "photo", "camera_id": null,
@@ -267,7 +283,9 @@ elsewhere can't fetch the pictures. It gets the plate text and the other details
             "vehicle_type": null, "vehicle_color": "gray", "direction": null,
             "box": [10, 10, 90, 34], "frame_url": "/media/2026-09-22/1-frame.jpg",
             "crop_url": "/media/2026-09-22/1-plate.jpg"},
-  "watch_id": 1
+  "watch_id": 1,
+  "verified": false,
+  "notice": "Unverified machine read — compare the photo with the plate before acting."
 }
 ```
 
@@ -371,10 +389,12 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `POST /api/scan?save=true` | read the photo in form field `image` (up to 25 MB); `save` keeps it in history |
 | `POST /scan` | the old endpoint, for scripts: the same read, never saved |
 | `POST /api/live/{session}` | one frame from a browser camera (form field `image`) |
-| `GET /api/events` | sightings: `q`, `lookalike`, `since`, `until`, `source`, `camera_id`, `listed`, `alerts_only`, `limit`, `offset` |
+| `GET /api/events` | sightings: `q`, `lookalike`, `since`, `until`, `source`, `camera_id`, `listed`, `alerts_only`, `hold=1` (only reads on legal hold), `limit`, `offset` |
 | `GET /api/events.csv`, `GET /api/events.jsonl` | the same filters, as a download |
-| `GET`, `PATCH`, `DELETE /api/events/{id}` | one sighting; PATCH takes `plate` (a correction) and `note` |
+| `GET`, `PATCH`, `DELETE /api/events/{id}` | one sighting; PATCH takes `plate` (a correction) and `note`, and from an administrator `hold` with a `reason`; DELETE of a held sighting is 409 |
 | `GET /api/plates/{plate}` | everything about one plate, even one never seen |
+| `GET /api/plates/{plate}/export.zip?reason=…` | an access request: every sighting of that exact plate as JSON, with its photos and a README (administrators) |
+| `DELETE /api/plates/{plate}?reason=…` | a deletion request: every sighting not on hold, with its alerts and photos; returns `{deleted, held_back}` (administrators) |
 | `GET /api/stats?range=24h\|7d\|30d` | counts and the reads-over-time series |
 | `GET /api/export/corrections.zip` | your corrected crops with a `labels.csv`, for training an OCR |
 | `GET`, `POST /api/cameras`; `GET`, `PATCH`, `DELETE /api/cameras/{id}` | cameras (`name`, `source`, `enabled`, `loop`, `config`: `zone`, `min_plate_px`, `max_fps`) |
@@ -382,12 +402,14 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `GET /api/cameras/{id}/frame.jpg`, `GET /api/cameras/{id}/stream.mjpg` | the latest picture, or the MJPEG stream |
 | `GET`, `POST /api/videos`; `GET`, `DELETE /api/videos/{id}` | video jobs (form field `video`, up to 500 MB); DELETE cancels |
 | `GET`, `POST /api/watchlist`; `PATCH`, `DELETE /api/watchlist/{id}` | watch rules (`pattern`, `label`, `fuzzy`, `active`); POST with a pattern that has a rule returns that rule, turned back on |
-| `GET /api/alerts?open=true`, `POST /api/alerts/ack` | alerts; ack takes `{"id": n}`, or nothing for all |
+| `GET /api/alerts?open=true`, `POST /api/alerts/ack` | alerts; ack takes `{"id": n, "outcome": "confirmed" \| "misread" \| "dismissed"}`, or just the outcome for every open alert (400 without one) |
 | `GET`, `PATCH /api/settings` | settings, storage used, the region list, and the vehicle lookup (`provider`, and `error` once the provider refuses the key) |
 | `GET`, `POST /api/list` | the plate list; POST replaces it with the CSV in form field `file` |
 | `POST /api/notify/test` | send a test alert |
 | `GET /api/lan` | phone addresses and QR code (LAN mode only) |
-| `DELETE /api/data` | delete all history |
+| `DELETE /api/data` | delete all history except sightings on hold; returns `{ok, held_kept}` |
+| `GET /api/compliance` | the jurisdiction's rules, the compliance checklist and the jurisdiction list (administrators) |
+| `GET /privacy`, `GET /signage` | the public privacy policy; printable signs (administrators) |
 | `GET /api/stream` | Server-Sent Events: new and updated events, alerts, settings changes |
 | `GET /api/health` | version and models (open without signing in) |
 | `GET /api/me`; `POST /api/me/purpose`, `POST /api/me/password` | who is signed in, their role and reason for access; change the reason (`{"purpose"}`) or their password (`{"current", "new"}`) |
@@ -402,6 +424,36 @@ for the route gets 403. `/api/events.csv`, `/api/events.jsonl` and
 characters).
 
 Request bodies are JSON (`Content-Type: application/json`) except the uploads.
+
+## Compliance
+
+*Not legal advice.* [docs/compliance/](docs/compliance/README.md) has the research, templates
+and a pre-deployment checklist. In the app (administrators, `PATCH /api/settings`):
+
+- **Operator and jurisdiction.** `operator_name`, `operator_contact`, `operator_website`
+  (optional), `jurisdiction` (a code from `platescan/compliance.py`: US states with their own
+  rules, `US-other`, Canadian provinces, `EU`, `UK`, `other`), `sharing_statement`,
+  `signage_confirmed`. The rules are a summary as of 2026-10-03.
+- **Checklist.** `GET /api/compliance` checks each item (ok, warn or fail, with what to do):
+  an administrator exists, operator name and contact, jurisdiction, the privacy page's
+  fields, retention within the jurisdiction's limit, signs confirmed, HTTPS in LAN mode,
+  FileVault, and whether a webhook or vehicle lookup sends data off the Mac. Choosing a
+  jurisdiction never changes retention by itself; the checklist flags it.
+- **Blocked jurisdictions** (New Hampshire, Maine, Vermont). Cameras don't start, and turning
+  one on is refused (409); photo scans still work. An administrator with legal advice that
+  the use is lawful can set `blocked_override` with a `blocked_override_reason`, which is
+  audited.
+- **Privacy policy** at `/privacy`: public, no sign-in, written from Settings (purposes, who
+  may access, training, the audit log, sharing, accuracy, security, retention and holds, how
+  to ask for access or deletion). Until the operator name is filled in it says the policy is
+  not set up yet.
+- **Signs** at `/signage`: printable text for the US, Canada (English and French; French
+  first in Quebec) or the UK/EU, by jurisdiction.
+- **Legal hold.** An administrator can hold a sighting (`PATCH /api/events/{id}` with
+  `{"hold": true, "reason": "..."}`). Held sightings survive retention, the storage cap, a
+  deletion request and **Delete all history** until the hold is lifted (with a reason too).
+- **Access and deletion requests** for one plate: export everything as a zip, or delete every
+  sighting not on hold. Both need a reason and are audited.
 
 ## Data and privacy
 
@@ -423,8 +475,8 @@ the database, the photos, uploads, and certificates:
 
 Sightings older than **Keep history for** (30 days by default; 0 keeps everything) are deleted
 with their photos and alerts; the check runs at start and then every hour. **Delete all
-history** (type DELETE to confirm) removes every sighting, photo, alert, and video job, and
-keeps your watchlist, plate list, cameras, and settings.
+history** (type DELETE to confirm) removes every sighting, photo, alert, and video job, except
+sightings on legal hold, and keeps your watchlist, plate list, cameras, and settings.
 
 Photos and history together are capped at **max_storage_gb** (20 GB by default; 0 means no
 cap; set it with `PATCH /api/settings`). Past the cap, the oldest sightings go first, with their
