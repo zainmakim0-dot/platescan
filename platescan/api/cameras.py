@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import os
 import re
 import shutil
-import socket
 import threading
 import time
 import uuid
@@ -19,6 +17,7 @@ from starlette.datastructures import UploadFile
 
 from ..audit import record
 from ..cameras import probe_source
+from ..camhosts import forbidden_host
 from ..redact import UnclearUrl, is_masked_echo, mask_source, mask_text, parse_url
 from ..security import from_this_mac
 from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
@@ -108,68 +107,10 @@ LOCAL_ONLY = ("A video file or a USB camera can only be set from a browser on th
 GENERIC_OPEN_ERROR = "couldn't open that camera"
 
 
-RESOLVE_TIMEOUT_S = 2.0
-getaddrinfo = socket.getaddrinfo  # tests replace this, never socket.getaddrinfo itself
-_NUMERIC_HOST = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
-
-
-def _bad_address(ip) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved
-
-
-def _resolve(host: str) -> list[str] | None:
-    """The addresses `host` resolves to, or None when it doesn't resolve within
-    RESOLVE_TIMEOUT_S (looked up in a daemon thread: getaddrinfo has no timeout of its own)."""
-    out: list = []
-
-    def run():
-        try:
-            out.append([ai[4][0] for ai in getaddrinfo(host, None)])
-        except (OSError, UnicodeError, ValueError):
-            pass
-
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    t.join(RESOLVE_TIMEOUT_S)
-    return out[0] if out else None
-
-
-def _forbidden_host(host: str) -> bool:
-    """A camera host that must not be used: 0.0.0.0, link-local (cloud metadata services live
-    at 169.254.169.254), multicast or reserved, written literally or resolved by name.
-
-    Limits: this checks what the name resolves to now. OpenCV/FFmpeg resolve it again when they
-    open the stream and can't be handed a pinned address, so a name whose DNS answer changes
-    in between (rebinding) isn't caught here. A name that doesn't resolve at all is allowed:
-    a camera on a network that isn't reachable yet can still be added, and OpenCV simply fails
-    to open it until it is."""
-    bare = host.split("%")[0]  # an IPv6 zone (fe80::1%en0)
-    try:
-        return _bad_address(ipaddress.ip_address(bare))
-    except ValueError:
-        pass
-    # 2852039166, 0xA9FEA9FE, 169.254.43518, 0251.0376.0251.0376: ipaddress refuses these, but
-    # inet_aton (and so the socket libraries) accepts them. Only a plain dotted quad is a number.
-    if _NUMERIC_HOST.fullmatch(bare) and any(ch.isdigit() for ch in bare):
-        return True
-    addresses = _resolve(bare)
-    if addresses is None:
-        return False
-    for a in addresses:
-        try:
-            if _bad_address(ipaddress.ip_address(a.split("%")[0])):
-                return True
-        except ValueError:
-            continue
-    return False
-
-
 def _check_source(request: Request, source: str) -> None:
     """Who may point a camera where, from the web (the CLI and --camera write the store
     directly). A network address: rtsp(s) or http(s) only, never a host _forbidden_host
-    refuses (link-local, 0.0.0.0, ...), read one unambiguous way (redact.parse_url). A file
+    refuses (link-local, 0.0.0.0, ...; camhosts.py), read one unambiguous way (redact.parse_url). A file
     path or a device index: only from a browser on this Mac, so someone on the network can't
     read the Mac's files or devices. Blocking (it may look the host up): run it in a thread."""
     if "://" not in source:
@@ -182,7 +123,7 @@ def _check_source(request: Request, source: str) -> None:
         raise HTTPException(400, str(e))
     if u.scheme.lower() not in URL_SCHEMES:
         raise HTTPException(400, BAD_SCHEME)
-    if _forbidden_host(u.host):
+    if forbidden_host(u.host):
         raise HTTPException(400, BAD_HOST)
 
 

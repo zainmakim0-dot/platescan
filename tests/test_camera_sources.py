@@ -1,6 +1,9 @@
 """Where a camera may point, set from the web (spec §6)."""
+import time
+
 import pytest
 
+from platescan import camhosts
 from platescan.api import cameras as camapi
 from platescan.server import create_app
 from platescan.services import Paths, Services
@@ -86,7 +89,7 @@ def test_names_are_refused_by_what_they_resolve_to(app, probed, monkeypatch):
             raise OSError("no such name")
         return [(None, None, None, "", (a_, 0)) for a_ in answers[host]]
 
-    monkeypatch.setattr(camapi, "getaddrinfo", fake)
+    monkeypatch.setattr(camhosts, "getaddrinfo", fake)
     c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
     for host in ("metadata.evil", "mapped.evil", "multi.evil"):
         r = c.post("/api/cameras", json={"name": "X", "source": f"rtsp://{host}/live", "enabled": False})
@@ -131,3 +134,36 @@ def test_an_encoded_at_in_a_password_is_fine(app, probed):
     assert app.state.services.store.get_camera(r.json()["id"])["source"] == src
     for ok in ("http://192.168.1.20:8080/video", "rtsp://[fd00::7]:554/live", "https://cam.example./x?y=1"):
         assert c.post("/api/cameras", json={"name": "C", "source": ok, "enabled": False}).status_code == 200, ok
+
+
+def test_a_name_that_later_resolves_to_link_local_is_refused_at_open(app, monkeypatch):
+    """Saved while it didn't resolve; at open it resolves to 169.254.x.x: nothing opens it."""
+    import cv2
+
+    from platescan.cameras import probe_source
+    from platescan.watcher import Watcher, open_problem
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    src = "rtsp://later.example/live"
+    assert c.post("/api/cameras", json={"name": "Later", "source": src, "enabled": False}).status_code == 200
+    monkeypatch.setattr(camhosts, "getaddrinfo",
+                        lambda host, port, *a, **kw: [(None, None, None, "", ("169.254.169.254", 0))])
+    opened = []
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *a, **kw: opened.append(a) or (_ for _ in ()).throw(AssertionError))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: opened.append(a) or (_ for _ in ()).throw(AssertionError))
+    assert camhosts.connect_problem(src) == camhosts.NOT_ALLOWED
+    assert probe_source(src, timeout=2.0)["error"] == camhosts.NOT_ALLOWED
+    assert open_problem("http://later.example/") == camhosts.NOT_ALLOWED
+    w = Watcher(src, R(), name="Later")
+    w.start()
+    deadline = time.time() + 2
+    while w.error is None and time.time() < deadline:
+        time.sleep(0.02)
+    w.stop()
+    assert w.error.startswith("This camera's address isn't allowed.") and not w.connected
+    assert opened == []  # neither OpenCV nor the HTTP look ever saw it
+
+
+def test_an_unresolvable_name_does_not_open_and_says_so():
+    assert camhosts.connect_problem("rtsp://nowhere.example/") == camhosts.COULDNT_CONNECT
+    assert camhosts.connect_problem("/Users/me/lot.mp4") is None and camhosts.connect_problem("0") is None
+    assert camhosts.connect_problem("rtsp://10.0.0.7/live") is None  # a literal address needs no lookup

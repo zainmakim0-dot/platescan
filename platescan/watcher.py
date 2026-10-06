@@ -26,6 +26,7 @@ import numpy as np
 
 from .engine import PlateRead, _iou, _overlap_of_smaller, vote_text
 from .normalize import clean_plate
+from .camhosts import connect_problem
 from .redact import mask_source, mask_text
 from .registry import _edit_distance
 
@@ -47,10 +48,13 @@ WEB_PAGE = ("That address is a web page, not a video stream. Use the camera's st
             "it often ends in /video or .mjpg, or starts with rtsp://.")
 
 
-def open_problem(source: str, timeout: float = 2.0) -> str:
+def open_problem(source: str, timeout: float = 2.0, checked: bool = False) -> str:
     """Why a camera source didn't open, in words: an http(s) address that answers with a web
     page gets WEB_PAGE (people paste the page they watch the camera on), anything else the plain
-    'cannot open'. Only the response headers are read."""
+    'cannot open'. Only the response headers are read. The host is checked first
+    (camhosts.connect_problem) unless the caller just did (`checked`)."""
+    if not checked and (problem := connect_problem(source)):
+        return problem
     if isinstance(source, str) and source.lower().startswith(("http://", "https://")):
         try:
             req = urllib.request.Request(source, headers={"Accept": "*/*", "User-Agent": "platescan"})
@@ -294,10 +298,14 @@ class Watcher:
         bad, bad_wait = 0, 1.0
         while not self._stop.is_set():
             if cap is None:
-                cap, got = self._open(), False
+                # the host check runs before every open, not only when the camera was saved:
+                # a name may resolve somewhere else now (camhosts.connect_problem)
+                problem = connect_problem(self.source)
+                cap, got = (None if problem else self._open()), False
                 self.connected = cap is not None
                 if cap is None:
-                    backoff, failing = self._retry(open_problem(self.source), backoff), True
+                    problem = problem or open_problem(self.source, checked=True)
+                    backoff, failing = self._retry(problem, backoff), True
                     continue
             ok, frame = cap.read()
             if not ok or frame is None:

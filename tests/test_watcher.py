@@ -5,6 +5,7 @@ import time
 
 import cv2
 import numpy as np
+import pytest
 
 from platescan.attrs import VehicleDetector
 from platescan.engine import PlateRead
@@ -249,7 +250,14 @@ class DeadCapture:
         pass
 
 
-def test_a_source_that_opens_but_gives_no_frames_backs_off(monkeypatch, tmp_path):
+@pytest.fixture
+def names_resolve(monkeypatch):
+    """Camera names resolve to an ordinary LAN address (the host check passes)."""
+    monkeypatch.setattr("platescan.camhosts.getaddrinfo",
+                        lambda host, port, *a, **kw: [(None, None, None, "", ("192.168.1.20", 0))])
+
+
+def test_a_source_that_opens_but_gives_no_frames_backs_off(monkeypatch, tmp_path, names_resolve):
     bogus = tmp_path / "bogus.mp4"
     bogus.write_bytes(b"\x00" * 64)
     monkeypatch.setattr(cv2, "VideoCapture", DeadCapture)
@@ -804,7 +812,7 @@ class RecordingStop(threading.Event):
         return super().wait(0)
 
 
-def test_a_frame_that_keeps_failing_backs_off_and_logs_its_traceback_once(monkeypatch, caplog):
+def test_a_frame_that_keeps_failing_backs_off_and_logs_its_traceback_once(names_resolve, monkeypatch, caplog):
     import logging
 
     class Exploding:

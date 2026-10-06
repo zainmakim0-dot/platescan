@@ -8,6 +8,7 @@ import time
 
 import cv2
 
+from .camhosts import connect_problem
 from .redact import mask_text
 from .watcher import Watcher, open_problem
 
@@ -107,10 +108,13 @@ def probe_source(source: str, timeout: float = 5.0) -> dict:
 
     def run():
         try:
+            if problem := connect_problem(source):  # the same host check as every camera open
+                out["error"] = problem
+                return
             cap = _probe_capture(source, timeout)
             try:
                 if not cap.isOpened():
-                    out["error"] = open_problem(source, timeout=min(2.0, timeout / 2))
+                    out["error"] = open_problem(source, timeout=min(2.0, timeout / 2), checked=True)
                     return
                 ok, frame = cap.read()
                 if not ok or frame is None:

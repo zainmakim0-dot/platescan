@@ -34,4 +34,4 @@ def no_camera_dns(monkeypatch):
     resolve is allowed); tests of the lookup patch getaddrinfo themselves."""
     def unresolved(*a, **kw):
         raise socket.gaierror(socket.EAI_NONAME, "not looked up in tests")
-    monkeypatch.setattr("platescan.api.cameras.getaddrinfo", unresolved)
+    monkeypatch.setattr("platescan.camhosts.getaddrinfo", unresolved)
