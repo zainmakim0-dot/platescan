@@ -211,6 +211,17 @@ class NoFraming:
         await self.app(scope, receive, send_no_framing)
 
 
+class RevalidatedStatic(StaticFiles):
+    """The app's own scripts and styles, which the browser must check with the server before
+    each use (a cheap 304 when unchanged). Without a Cache-Control header a browser guesses a
+    freshness lifetime and keeps running the old JavaScript after an upgrade."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
                https: bool = False, allow_hosts=()) -> FastAPI:
     """Everyone signs in, in either mode (signin.py). `lan`: other devices can connect, so only
@@ -264,7 +275,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
 
     services.paths.media.mkdir(parents=True, exist_ok=True)  # served by api/media.py (checked, audited)
     if static_dir.exists():
-        app.mount("/static", StaticFiles(directory=static_dir), name="static")
+        app.mount("/static", RevalidatedStatic(directory=static_dir), name="static")
 
     def index():
         f = static_dir / "index.html"

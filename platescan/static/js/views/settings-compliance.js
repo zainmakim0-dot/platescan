@@ -99,7 +99,7 @@ export function complianceGroup(kit) {
       byCountry.get(r.country).push(r);
     }
     jurSel.replaceChildren(h('option', { value: '' }, 'Not chosen'),
-      [...byCountry].map(([c, list]) => h('optgroup', { label: COUNTRIES[c] || c },
+      ...[...byCountry].map(([c, list]) => h('optgroup', { label: COUNTRIES[c] || c },
         list.map(r => h('option', { value: r.code }, r.status === 'ok' ? r.label : `${r.label} (${STATUS[r.status][1].toLowerCase()})`)))));
     if (settings) jurSel.value = settings.jurisdiction || '';
   }

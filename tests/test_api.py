@@ -934,3 +934,13 @@ def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp
     monkeypatch.setattr(os, "getcwd", lambda: "/" + "d" * 4100)
     monkeypatch.setattr(os.path, "isfile", lambda p: True)
     assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "samples/lot.mp4"}).json()["source"] == "samples/lot.mp4"
+
+
+def test_static_files_are_revalidated_so_upgrades_reach_the_browser(app_svc):
+    c, s = app_svc
+    from platescan.server import STATIC, create_app
+    from tests.conftest import signed_in
+    client = signed_in(create_app(s), base_url=LOCAL)
+    r = client.get("/static/js/app.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and r.headers.get("etag")
+    assert client.get("/static/js/app.js", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
