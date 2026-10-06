@@ -24,7 +24,7 @@ def test_shell_references_local_assets_only():
 
 
 def test_every_asset_exists():
-    files = ["app.css", "favicon.svg", "js/app.js", "js/api.js", "js/ui.js", "js/motion.js"]
+    files = ["app.css", "favicon.svg", "js/app.js", "js/api.js", "js/ui.js", "js/motion.js", "js/session.js"]
     files += [f"js/views/{v}.js" for v in VIEWS]
     for rel in files:
         p = STATIC / rel

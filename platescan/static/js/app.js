@@ -7,6 +7,7 @@ import {
   plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
+import { changePassword, loadMe } from './session.js';
 
 const $ = sel => document.querySelector(sel);
 const viewEl = $('#view');
@@ -737,8 +738,26 @@ $('#search-btn').setAttribute('aria-keyshortcuts', `${isMac ? 'Meta' : 'Control'
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 applyTheme(storedTheme());
 setConn('connecting');
-render({ focus: false });
-connect();
-loadSettings();
-refreshAlertCount();
-loadCameraNames();
+
+// Who is signed in comes first: every view shows only what the role can do. A password an
+// administrator set must be replaced before anything else loads.
+async function start() {
+  let me = null;
+  try {
+    me = await loadMe();
+  } catch (err) {
+    if (err && err.status === 401) return; // api.js is taking the browser to the sign-in page
+    showLoadError(err);
+    return;
+  }
+  if (me && me.must_change) {
+    viewEl.replaceChildren();
+    while (!(await changePassword({ required: true }))) { /* only Sign out leaves it */ }
+  }
+  render({ focus: false });
+  connect();
+  loadSettings();
+  refreshAlertCount();
+  loadCameraNames();
+}
+start();

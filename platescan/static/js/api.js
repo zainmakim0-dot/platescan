@@ -22,11 +22,11 @@ function detailText(detail, fallback) {
 
 const isAbort = (err, signal) => (signal && signal.aborted) || (err && err.name === 'AbortError');
 
-// ---- signed out on the LAN -----------------------------------------------------------
-// Another device on the LAN needs the access-code cookie; without it (or once it expires)
-// every API call answers 401. Send the browser to the sign-in page once, and come back here
-// afterwards. If a 401 arrives within a minute of being sent there, the cookie did not stick
-// (cookies blocked, say): offer the sign-in page instead of bouncing to it again.
+// ---- signed out ---------------------------------------------------------------------
+// Every API call needs a session cookie; without it (or once it expires) the server answers
+// 401. Send the browser to the sign-in page once, and come back here afterwards. If a 401
+// arrives within a minute of being sent there, the cookie did not stick (cookies blocked,
+// say): offer the sign-in page instead of bouncing to it again.
 
 const SIGNIN_KEY = 'platescan.signin';
 const SIGNIN_LOOP_MS = 60000;
@@ -43,15 +43,32 @@ function signInAgain() {
     sessionStorage.setItem(SIGNIN_KEY, String(Date.now()));
   } catch { /* storage blocked: no loop guard beyond this page */ }
   if (location.pathname === '/login' || Date.now() - last < SIGNIN_LOOP_MS) {
-    toast('This browser did not keep the access code. Allow cookies for this address, then enter the code again.', {
-      kind: 'error', timeout: 0, action: { label: 'Enter code', fn: () => location.assign(target) },
+    toast('This browser did not keep your sign-in. Allow cookies for this address, then sign in again.', {
+      kind: 'error', timeout: 0, action: { label: 'Sign in', fn: () => location.assign(target) },
     });
     return;
   }
   location.assign(target);
 }
+/** The app loaded signed in: a later 401 goes straight to the sign-in page again. */
+export function markSignedIn() {
+  try { sessionStorage.removeItem(SIGNIN_KEY); } catch { /* storage blocked */ }
+}
 // Coming back with Back restores this page from the cache with the flag still set.
 window.addEventListener('pageshow', e => { if (e.persisted) signingIn = false; });
+
+// An administrator set this account's password: until its owner chooses one, every call but
+// /api/me and /api/me/password answers 403 with this text. The shell asks for a new password.
+const MUST_CHANGE = 'Choose a new password first';
+let mustChangeHook = null;
+
+/** onMustChange(fn): fn() runs when a request is refused until the password is changed. */
+export function onMustChange(fn) { mustChangeHook = fn; }
+
+function refused(status, message) {
+  if (status === 401) signInAgain();
+  else if (status === 403 && message.startsWith(MUST_CHANGE) && mustChangeHook) mustChangeHook();
+}
 
 // ---- requests ------------------------------------------------------------------------
 
@@ -63,7 +80,6 @@ async function request(path, init) {
     if (isAbort(err, init.signal)) throw err;
     throw new ApiError(UNREACHABLE, 0); // fetch rejects with a TypeError when the server is down
   }
-  if (r.status === 401) signInAgain();
   return r;
 }
 
@@ -78,7 +94,9 @@ async function handle(r, signal) {
   } catch (err) {
     if (isAbort(err, signal)) throw err; /* otherwise the body is not JSON */
   }
-  throw new ApiError(detailText(detail, r.statusText || `Request failed (${r.status})`), r.status);
+  const message = detailText(detail, r.statusText || `Request failed (${r.status})`);
+  refused(r.status, message);
+  throw new ApiError(message, r.status);
 }
 
 function qs(params) {
@@ -118,8 +136,9 @@ export function upload(path, field, file, { onProgress, params, signal } = {}) {
     xhr.onload = () => {
       done();
       if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.response); return; }
-      if (xhr.status === 401) signInAgain();
-      reject(new ApiError(detailText(xhr.response && xhr.response.detail, `Upload failed (${xhr.status})`), xhr.status));
+      const message = detailText(xhr.response && xhr.response.detail, `Upload failed (${xhr.status})`);
+      refused(xhr.status, message);
+      reject(new ApiError(message, xhr.status));
     };
     xhr.onerror = () => { done(); reject(new ApiError(UNREACHABLE, 0)); };
     xhr.onabort = () => { done(); reject(abortError()); };
@@ -131,3 +150,10 @@ export function upload(path, field, file, { onProgress, params, signal } = {}) {
 }
 
 export function url(path, params) { return path + qs(params); }
+
+/** Sign out: end the session on the server, then go to the sign-in page. */
+export async function signOut() {
+  try { await fetch('/logout', { method: 'POST', redirect: 'manual' }); } catch { /* signed out below anyway */ }
+  markSignedIn();
+  location.assign('/login');
+}

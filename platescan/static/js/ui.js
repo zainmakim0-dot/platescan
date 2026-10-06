@@ -537,8 +537,10 @@ export function closeDialogs() {
  *  dialog stays open and says why in its footer: "<failed[0]> did not <failed[1]>: <reason>"
  *  when `failed` is given (['The note', 'save']), else the reason alone. (A toast would sit
  *  behind the modal.) Escape and a click outside close it, and focus returns to what had it
- *  before. A route change closes it. Returns {el, close}. */
-export function dialog({ title, body, actions = [], className = '', onClose } = {}) {
+ *  before. A route change closes it. `required`: nothing but an action closes it (no close
+ *  button, Escape and a click outside do nothing, a route change leaves it open), for a step
+ *  that must come first. Returns {el, close}. */
+export function dialog({ title, body, actions = [], className = '', onClose, required = false } = {}) {
   const opener = document.activeElement;
   const titleId = uid('dialog-title');
   let closed = false;
@@ -596,13 +598,20 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
     h('div', { class: 'dialog-inner' },
       h('div', { class: 'dialog-head' },
         h('h2', { id: titleId }, title || ''),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('x'))),
+        required ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('x'))),
       bodyNode,
       foot));
 
-  el.addEventListener('close', close);
-  el.addEventListener('pointerdown', e => { downOnBackdrop = e.target === el; });
-  el.addEventListener('click', e => { if (e.target === el && downOnBackdrop) close(); });
+  if (required) {
+    // Escape asks to cancel; refuse. A browser may close it anyway (repeated Escape without a
+    // click in between): open it again.
+    el.addEventListener('cancel', e => e.preventDefault());
+    el.addEventListener('close', () => { if (!closed) el.showModal(); });
+  } else {
+    el.addEventListener('close', close);
+    el.addEventListener('pointerdown', e => { downOnBackdrop = e.target === el; });
+    el.addEventListener('click', e => { if (e.target === el && downOnBackdrop) close(); });
+  }
   // Enter in a single-line field runs the primary action.
   el.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.isComposing || !(e.target instanceof HTMLInputElement)) return;
@@ -613,7 +622,7 @@ export function dialog({ title, body, actions = [], className = '', onClose } = 
 
   document.body.append(el);
   el.showModal();
-  openDialogs.add(quit);
+  if (!required) openDialogs.add(quit);
   const field = el.querySelector('.dialog-body input:not([type=hidden]), .dialog-body select, .dialog-body textarea');
   if (field) field.focus();
   return { el, close };
