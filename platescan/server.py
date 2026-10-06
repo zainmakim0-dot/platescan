@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import anyio
+import anyio.to_thread
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
@@ -31,6 +33,7 @@ NEW_CODE_GONE = ("platescan: --new-code is gone: everyone now signs in with thei
 # webhook URL often holds a token.
 QUIET_LOGGERS = ("httpx", "httpcore")
 NO_FRAMES = "frame-ancestors 'none'"
+THREAD_LIMIT = 200  # anyio's worker threads for sync routes and run_in_threadpool
 
 
 def _host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
@@ -208,6 +211,9 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     (Secure cookies)."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
+        # Sync routes and run_in_threadpool share anyio's pool (40 by default): a few MJPEG
+        # streams and slow camera restarts would otherwise leave every other request waiting.
+        anyio.to_thread.current_default_thread_limiter().total_tokens = THREAD_LIMIT
         if start:
             services.start()
         try:

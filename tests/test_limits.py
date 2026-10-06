@@ -109,3 +109,9 @@ def test_at_most_five_videos_wait_or_run(app, monkeypatch):
         monkeypatch.undo()
         monkeypatch.setattr(s.jobs, "submit", lambda path, name: s.store.add_job(name))
         assert c.post("/api/videos", files={"video": ("7.mp4", b"0123", "video/mp4")}).status_code == 200
+
+
+def test_the_thread_pool_is_raised_at_startup(app):
+    import anyio.to_thread
+    with signed_in(app, base_url=LOCAL) as c:  # entering the client runs the lifespan
+        assert c.portal.call(lambda: anyio.to_thread.current_default_thread_limiter().total_tokens) == 200
