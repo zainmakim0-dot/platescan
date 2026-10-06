@@ -148,6 +148,7 @@ watcher reads every frame of the file on the video's own clock.
 | video | before confirmed | after confirmed | wrong (both) | missed (both) |
 |---|---|---|---|---|
 | lot.mp4 | 9/10 | 9/10 | `AXJL595`, the list snap of `AXJL555` | `AXJL555` |
+| lot.mp4, 2026-10-05 snap fix | | 10/10 | none | none |
 | driving.mp4 | 9/10 | 9/10 | none | `AXJL555` |
 | driving_night.mp4 | 9/10 | 9/10 | none | `AXJL555` |
 
@@ -305,3 +306,14 @@ for s in ("us", "eu"):
 
 The old `PlateReader` takes no model or provider arguments, so it runs exactly as `main` did:
 `cct-xs-v1` with fast-alpr's default providers (CoreML first).
+
+## 2026-10-05: a sure character is never snapped
+
+A user saw AXJL-555 on the demo lot read as AXJL-595 (on the plate list). The reader was
+right (`read` = AXJL555, the last 5 at 100%); the list snap allowed any substitution once any
+character was under 97%, here the L at 75%. Now every character a near match changes must
+itself be under 95%, or one format repair had to change. `scripts/bench_robust.py --robust
+--tiled`: +list 135 → 134/176 (low_res loses BEPC330, driving_fast loses LLHW824: correct
+snaps of confidently wrong characters; rain_heavy gains AXJL555, which every case used to
+snap to AXJL595). `scripts/bench_video.py`: lot.mp4 9/10 with one wrong plate → 10/10, none
+wrong; driving videos unchanged. Accepted: a wrong plate is worse than a missed match.
