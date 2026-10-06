@@ -109,10 +109,12 @@ DEFAULT_SETTINGS: dict = {
     "purposes": ["Parking enforcement", "Access control", "Security incident investigation"],
     "require_purpose": True,
     "audit_retention_days": 730,
+    "max_storage_gb": 20,          # photos + database; 0 = no cap. Held events never count against it.
 }
 # Keys earlier versions stored that mean nothing now; the v3 migration deletes them.
 RETIRED_SETTINGS = ("access_code",)
 USER_COLS = "id, username, role, active, created_at, last_login, must_change"
+ROW_BYTES = 512  # roughly what one event and its alerts take in the database
 GENESIS = "0" * 64  # prev_hash of the first audit row ever written
 
 EVENT_COLS = {"plate", "display", "read", "confidence", "chars", "region", "country", "source",
@@ -175,6 +177,7 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.media_dir = Path(media_dir) if media_dir else self.path.parent / "media"
+        self.photos_allowed = lambda: True  # Services points this at its DiskGuard
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -433,12 +436,52 @@ class Store:
         return True
 
     def prune(self, before: float) -> int:
-        rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE last_seen<?", (before,))
+        """Events last seen before `before` go, with their photos and alerts; held ones stay."""
+        rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE last_seen<? AND hold=0", (before,))
         self._unlink_media(rows)
         with self._lock:
-            self._db.execute("DELETE FROM alerts WHERE event_id IN (SELECT id FROM events WHERE last_seen<?)", (before,))
-            self._db.execute("DELETE FROM events WHERE last_seen<?", (before,))
+            self._db.execute("DELETE FROM alerts WHERE event_id IN (SELECT id FROM events WHERE last_seen<? "
+                             "AND hold=0)", (before,))
+            self._db.execute("DELETE FROM events WHERE last_seen<? AND hold=0", (before,))
         return len(rows)
+
+    def delete_oldest_unheld(self, need_bytes: int, limit: int = 500) -> tuple[int, int]:
+        """The oldest events not on hold go, with their photos and alerts, until their photos
+        (plus ROW_BYTES each for the row) add up to `need_bytes`, or `limit` went. Returns
+        (events removed, photo bytes freed)."""
+        rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE hold=0 ORDER BY last_seen, id LIMIT ?",
+                       (limit,))
+        chosen, freed = [], 0
+        for r in rows:
+            for c in ("frame_path", "crop_path"):
+                if r[c]:
+                    try:
+                        freed += (self.media_dir / r[c]).stat().st_size
+                    except OSError:
+                        pass
+            chosen.append(r)
+            if freed + ROW_BYTES * len(chosen) >= need_bytes:
+                break
+        if not chosen:
+            return 0, 0
+        self._unlink_media(chosen)
+        ids = [r["id"] for r in chosen]
+        marks = ",".join("?" * len(ids))
+        with self._lock:
+            self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({marks})", ids)
+            self._db.execute(f"DELETE FROM events WHERE id IN ({marks})", ids)
+        return len(chosen), freed
+
+    def set_hold(self, event_id: int, hold: bool) -> bool:
+        return self._x("UPDATE events SET hold=? WHERE id=?", (int(bool(hold)), event_id)).rowcount > 0
+
+    def db_live_bytes(self) -> int:
+        """The database's pages in use (freed pages are reused, so the file rarely shrinks)."""
+        with self._lock:
+            pages = self._db.execute("PRAGMA page_count").fetchone()[0]
+            free = self._db.execute("PRAGMA freelist_count").fetchone()[0]
+            size = self._db.execute("PRAGMA page_size").fetchone()[0]
+        return (pages - free) * size
 
     def delete_all(self) -> None:
         with self._lock:
@@ -453,6 +496,8 @@ class Store:
     # -- media ---------------------------------------------------------------
     def save_media(self, event_id: int, frame: np.ndarray | None = None, crop: np.ndarray | None = None,
                    when: float | None = None) -> dict:
+        if not self.photos_allowed():  # the disk is nearly full: the read is kept, its photos not
+            return {}
         day = datetime.fromtimestamp(time.time() if when is None else when).strftime("%Y-%m-%d")
         folder = self.media_dir / day
         folder.mkdir(parents=True, exist_ok=True)

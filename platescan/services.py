@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 import weakref
@@ -16,7 +17,8 @@ from .cameras import CameraManager, LiveSessions
 from .formats import REGIONS
 from .pipeline import Recognizer
 from .registry import CsvRegistry
-from .store import Store
+from .storage import FREE_FLOOR_BYTES, GB, DiskGuard, enforce_cap
+from .store import DEFAULT_SETTINGS, Store
 from .videojobs import VideoJobs
 
 log = logging.getLogger("platescan")
@@ -108,6 +110,10 @@ def validate_settings(patch: dict) -> dict:
         if not 1 <= len(v) <= MAX_PURPOSES or any(len(x) > MAX_PURPOSE_LEN for x in v):
             raise ValueError(f"Give 1 to {MAX_PURPOSES} reasons for access, each up to {MAX_PURPOSE_LEN} characters.")
         p["purposes"] = v
+    if "max_storage_gb" in p:
+        v = p["max_storage_gb"]
+        if not _is_number(v) or not (0 <= float(v) <= 10000):
+            raise ValueError("Keep at most 0 (no limit) to 10000 GB of photos and history.")
     if "audit_retention_days" in p:
         v = p["audit_retention_days"]
         if not _is_intlike(v) or not (365 <= int(v) <= 3650):
@@ -120,10 +126,13 @@ def validate_settings(patch: dict) -> dict:
 
 class Services:
     def __init__(self, paths: Paths | None = None, photo_reader=None, frame_reader_factory=None,
-                 vehicles=None, notifiers=None, start_threads: bool = True) -> None:
+                 vehicles=None, notifiers=None, start_threads: bool = True,
+                 disk_floor_bytes: int = FREE_FLOOR_BYTES, disk_usage=shutil.disk_usage) -> None:
         self.paths = paths or Paths()
         self.paths.root.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.paths.db, self.paths.media)
+        self.disk = DiskGuard(self.paths.root, disk_floor_bytes, disk_usage)
+        self.store.photos_allowed = self.disk.photos_allowed
         self.accounts = Accounts(self.store)
         self.audit = AuditLog(self.store)
         self._settings = self.store.settings()
@@ -184,16 +193,19 @@ class Services:
 
     # -- background ------------------------------------------------------------------
     def janitor_once(self, now: float | None = None) -> int:
-        """Prune expired sessions, audit rows past their own retention, and plate history past
-        retention_days. Returns how many plate events were removed."""
+        """Prune expired sessions, audit rows past their own retention, plate history past
+        retention_days, then the oldest plate history past max_storage_gb (held events stay).
+        Returns how many plate events were removed."""
         now = time.time() if now is None else now
         settings = self.settings()
         self.accounts.prune(now)
         self.audit.prune(int(settings.get("audit_retention_days", 730)), now)
         days = int(settings.get("retention_days", 30))
-        if days <= 0:
-            return 0
-        return self.store.prune(before=now - days * 86400)
+        removed = self.store.prune(before=now - days * 86400) if days > 0 else 0
+        cap = float(settings.get("max_storage_gb", DEFAULT_SETTINGS["max_storage_gb"]))
+        removed += enforce_cap(self.store, int(cap * GB))
+        self.disk.low(fresh=True)  # logs (at most hourly) when the disk is nearly full
+        return removed
 
     def _loop(self, every: float, fn) -> None:
         while not self._stop.wait(every):
