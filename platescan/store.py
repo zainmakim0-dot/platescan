@@ -538,6 +538,10 @@ class Store:
         rows = self._q("SELECT * FROM jobs WHERE id=?", (job_id,))
         return dict(rows[0]) if rows else None
 
+    def count_jobs(self, statuses=("queued", "running")) -> int:
+        marks = ",".join("?" * len(statuses))
+        return self._q(f"SELECT COUNT(*) AS n FROM jobs WHERE status IN ({marks})", tuple(statuses))[0]["n"]
+
     def list_jobs(self, limit: int = 20) -> list[dict]:
         return [dict(r) for r in self._q("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))]
 

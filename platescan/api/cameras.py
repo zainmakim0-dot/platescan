@@ -5,12 +5,15 @@ import asyncio
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
+import weakref
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
+from starlette.datastructures import UploadFile
 
 from ..audit import record
 from ..cameras import probe_source
@@ -19,6 +22,10 @@ from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, ser
 router = APIRouter(dependencies=[VIEWER])
 RESTART_GRACE_S = 15.0  # how long an MJPEG stream waits for a restarting camera's new watcher
 TOO_BIG = "Videos are limited to 500 MB."
+MAX_ACTIVE_VIDEOS = 5  # queued + running (+ uploads still arriving)
+TOO_MANY_VIDEOS = (f"{MAX_ACTIVE_VIDEOS} videos are already waiting or being read. "
+                   "Try again when one of them finishes.")
+NO_VIDEO = "Send the video as a file in the form field \"video\"."
 
 
 ZONE_ERROR = "zone must be [x1, y1, x2, y2] fractions with x1<x2 and y1<y2."
@@ -244,15 +251,51 @@ def _save_upload(src, dest, known_size: int | None) -> None:
         raise
 
 
+_uploading: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # Services -> uploads arriving
+_uploading_lock = threading.Lock()
+
+
+def _reserve_video_slot(svc) -> None:
+    """Count this upload against MAX_ACTIVE_VIDEOS before any of it is read; 429 when full."""
+    with _uploading_lock:
+        arriving = _uploading.get(svc, 0)
+        if svc.store.count_jobs() + arriving >= MAX_ACTIVE_VIDEOS:
+            raise HTTPException(429, TOO_MANY_VIDEOS)
+        _uploading[svc] = arriving + 1
+
+
+def _release_video_slot(svc) -> None:
+    with _uploading_lock:
+        _uploading[svc] = max(0, _uploading.get(svc, 0) - 1)
+
+
 @router.post("/api/videos", dependencies=[OPERATOR])
-async def upload_video(request: Request, video: UploadFile = File(...)):
+async def upload_video(request: Request):
+    """multipart/form-data with the file in "video". The form is read here, after the queue
+    check, so a refused upload is never spooled to disk."""
     svc = services(request)
-    if video.size is not None and video.size > MAX_VIDEO:
-        raise HTTPException(413, TOO_BIG)
-    name = _display_name(video.filename)  # shown to people; never part of a path
-    dest = svc.paths.uploads / f"{int(time.time() * 1000)}-{uuid.uuid4().hex}{_safe_ext(video.filename)}"
-    await run_in_threadpool(_save_upload, video.file, dest, video.size)
-    jid = await run_in_threadpool(svc.jobs.submit, dest, name)
+    await run_in_threadpool(_reserve_video_slot, svc)
+    try:
+        try:
+            form = await request.form(max_files=1, max_fields=10)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(400, NO_VIDEO)
+        try:
+            video = form.get("video")
+            if not isinstance(video, UploadFile):
+                raise HTTPException(400, NO_VIDEO)
+            if video.size is not None and video.size > MAX_VIDEO:
+                raise HTTPException(413, TOO_BIG)
+            name = _display_name(video.filename)  # shown to people; never part of a path
+            dest = svc.paths.uploads / f"{int(time.time() * 1000)}-{uuid.uuid4().hex}{_safe_ext(video.filename)}"
+            await run_in_threadpool(_save_upload, video.file, dest, video.size)
+            jid = await run_in_threadpool(svc.jobs.submit, dest, name)
+        finally:
+            await form.close()
+    finally:
+        _release_video_slot(svc)
     return await run_in_threadpool(svc.store.get_job, jid)
 
 

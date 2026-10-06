@@ -89,3 +89,23 @@ def test_a_normal_upload_still_works(app):
         assert r.status_code == 200 and r.json()["plates"]
         big = c.post("/api/scan", files={"image": ("a.jpg", b"x" * (27 * MB), "image/jpeg")})
         assert big.status_code == 413 and "26 MB" in big.json()["detail"]
+
+
+def test_at_most_five_videos_wait_or_run(app, monkeypatch):
+    from platescan.api import cameras as camapi
+    s = app.state.services
+    monkeypatch.setattr(s.jobs, "submit", lambda path, name: s.store.add_job(name))  # stays "queued"
+    with signed_in(app, role="operator", base_url=LOCAL) as c:
+        assert c.post("/api/videos", data={"x": "1"}).status_code == 400  # no file
+        for i in range(5):
+            r = c.post("/api/videos", files={"video": (f"{i}.mp4", b"0123", "video/mp4")})
+            assert r.status_code == 200, r.text
+        spooled = []
+        monkeypatch.setattr(camapi, "_save_upload", lambda *a: spooled.append(a))
+        r = c.post("/api/videos", files={"video": ("6.mp4", b"0123", "video/mp4")})
+        assert r.status_code == 429 and "5 videos" in r.json()["detail"] and not spooled
+        assert len(list(s.paths.uploads.iterdir())) == 5
+        s.store.update_job(s.store.list_jobs(1)[0]["id"], status="done")  # one finishes: room again
+        monkeypatch.undo()
+        monkeypatch.setattr(s.jobs, "submit", lambda path, name: s.store.add_job(name))
+        assert c.post("/api/videos", files={"video": ("7.mp4", b"0123", "video/mp4")}).status_code == 200
