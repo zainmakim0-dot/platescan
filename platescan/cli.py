@@ -36,11 +36,25 @@ EXPORT_FIELDS = ["id", "plate", "display", "confidence", "source", "camera_id", 
                  "vehicle_type", "vehicle_color", "note"]
 
 
+DATA_HELP = ("the data folder (default: $PLATESCAN_DATA, else data/ in a source checkout, "
+             "else ~/Library/Application Support/platescan)")
+
+
+def _split_data(argv: list[str]) -> tuple[str | None, list[str]]:
+    """A leading `--data DIR` (or `--data=DIR`), taken off before the subcommand."""
+    if argv and argv[0] == "--data" and len(argv) > 1:
+        return argv[1], argv[2:]
+    if argv and argv[0].startswith("--data="):
+        return argv[0].split("=", 1)[1], argv[1:]
+    return None, argv
+
+
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="platescan",
         description="Read license plates from photos, folders, and videos; search and export saved history.",
     )
+    ap.add_argument("--data", metavar="DIR", help=DATA_HELP)
     sub = ap.add_subparsers(dest="command")
 
     p_scan = sub.add_parser("scan", help="scan photos, folders, or videos for plates")
@@ -395,15 +409,12 @@ def _cmd_users(args, svc) -> int:
     return 0
 
 
-def _account_services():
+def _account_services(paths):
     """Just the database, for `platescan users`: no models are loaded."""
     from types import SimpleNamespace
 
     from .accounts import Accounts
     from .audit import AuditLog
-    from .services import Paths
-
-    paths = Paths()
     store = Store(paths.db, paths.media)
     return SimpleNamespace(store=store, accounts=Accounts(store), audit=AuditLog(store), stop=store.close)
 
@@ -428,8 +439,9 @@ def _cmd_web(rest: list[str]) -> int:
 
 def main(argv: list[str] | None = None, services=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    data, argv = _split_data(argv)
     if argv and argv[0] == "web":
-        return _cmd_web(argv[1:])
+        return _cmd_web((["--data", data] if data else []) + argv[1:])
     if argv and argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help"):
         argv = ["scan", *argv]  # `platescan photo.jpg` == `platescan scan photo.jpg`
 
@@ -444,11 +456,14 @@ def main(argv: list[str] | None = None, services=None) -> int:
         return 2
 
     owns_services = services is None
+    if owns_services:
+        from .services import Paths, data_dir
+        paths = Paths(data_dir(data or args.data))
     if owns_services and args.command == "users":
-        services = _account_services()
+        services = _account_services(paths)
     elif owns_services:
         from .services import default_services
-        services = default_services()
+        services = default_services(paths)
     try:
         if args.command == "scan":
             return _cmd_scan(args, services)

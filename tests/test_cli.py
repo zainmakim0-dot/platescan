@@ -1,7 +1,10 @@
 import json
+import sys
+from pathlib import Path
 import time
 
 import cv2
+import pytest
 import numpy as np
 
 from platescan import cli
@@ -226,7 +229,45 @@ def test_users_commands(tmp_path, capsys, monkeypatch):
 
 def test_users_without_services_opens_only_the_database(tmp_path, monkeypatch, capsys):
     import platescan.services as services_mod
-    monkeypatch.setattr(services_mod, "Paths", lambda: Paths(tmp_path))
+    monkeypatch.setenv("PLATESCAN_DATA", str(tmp_path))
     monkeypatch.setattr(services_mod, "default_services", lambda *a, **k: (_ for _ in ()).throw(AssertionError("models")))
     assert cli.main(["users", "list"]) == 0
     assert (tmp_path / "platescan.db").exists()
+
+
+def test_data_folder_flag_env_and_default(tmp_path, monkeypatch):
+    from platescan import services as services_mod
+    from platescan.services import data_dir, default_data_dir
+    monkeypatch.delenv("PLATESCAN_DATA", raising=False)
+    checkout = Path(services_mod.__file__).resolve().parent.parent
+    assert default_data_dir() == checkout / "data"                     # tests run from the checkout
+    assert data_dir() == (checkout / "data").resolve()
+    monkeypatch.setenv("PLATESCAN_DATA", str(tmp_path / "env"))
+    assert Paths().root == data_dir() == tmp_path / "env"
+    assert data_dir(tmp_path / "flag") == tmp_path / "flag"           # --data wins over the variable
+    assert data_dir("~/x", environ={}) == Path("~/x").expanduser().resolve()
+
+
+def test_default_outside_a_checkout_is_application_support(tmp_path, monkeypatch):
+    from platescan import services as services_mod
+    pkg = tmp_path / "site-packages" / "platescan"
+    pkg.mkdir(parents=True)
+    monkeypatch.setattr(services_mod, "__file__", str(pkg / "services.py"))
+    assert services_mod.default_data_dir() == Path.home() / "Library" / "Application Support" / "platescan"
+
+
+@pytest.mark.parametrize("argv", [["--data", "{d}", "users", "list"], ["--data={d}", "users", "list"]])
+def test_cli_data_flag(tmp_path, monkeypatch, capsys, argv):
+    import platescan.services as services_mod
+    monkeypatch.setenv("PLATESCAN_DATA", str(tmp_path / "not-this"))
+    monkeypatch.setattr(services_mod, "default_services", lambda *a, **k: (_ for _ in ()).throw(AssertionError("models")))
+    assert cli.main([a.format(d=tmp_path / "chosen") for a in argv]) == 0
+    assert (tmp_path / "chosen" / "platescan.db").exists() and not (tmp_path / "not-this").exists()
+
+
+def test_cli_web_passes_data_through(monkeypatch, tmp_path):
+    from platescan import server
+    seen = {}
+    monkeypatch.setattr(server, "main", lambda: seen.update(argv=list(sys.argv)))
+    cli.main(["--data", str(tmp_path), "web", "--port", "9"])
+    assert seen["argv"] == ["platescan-web", "--data", str(tmp_path), "--port", "9"]

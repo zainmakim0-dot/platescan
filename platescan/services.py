@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .accounts import Accounts
@@ -22,12 +23,29 @@ from .store import DEFAULT_SETTINGS, Store
 from .videojobs import VideoJobs
 
 log = logging.getLogger("platescan")
-DATA = Path(__file__).resolve().parent.parent / "data"
+DATA_ENV = "PLATESCAN_DATA"
+APP_SUPPORT = Path("~/Library/Application Support/platescan")
+
+
+def default_data_dir() -> Path:
+    """The checkout's data/ when running from a source checkout (pyproject.toml beside the
+    package folder), otherwise ~/Library/Application Support/platescan."""
+    checkout = Path(__file__).resolve().parent.parent
+    if (checkout / "pyproject.toml").is_file():
+        return checkout / "data"
+    return APP_SUPPORT.expanduser()
+
+
+def data_dir(flag: str | Path | None = None, environ=None) -> Path:
+    """Where platescan keeps its data: --data, else $PLATESCAN_DATA, else default_data_dir()."""
+    environ = os.environ if environ is None else environ
+    chosen = flag or environ.get(DATA_ENV) or default_data_dir()
+    return Path(chosen).expanduser().resolve()
 
 
 @dataclass(frozen=True)
 class Paths:
-    root: Path = DATA
+    root: Path = field(default_factory=data_dir)
 
     @property
     def db(self) -> Path:

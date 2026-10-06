@@ -280,7 +280,7 @@ def _run_main(monkeypatch, tmp_path, *argv):
     s = Services(Paths(tmp_path), photo_reader=_Reader(), frame_reader_factory=None, vehicles=None,
                  notifiers=[], start_threads=False)
     ran = {}
-    monkeypatch.setattr(services_mod, "default_services", lambda paths=None: s)
+    monkeypatch.setattr(services_mod, "default_services", lambda paths=None: ran.update(paths=paths) or s)
     monkeypatch.setattr(server_mod, "serve", lambda app, **kw: ran.update(app=app, **kw))
     monkeypatch.setattr(sys, "argv", ["platescan-web", *argv])
     from platescan.server import main
@@ -488,7 +488,14 @@ def test_the_web_app_logs_no_api_key_or_webhook_token(caplog):
         assert not ok and token not in detail                                  # shown in Settings, and logged
         logging.getLogger("platescan").warning("webhook failed: %s", detail)
 
+    from platescan.server import MaskSecrets
+
     levels = {name: logging.getLogger(name).level for name in QUIET_LOGGERS}
+    # An earlier test's configure_logging() may have left MaskSecrets on a handler that lives
+    # for the whole run; it rewrites records in place, so take it off to see the leak first.
+    masking = [(h, f) for h in logging.getLogger().handlers for f in h.filters if isinstance(f, MaskSecrets)]
+    for h, f in masking:
+        h.removeFilter(f)
     try:
         for name in QUIET_LOGGERS:                                              # as before the fix...
             logging.getLogger(name).setLevel(logging.NOTSET)
@@ -503,6 +510,8 @@ def test_the_web_app_logs_no_api_key_or_webhook_token(caplog):
     finally:
         for name, level in levels.items():
             logging.getLogger(name).setLevel(level)
+        for h, f in masking:
+            h.addFilter(f)
 
 
 def test_carsxe_refusal_message_never_repeats_the_key():
@@ -646,3 +655,39 @@ def test_session_cookie_is_secure_under_https_from_main(monkeypatch, tmp_path):
     c = TestClient(ran["app"], client=LOCAL, base_url="https://localhost")
     r = login(c, username="admin")
     assert r.status_code == 303 and "Secure" in r.headers["set-cookie"] and "HttpOnly" in r.headers["set-cookie"]
+
+
+def test_main_data_flag_and_env(monkeypatch, tmp_path, capsys):
+    _, ran = _run_main(monkeypatch, tmp_path, "--data", str(tmp_path / "flag"))
+    assert ran["paths"].root == tmp_path / "flag"
+    monkeypatch.setenv("PLATESCAN_DATA", str(tmp_path / "env"))
+    _, ran = _run_main(monkeypatch, tmp_path)
+    assert ran["paths"].root == tmp_path / "env"
+
+
+def test_log_file_rotates_and_no_secret_is_logged_at_startup(monkeypatch, tmp_path, capsys):
+    import logging
+    import logging.handlers
+
+    from platescan.server import LOG_FILE_BYTES, LOG_FILE_COUNT
+    log_file = tmp_path / "logs" / "platescan.log"
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        s, ran = _run_main(monkeypatch, tmp_path, "--log-file", str(log_file),
+                           "--camera", "rtsp://admin:s3cret-pw@cam.local/live?token=t0k3n")
+        files = [h for h in root.handlers if isinstance(h, logging.handlers.RotatingFileHandler)]
+        assert len(files) == 1 and files[0].maxBytes == LOG_FILE_BYTES == 10 * 1024 * 1024
+        assert files[0].backupCount == LOG_FILE_COUNT == 5
+        logging.getLogger("platescan").warning("camera failed: %s", "rtsp://admin:s3cret-pw@cam.local/live?token=t0k3n")
+        files[0].flush()
+        text = log_file.read_text()
+        assert "camera failed: rtsp://admin:•••@cam.local/live?token=•••" in text
+        out = capsys.readouterr()
+        for secret in ("s3cret-pw", "t0k3n", PASSWORD):
+            assert secret not in text and secret not in out.out and secret not in out.err
+    finally:
+        for h in root.handlers[:]:
+            if h not in before:
+                root.removeHandler(h)
+                h.close()

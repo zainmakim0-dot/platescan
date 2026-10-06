@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import logging.handlers
+import re
 import sys
 import threading
 from pathlib import Path
@@ -18,6 +20,7 @@ from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, engine
 from .api import auditlog, cameras, events, manage, scan, stream, users
+from .redact import mask_source
 from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
 from .signin import AuthMiddleware, install_signin_routes
 
@@ -304,8 +307,40 @@ def serve(app: FastAPI, **config) -> None:
         sys.exit(3)  # uvicorn's own exit code for a server that never started (port in use, ...)
 
 
-def configure_logging() -> None:
+LOG_FILE_BYTES = 10 * 1024 * 1024
+LOG_FILE_COUNT = 5
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+
+
+class MaskSecrets(logging.Filter):
+    """A last line of defence: any URL in a log line loses its password, user name and
+    credential-like query values (redact.mask_source), whatever logged it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        masked = _URL.sub(lambda m: mask_source(m.group(0)), msg)
+        if masked != msg:
+            record.msg, record.args = masked, None
+        return True
+
+
+def configure_logging(log_file: str | Path | None = None) -> None:
+    """INFO to stderr and, with `log_file`, to that file too (10 MB, then rotated; 5 kept)."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    root = logging.getLogger()
+    if log_file:
+        path = Path(log_file).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(path, maxBytes=LOG_FILE_BYTES, backupCount=LOG_FILE_COUNT,
+                                                       encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        root.addHandler(handler)
+    for handler in root.handlers:
+        if not any(isinstance(f, MaskSecrets) for f in handler.filters):
+            handler.addFilter(MaskSecrets())
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
 
@@ -322,7 +357,7 @@ def main() -> None:
     import argparse
 
     from .security import ensure_cert, is_loopback, lan_addresses, lan_urls
-    from .services import default_services
+    from .services import Paths, data_dir, default_services
     from .vehicle import provider_name
 
     ap = argparse.ArgumentParser(prog="platescan-web", description="Run the plate scanner web app.")
@@ -336,6 +371,10 @@ def main() -> None:
     ap.add_argument("--key", metavar="PATH", help="the private key for --cert (PEM)")
     ap.add_argument("--insecure-http", action="store_true",
                     help="allow plain HTTP with a network --host (not recommended)")
+    ap.add_argument("--data", metavar="DIR",
+                    help="the data folder (default: $PLATESCAN_DATA, else data/ in a source checkout, "
+                         "else ~/Library/Application Support/platescan)")
+    ap.add_argument("--log-file", metavar="PATH", help="also log to PATH (rotated at 10 MB, 5 kept)")
     ap.add_argument("--new-code", action="store_true", help=argparse.SUPPRESS)  # retired: explained below
 
     def host_arg(value: str) -> str:
@@ -366,8 +405,8 @@ def main() -> None:
         if not args.insecure_http:
             ap.error(LAN_NEEDS_HTTPS.format(host=args.host))
         print(INSECURE_HTTP_WARNING, file=sys.stderr)
-    configure_logging()
-    svc = default_services()
+    configure_logging(args.log_file)
+    svc = default_services(Paths(data_dir(args.data)))
     tls = {}
     if args.cert:
         tls = {"ssl_certfile": args.cert, "ssl_keyfile": args.key}
@@ -397,6 +436,7 @@ def main() -> None:
     scheme = "https" if args.https else "http"
     here = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"platescan running at {scheme}://{here}:{args.port}")
+    print(f"data folder: {svc.paths.root}")
     if svc.accounts.needs_setup():
         print(f"Open {scheme}://127.0.0.1:{args.port}/setup on this Mac to create the administrator account")
     if lan:
