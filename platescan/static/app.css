@@ -486,7 +486,8 @@ body {
   left: 0; right: 0; bottom: 0;
   z-index: 20;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr); /* four or five tabs: a viewer has no Scan */
   height: calc(var(--tabs-h) + var(--safe-b));
   padding: 0 4px var(--safe-b);
   border-top: 1px solid var(--hairline);
@@ -671,6 +672,10 @@ body {
 .account-row.danger { color: var(--red-text); }
 .dialog.account-dialog { width: min(440px, calc(100vw - 32px)); }
 #sheet-account .account-panel { padding-top: 4px; }
+
+/* where this account's role leaves some controls out */
+.role-note { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.role-note .icon { flex: none; width: 16px; height: 16px; margin-top: 1px; }
 
 .alert-banner dl.pairs dt, .alert-more { color: var(--text-2); }
 

@@ -518,6 +518,17 @@ export function emptyState({ title, body, action, icon: name, level = 2, art = t
     actions.length ? h('div', { class: 'actions' }, actions.map(a => btn(a))) : null);
 }
 
+/** Where a whole page or section needs a higher role than the signed-in one: the empty
+ *  state's look, with the person icon. */
+export function needsRole({ title, body, level = 2 } = {}) {
+  return emptyState({ icon: 'person', title, body, level });
+}
+
+/** A one-line note where some controls are missing for this role. */
+export function roleNote(text) {
+  return h('p', { class: 'role-note' }, icon('person'), h('span', null, text));
+}
+
 let uidCounter = 0;
 export function uid(prefix = 'ps') { uidCounter += 1; return `${prefix}-${uidCounter}`; }
 

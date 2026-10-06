@@ -3,12 +3,14 @@
 // candidates, and actions (copy, correct, watch, open history).
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { canOperate } from '../session.js';
 import {
   countUp, flipIn, lockOn, pulse, readSequence, reducedMotion, reveal, routeTransition, scanSweep, sequence,
 } from '../motion.js';
 import {
   alertBadge, btn, copyText, dialog, emptyState, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isPossible, isTyping,
   likeDisplay, listBadge, lookupFailed, modKey, pairs, pct, plateChip, plateHref, readChip, sentence, toast, uid, vehicleNode, watchPlate,
+  needsRole,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -170,6 +172,13 @@ function candidateChip(c) {
 
 export function mount(root) {
   setTitle('Scan');
+  if (!canOperate()) {
+    root.replaceChildren(needsRole({
+      title: 'Scanning needs an operator account',
+      body: 'Your account can look at plates, cameras and alerts, but not scan photos or videos. Ask an administrator if you need to.',
+    }));
+    return undefined;
+  }
 
   let disposed = false;
   const offs = []; // cleanup functions

@@ -7,7 +7,7 @@ import {
   plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
-import { accountPanel, avatar, changePassword, loadMe, onMe, openAccount } from './session.js';
+import { accountPanel, avatar, canOperate, changePassword, loadMe, onMe, openAccount } from './session.js';
 
 const $ = sel => document.querySelector(sel);
 const viewEl = $('#view');
@@ -428,7 +428,9 @@ function renderBanner({ pulse: arriving = false } = {}) {
       plate ? h('a', {
         class: 'btn sm primary', href: plateHref(plate), 'data-action': 'open', onClick: () => dropAlert(a),
       }, 'Open plate') : null,
-      h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss'),
+      // Dismissing acknowledges the alert for everyone (operators); a viewer only hides the banner.
+      canOperate() || test ? h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss')
+        : h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dropAlert(a) }, 'Hide'),
       more > 0 ? h('a', { class: 'alert-more', href: '/watchlist', 'data-action': 'more' },
         more === 1 ? '1 more alert' : `${more} more alerts`) : null),
   );
@@ -746,6 +748,11 @@ function renderAccount(me) {
     h('span', { class: 'account-name' }, h('strong', null, me.username), h('span', null, role)),
     icon('chevron-right'));
   sheetAccount.replaceChildren(accountPanel({ before: fn => { closeSheet(); fn(); } }));
+  // Pages the role cannot use at all leave the navigation (the page itself says why, if opened).
+  const hide = { scan: !canOperate(), live: !canOperate() };
+  for (const a of document.querySelectorAll('[data-route]')) {
+    if (a.dataset.route in hide) (a.closest('li') || a).hidden = hide[a.dataset.route];
+  }
 }
 onMe(renderAccount);
 

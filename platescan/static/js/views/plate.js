@@ -10,6 +10,7 @@
 // are written into those places when they come.
 import { get, send } from '../api.js';
 import { bus, navigate, setTitle } from '../app.js';
+import { canOperate, isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
   DIRECTIONS, alertBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
@@ -382,16 +383,16 @@ export function mount(root, params) {
     const part = h('section', { class: 'pd-side-part', 'aria-label': 'Watch' }, h('h2', null, 'Watch'));
     if (!rules.length) {
       part.append(
-        h('p', { class: 'muted' }, 'Not watched. Watch it to get an alert whenever it is read.'),
-        h('div', { class: 'actions' },
-          h('button', { type: 'button', class: 'btn', 'data-key': 'watch', onClick: watch }, icon('watch'), 'Watch this plate')));
+        h('p', { class: 'muted' }, canOperate() ? 'Not watched. Watch it to get an alert whenever it is read.' : 'Not watched.'),
+        ...(canOperate() ? [h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn', 'data-key': 'watch', onClick: watch }, icon('watch'), 'Watch this plate'))] : []));
       return part;
     }
     part.append(h('ul', { class: 'pd-rules' }, rules.map(r => h('li', null,
       watchedLine(r),
       r.fuzzy ? h('p', { class: 'hint' }, 'Lookalike reads alert too.') : null,
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'btn sm', 'data-key': 'watch', onClick: () => stopWatching(r) }, 'Stop watching'))))));
+      canOperate() ? h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'btn sm', 'data-key': 'watch', onClick: () => stopWatching(r) }, 'Stop watching')) : null))));
     return part;
   }
 
@@ -438,10 +439,12 @@ export function mount(root, params) {
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
         ev.note ? h('p', { class: 'pd-note' }, h('span', { class: 'pd-note-label' }, 'Note'), ' ', ev.note) : null,
-        h('div', { class: 'actions pd-actions' },
+        // Correcting and notes are for operators; deleting, administrators.
+        canOperate() ? h('div', { class: 'actions pd-actions' },
           h('button', { type: 'button', class: 'btn sm', 'data-key': `correct-${ev.id}`, onClick: () => correct(ev) }, icon('edit'), 'Correct read'),
           h('button', { type: 'button', class: 'btn sm', 'data-key': `note-${ev.id}`, onClick: () => editNote(ev) }, ev.note ? 'Edit note' : 'Add note'),
-          h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete'))));
+          isAdmin() ? h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete') : null)
+          : null));
   }
 
   function timelineNode(events) {
@@ -564,12 +567,13 @@ export function mount(root, params) {
       ? h('div', { class: 'pd-missing-body' },
         rules.map(watchedLine),
         h('p', null, 'You get an alert the first time a scan or a camera reads it.'))
-      : 'Watch it to get an alert the first time a scan or a camera reads it.';
+      : canOperate() ? 'Watch it to get an alert the first time a scan or a camera reads it.'
+        : 'An operator can watch it, to get an alert the first time a scan or a camera reads it.';
     const empty = emptyState({
       title: `Never seen ${display}, and it is not on your list.`,
       body,
       action: [
-        watched
+        !canOperate() ? null : watched
           ? { label: 'Stop watching', fn: () => stopWatching(rules[0]), attrs: { 'data-key': 'watch' } }
           : { label: 'Watch this plate', kind: 'primary', icon: 'watch', fn: watch, attrs: { 'data-key': 'watch' } },
         { label: 'Search similar', href: `/plates?q=${encodeURIComponent(key)}&lookalike=1`, icon: 'search' },

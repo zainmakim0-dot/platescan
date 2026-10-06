@@ -11,6 +11,7 @@
 // page idles cheaply.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, reducedMotion, sequence } from '../motion.js';
 import {
   DIRECTIONS, alertBadge, btn, debounce, dialog, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, listBadge,
@@ -224,7 +225,9 @@ export function mount(root) {
   watchItem.classList.add('cam-sum-watching');
   viewItem.classList.add('cam-sum-view');
   const summary = h('div', { class: 'cam-summary' }, summaryList);
-  const addBtn = btn({ label: 'Add camera', kind: 'primary', icon: 'camera', fn: () => cameraDialog() });
+  // Adding, editing, starting and removing cameras is for administrators; everyone sees them.
+  const admin = isAdmin();
+  const addBtn = admin ? btn({ label: 'Add camera', kind: 'primary', icon: 'camera', fn: () => cameraDialog() }) : null;
   const bar = h('div', { class: 'cam-bar', hidden: true }, summary, addBtn);
   const notice = h('p', { class: 'cam-notice', role: 'status', hidden: true });
   const loading = h('p', { class: 'cam-loading' }, 'Loading cameras…');
@@ -236,6 +239,14 @@ export function mount(root) {
 
   /** No cameras: what a camera can be, and the two ways to add one. */
   function emptyCameras() {
+    if (!admin) {
+      const quiet = emptyState({
+        icon: 'camera', title: 'No cameras yet',
+        body: 'An administrator adds cameras here. Once one is watching, its picture and the plates it reads show on this page.',
+      });
+      quiet.classList.add('cam-empty');
+      return quiet;
+    }
     const el = emptyState({
       icon: 'camera',
       title: 'No cameras yet',
@@ -393,7 +404,7 @@ export function mount(root) {
     const statusLabel = h('span', null);
     const statusBadge = h('span', { class: 'badge' }, statusDot, statusLabel);
     const statusEl = h('p', { class: 'cam-status' }, statusBadge);
-    const menu = makeMenu(() => cam);
+    const menu = admin ? makeMenu(() => cam) : null;
     const detailEl = h('p', { class: 'cam-detail', hidden: true });
     const media = h('div', { class: 'cam-media' });
     const statsEl = h('div', { class: 'cam-stats' });
@@ -408,7 +419,7 @@ export function mount(root) {
       h('header', { class: 'cam-head' },
         h('div', { class: 'cam-title' }, nameEl, sourceEl),
         statusEl,
-        menu.el),
+        menu ? menu.el : null),
       detailEl,
       h('div', { class: 'cam-body' },
         h('div', { class: 'cam-main' }, media, statsEl),
@@ -813,7 +824,7 @@ export function mount(root) {
       renderStats();
       renderMedia();
       renderInView();
-      menu.refresh();
+      if (menu) menu.refresh();
     }
 
     /** A camera that was just added: it rises in. */
@@ -828,7 +839,7 @@ export function mount(root) {
     function destroy({ animate = false } = {}) {
       if (recentCtl) recentCtl.abort();
       reloadRecent.cancel();
-      menu.destroy();
+      if (menu) menu.destroy();
       stopImg(mediaImg);
       mediaImg = null;
       if (!animate || !moving() || !el.isConnected) { el.remove(); return; }
@@ -1032,7 +1043,8 @@ export function mount(root) {
         probeOut.replaceChildren(h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i'))),
           'Testing the connection…');
         try {
-          const r = await send('POST', '/api/cameras/probe', { source });
+          // An unchanged source is the masked one the server showed: it tests the stored one.
+          const r = await send('POST', '/api/cameras/probe', editing ? { source, camera_id: cam.id } : { source });
           if (ticket !== probeCtl || !probeOut.isConnected) return;
           if (r && r.ok) {
             probeOut.dataset.state = 'ok';
@@ -1107,6 +1119,9 @@ export function mount(root) {
       const z = zone ? zone.value() : (cfg.zone || null);
       if (validZone(z)) config.zone = z;
       const payload = { name, source, loop: loopIn.checked, config };
+      // The server shows a source with its password masked (rtsp://user:•••@host/…). Unless it
+      // was edited, leave it out, so the stored one stays.
+      if (editing && source === String(cam.source || '').trim()) delete payload.source;
       try {
         if (editing) {
           await send('PATCH', `/api/cameras/${cam.id}`, payload);

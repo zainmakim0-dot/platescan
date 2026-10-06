@@ -12,6 +12,7 @@
 // in the DOM before any of it moves.
 import { get, url } from '../api.js';
 import { bus, navigate, replaceQuery, setTitle } from '../app.js';
+import { isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
@@ -248,7 +249,7 @@ export function mount(root, params) {
   const status = h('p', { class: 'sr-only', role: 'status' });
   const csv = h('a', { class: 'btn sm plain', download: 'platescan-events.csv', href: '/api/events.csv' }, icon('download'), 'Download CSV');
   const jsonl = h('a', { class: 'btn sm plain', download: 'platescan-events.jsonl', href: '/api/events.jsonl' }, icon('download'), 'Download JSONL');
-  const exportsBox = h('div', { class: 'pl-exports' }, csv, jsonl);
+  const exportsBox = h('div', { class: 'pl-exports', hidden: !isAdmin() }, csv, jsonl); // exports: administrators
   const newer = h('button', { type: 'button', class: 'btn sm primary', hidden: true, onClick: () => setPage(1) }, 'Show new sightings');
   const range = h('span', { class: 'pl-range tabular' });
   const prev = h('button', { type: 'button', class: 'btn sm', onClick: () => setPage(state.page - 1) }, icon('chevron-left'), 'Previous');

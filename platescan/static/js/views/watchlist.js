@@ -8,9 +8,10 @@
 // tint, a new alert rises and tints once, and the counts roll.
 import { get, send } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, saveWatch,
+  REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
   timeAgo, toast, uid, whereOf,
 } from '../ui.js';
 
@@ -67,6 +68,10 @@ function keepFocus(box, fallback, fn) {
 
 export function mount(root) {
   setTitle('Watchlist');
+  // Viewers see the list and the alerts; operators add, change and dismiss; only an
+  // administrator turns the unlisted-plate alert on or off (it is a setting).
+  const operate = canOperate();
+  const admin = isAdmin();
   let alive = true;
   let rules = null; // null while loading
   let alerts = null;
@@ -201,8 +206,8 @@ export function mount(root) {
   function renderUnlistedNote() {
     unlistedNote.replaceChildren();
     if (listCount === 0) {
-      unlistedNote.append('Your plate list is empty, so every read would alert. ',
-        h('a', { href: '/settings' }, 'Add a plate list in Settings'), '.');
+      unlistedNote.append('Your plate list is empty, so every read would alert.',
+        admin ? [' ', h('a', { href: '/settings' }, 'Add a plate list in Settings'), '.'] : null);
     }
     unlistedNote.hidden = listCount !== 0;
   }
@@ -236,6 +241,7 @@ export function mount(root) {
           h('label', { for: unlistedId }, 'Alert on any plate not on my list'), unlistedSaved),
         h('p', { class: 'hint', id: ids.unlistedHint }, 'For a lot where only listed vehicles belong.')),
       h('span', { class: 'switch' }, unlistedInput)),
+    admin ? null : roleNote('Only an administrator can change this.'),
     unlistedNote, unlistedError);
   unlistedNote.hidden = true;
 
@@ -270,7 +276,7 @@ export function mount(root) {
     const text = h('span', { class: 'wl-toggle-text', 'aria-hidden': 'true' });
     const input = guard(h('input', {
       type: 'checkbox', role: 'switch', checked: !!rule[field], 'aria-label': name(rule),
-      'data-focus': `${field}-${rule.id}`,
+      'data-focus': `${field}-${rule.id}`, disabled: !operate,
     }));
     const setText = () => {
       const word = rule[field] ? onWord : offWord;
@@ -335,7 +341,7 @@ export function mount(root) {
       h('div', { class: 'wl-toggles' },
         toggleCell(rule, 'fuzzy', ['Lookalikes', 'Lookalikes'], r => `Lookalikes for ${shown(r)}`),
         toggleCell(rule, 'active', ['Watching', 'Paused'], r => `${r.active ? 'Watching' : 'Paused'} ${shown(r)}`)),
-      h('div', { class: 'wl-actions' }, del));
+      operate ? h('div', { class: 'wl-actions' }, del) : null);
     return row;
   }
 
@@ -353,7 +359,8 @@ export function mount(root) {
       if (!rules.length) {
         rulesBody.replaceChildren(emptyState({
           icon: 'watch', title: 'No plates watched', level: 3,
-          body: 'Add a plate, or a pattern like AXJL*, to hear about it the moment it is read.',
+          body: operate ? 'Add a plate, or a pattern like AXJL*, to hear about it the moment it is read.'
+            : 'When an operator watches a plate, it shows here with its hits.',
         }));
         return;
       }
@@ -469,7 +476,7 @@ export function mount(root) {
         a.acked ? h('span', { class: 'wl-state' }, 'Dismissed')
           : h('span', { class: 'wl-state is-open' }, 'Open')),
       h('div', { class: 'wl-alert-act' },
-        a.acked ? null : h('button', {
+        a.acked || !operate ? null : h('button', {
           type: 'button', class: 'btn sm', 'data-focus': `ack-${a.id}`, onClick: () => ack(a.id),
           'aria-label': `Dismiss the alert for ${display}`,
         }, 'Dismiss')));
@@ -492,7 +499,7 @@ export function mount(root) {
       const open = alerts.filter(a => !a.acked).length;
       showOpenCount(open);
       dismissAllBtn.disabled = open === 0;
-      dismissAllBtn.hidden = alerts.length === 0;
+      dismissAllBtn.hidden = alerts.length === 0 || !operate;
       if (!alerts.length) {
         alertsBody.replaceChildren(emptyState({
           icon: 'bell', title: 'No alerts yet', level: 3,
@@ -610,9 +617,9 @@ export function mount(root) {
       if (!held(unlistedInput) && (document.activeElement !== unlistedInput || unlistedInput.disabled)) {
         unlistedInput.checked = unlistedConfirmed;
       }
-      unlistedInput.disabled = false;
+      unlistedInput.disabled = !admin;
     } catch (err) {
-      if (alive && unlistedInput.disabled) unlistedError.textContent = failed('This setting', 'load', err);
+      if (alive && unlistedInput.disabled && admin) unlistedError.textContent = failed('This setting', 'load', err);
     }
   }
 
@@ -629,7 +636,11 @@ export function mount(root) {
   // Wide: the form stands in its own column beside the rules and the history. Narrow: one
   // column, in reading order.
   root.append(h('div', { class: 'v-watchlist' }, h('div', { class: 'wl-layout' },
-    h('div', { class: 'wl-side' }, form, unlistedPanel),
+    h('div', { class: 'wl-side' },
+      operate ? form : h('section', { class: 'panel wl-add', 'aria-labelledby': 'wl-add-title' },
+        h('h2', { id: 'wl-add-title' }, 'Watch a plate'),
+        roleNote('Adding and changing watched plates needs an operator account. Ask an administrator if you need to.')),
+      unlistedPanel),
     rulesSection,
     alertsSection)));
 

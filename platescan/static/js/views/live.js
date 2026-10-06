@@ -9,9 +9,10 @@
 // the session log arrive with the light read.
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { canOperate } from '../session.js';
 import { EASE, countUp, drawLockBrackets, flipIn, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep, sequence } from '../motion.js';
 import {
-  alertBadge, emptyState, failed, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip,
+  alertBadge, emptyState, failed, needsRole, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip,
   readDiffers, tickKind, vehicleNode,
 } from '../ui.js';
 
@@ -134,6 +135,13 @@ const linkTo = plate => (plate ? plateHref(plate) : undefined);
 
 export function mount(root, params) {
   setTitle('Live');
+  if (!canOperate()) {
+    root.replaceChildren(needsRole({
+      title: 'Live scanning needs an operator account',
+      body: 'Your account can watch the cameras’ pictures on the Cameras page, but not read plates from this device’s camera. Ask an administrator if you need to.',
+    }));
+    return undefined;
+  }
 
   const session = sessionId();
   const media = navigator.mediaDevices;

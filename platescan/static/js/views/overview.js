@@ -12,6 +12,7 @@
 // row tints once.
 import { bus, replaceQuery, setTitle } from '../app.js';
 import { get, send, url } from '../api.js';
+import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
@@ -385,11 +386,12 @@ export function mount(root, params = {}) {
       plateChip({ display: ch, chars: [conf], size: 'sm', title: null }), h('span', null, text));
     return h('section', { class: 'panel ov-welcome', 'aria-labelledby': 'ov-welcome-h', 'data-reveal': '' },
       h('div', { class: 'ov-welcome-main' },
-        h('h2', { id: 'ov-welcome-h' }, 'Start by scanning a photo or adding a camera.'),
+        h('h2', { id: 'ov-welcome-h' }, canOperate() ? 'Start by scanning a photo or adding a camera.' : 'No plates read yet.'),
         h('p', null, 'Every plate platescan reads lands here, next to the photo it came from, so you can check it at a glance.'),
-        h('div', { class: 'actions' },
+        canOperate() ? h('div', { class: 'actions' },
           btn({ label: 'Scan a photo', kind: 'primary', icon: 'scan', href: '/scan' }),
-          btn({ label: 'Add a camera', icon: 'camera', href: '/cameras' }))),
+          isAdmin() ? btn({ label: 'Add a camera', icon: 'camera', href: '/cameras' }) : null)
+          : h('p', null, 'An operator or an administrator scans photos and sets up cameras; what they read shows up here.')),
       h('aside', { class: 'ov-key', 'aria-labelledby': 'ov-key-h' },
         h('h3', { id: 'ov-key-h' }, 'Reading a plate'),
         plateChip({ display: 'ABCD-123', chars: [0.99, 0.99, 0.98, 0.99, 0.99, 0.9, 0.62], size: 'md' }),
@@ -760,7 +762,7 @@ export function mount(root, params = {}) {
     const heading = h('h2', { id: 'ov-alerts-h', tabindex: '-1' }, 'Open alerts');
     const head = sectionHead(heading, {
       sub: list.length ? plural(list.length, 'needs a look', 'need a look') : null,
-      action: list.length > 1 ? btn({ label: 'Dismiss all', kind: 'sm plain', fn: dismissAll }) : null,
+      action: list.length > 1 && canOperate() ? btn({ label: 'Dismiss all', kind: 'sm plain', fn: dismissAll }) : null,
     });
     const rows = list.map(alertRow);
     const body = list.length
@@ -802,10 +804,10 @@ export function mount(root, params = {}) {
           h('span', { class: 'ov-alert-label' }, icon('bell'), h('span', null, alertLabel(a))),
           possible && a.label ? h('span', { class: 'badge orange' }, 'Possible match') : null),
         pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)])),
-      h('div', { class: 'meta' }, btn({
+      canOperate() ? h('div', { class: 'meta' }, btn({
         label: 'Dismiss', kind: 'sm ov-dismiss',
         fn: e => dismiss(a.id, e.currentTarget), attrs: { 'aria-label': `Dismiss the alert for ${a.display || a.plate}` },
-      })));
+      })) : null);
   }
 
   // Busy buttons use aria-disabled, not disabled: a disabled button drops keyboard focus to
@@ -978,8 +980,8 @@ export function mount(root, params = {}) {
       id: 'ov-cams-h', action: cams.length ? btn({ label: 'All cameras', kind: 'sm plain', href: '/cameras' }) : null,
     });
     if (!cams.length) {
-      el.cams.replaceChildren(head, h('p', { class: 'panel ov-card ov-quiet ov-nocams' }, icon('camera'), 'No cameras. ',
-        h('a', { href: '/cameras' }, 'Add one')));
+      el.cams.replaceChildren(head, h('p', { class: 'panel ov-card ov-quiet ov-nocams' }, icon('camera'), 'No cameras.',
+        isAdmin() ? [' ', h('a', { href: '/cameras' }, 'Add one')] : null));
       return;
     }
     el.camTiles = h('div', { class: 'ov-cam-grid' }, cams.map(camTile));

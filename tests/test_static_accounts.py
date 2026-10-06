@@ -35,3 +35,18 @@ def test_sign_out_posts_to_logout():
 def test_required_dialog_cannot_be_dismissed():
     ui = _read("js/ui.js")
     assert "required = false" in ui and "addEventListener('cancel'" in ui
+
+
+def test_views_check_the_role_before_offering_changes():
+    # Each view that changes something asks the session what the role may do.
+    for view, helper in (("overview", "canOperate"), ("scan", "canOperate"), ("live", "canOperate"),
+                         ("cameras", "isAdmin"), ("plate", "canOperate"), ("plates", "isAdmin"),
+                         ("watchlist", "canOperate")):
+        src = _read(f"js/views/{view}.js")
+        assert "from '../session.js'" in src and f"{helper}()" in src, view
+
+
+def test_masked_camera_source_is_not_sent_back_unedited():
+    src = _read("js/views/cameras.js")
+    assert "delete payload.source" in src
+    assert "camera_id: cam.id" in src
