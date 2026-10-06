@@ -317,3 +317,9 @@ itself be under 95%, or one format repair had to change. `scripts/bench_robust.p
 snaps of confidently wrong characters; rain_heavy gains AXJL555, which every case used to
 snap to AXJL595). `scripts/bench_video.py`: lot.mp4 9/10 with one wrong plate → 10/10, none
 wrong; driving videos unchanged. Accepted: a wrong plate is worse than a missed match.
+
+Refined the same day after a browser walkthrough: the demo camera read RHNP-855 (on the list)
+as RHMP855 with the M at 97.5%, which the first fix left unmatched. A changed character may now
+also be a lookalike of the listed one (M/N/H, 5/S, 8/B, 0/O/Q/D, ...) read under 99%; 5 for 9 is
+not a lookalike, so AXJL-555 stays itself. Benchmarks unchanged: +list 134/176, lot.mp4 10/10
+with none wrong.

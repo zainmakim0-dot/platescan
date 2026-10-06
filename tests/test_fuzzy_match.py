@@ -41,6 +41,16 @@ def test_a_sure_character_is_never_changed_because_another_one_was_unsure(reg):
     assert reg.match("AXJL555", weak_l) is None
 
 
+def test_a_fairly_sure_lookalike_can_still_be_snapped(reg):
+    # A camera read from the demo lot: the plate is RHNP-855 (on the list); the reader saw an M,
+    # 97.5% sure. M and N look alike, so under 99% the list may still correct it...
+    chars = [0.9947, 1.0, 0.9749, 0.8895, 0.9987, 1.0, 1.0]
+    assert reg.match("RHMP855", chars).record.plate == "RHNP-855"
+    # ...but not a lookalike it was sure of, and never a character that doesn't look alike.
+    sure = [0.9947, 1.0, 0.995, 0.8895, 0.9987, 1.0, 1.0]
+    assert reg.match("RHMP855", sure) is None
+
+
 def test_two_wrong_characters_need_both_to_be_unsure(reg):
     # MOHR133 -> MXHR-133 is one substitution; AXJL-595 from AAJL555 is two (pos 1 and 5).
     one_weak = [0.999, 0.6, 0.999, 0.999, 0.999, 0.999, 0.999]

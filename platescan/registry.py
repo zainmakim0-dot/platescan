@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .formats import TO_DIGIT, TO_LETTER
+from .formats import TO_DIGIT, TO_LETTER, lookalike_class
 from .normalize import clean_plate
 
 STATUSES = ("clear", "expired", "flagged")
@@ -196,6 +196,9 @@ class CsvRegistry:
     # a different plate than a misread: AXJL-555 on a car must not become AXJL-595 on the list
     # because the reader was unsure of the L.
     CHAR_SNAP_BELOW = 0.95
+    # A lookalike (M for N, S for 5, B for 8, ...) is the reader's commonest mistake even when
+    # it is fairly sure: one may still be changed under this. 5 for 9 is not a lookalike.
+    LOOKALIKE_SNAP_BELOW = 0.99
 
     def match(self, text: str, chars: "Sequence[float] | None" = None,
               max_distance: int = 2) -> Match | None:
@@ -218,15 +221,21 @@ class CsvRegistry:
 
     def _snap_allowed(self, read: str, fixed: str, hit: str, chars) -> bool:
         """Whether a near match may replace the read. Every character it changes must be one
-        the scanner was unsure of, or one it read as impossible for the plate's shape (a
-        letter where a digit belongs, which format repair had to change): those are damaged,
-        the others are evidence of a different plate."""
+        the scanner was unsure of, a lookalike of the listed one it was not quite sure of, or
+        one it read as impossible for the plate's shape (a letter where a digit belongs, which
+        format repair had to change): those are damaged, the others are evidence of a
+        different plate."""
         if len(read) != len(hit):
             return True  # a missing/extra character is a read error by construction
         if not chars or len(chars) != len(read):
             return True  # no per-character evidence: fall back to the unique match
-        return all(chars[i] < self.CHAR_SNAP_BELOW or read[i] != fixed[i]
-                   for i in range(len(read)) if read[i] != hit[i])
+
+        def damaged(i: int) -> bool:
+            if chars[i] < self.CHAR_SNAP_BELOW or read[i] != fixed[i]:
+                return True
+            return chars[i] < self.LOOKALIKE_SNAP_BELOW and read[i] in lookalike_class(hit[i])
+
+        return all(damaged(i) for i in range(len(read)) if read[i] != hit[i])
 
     def _near(self, read: str, max_distance: int) -> str | None:
         n = len(read)
