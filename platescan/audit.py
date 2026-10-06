@@ -43,6 +43,8 @@ ACTIONS = {
     "watchlist_delete": "Deleted a watchlist rule",
     "alert_ack": "Acknowledged alerts",
     "settings_change": "Changed settings",
+    "override_on": "Turned on cameras despite a local ban (attested legal advice)",
+    "override_off": "Turned off the camera ban override",
     "camera_add": "Added a camera",
     "camera_edit": "Changed a camera",
     "camera_remove": "Removed a camera",

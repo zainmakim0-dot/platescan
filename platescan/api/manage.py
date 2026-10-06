@@ -16,11 +16,12 @@ from fastapi.concurrency import run_in_threadpool
 from .. import formats, security
 from ..accounts import role_at_least
 from ..audit import record
+from ..compliance import is_blocked
 from ..formats import region_choices
 from ..redact import is_webhook_echo, webhook_shown
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
-from .deps import ADMIN, OPERATOR, VIEWER, bool_field, json_body, read_limited, services, str_field
+from .deps import ADMIN, OPERATOR, VIEWER, bool_field, clean_reason, json_body, read_limited, services, str_field
 
 router = APIRouter(dependencies=[VIEWER])
 LIST_COLUMNS = {"id", "plate", "special_code"}
@@ -195,11 +196,17 @@ async def patch_settings(request: Request):
     svc = services(request)
     patch = await json_body(request)
     patch.pop("webhook_set", None)  # shown, not stored
+    override_reason = patch.pop("blocked_override_reason", None)
 
     def apply():
         before = svc.settings()
         if "webhook_url" in patch and is_webhook_echo(patch["webhook_url"], before.get("webhook_url")):
             del patch["webhook_url"]  # the masked address came back unchanged: keep the stored one
+        reason = None
+        override = patch.get("blocked_override")
+        if isinstance(override, bool) and override != before.get("blocked_override"):
+            # an attestation that use is lawful despite a ban: said why, and on the record
+            reason = clean_reason(override_reason, "changing the camera override")
         try:
             after = svc.update_settings(patch)
         except (ValueError, TypeError) as e:
@@ -207,6 +214,14 @@ async def patch_settings(request: Request):
         changed = sorted(k for k in after if before.get(k) != after.get(k))
         if changed:  # the keys only: never a value (the webhook address can hold a token)
             record(request, "settings_change", detail={"keys": changed})
+        if reason is not None and "blocked_override" in changed:
+            record(request, "override_on" if after["blocked_override"] else "override_off",
+                   target=after.get("jurisdiction") or "", detail={"reason": reason})
+        was, now = is_blocked(before), is_blocked(after)
+        if now and not was:
+            svc.cameras.stop_all()
+        elif was and not now:
+            svc.cameras.start_all()
         svc.bus.publish("settings", {})
         return _settings_payload(svc)
 

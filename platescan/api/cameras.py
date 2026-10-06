@@ -18,6 +18,7 @@ from starlette.datastructures import UploadFile
 from ..audit import record
 from ..cameras import probe_source
 from ..camhosts import forbidden_host
+from ..compliance import blocked_message, is_blocked
 from ..redact import UnclearUrl, is_masked_echo, mask_source, mask_text, parse_url
 from ..security import from_this_mac
 from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
@@ -133,6 +134,13 @@ def _camera_detail(fields: dict) -> dict:
     return {k: ("changed" if k == "source" else v) for k, v in fields.items()}
 
 
+def _refuse_if_blocked(svc, enabling: bool) -> None:
+    """409 for turning a camera on where private plate readers are banned (and no override)."""
+    settings = svc.settings()
+    if enabling and is_blocked(settings):
+        raise HTTPException(409, blocked_message(settings))
+
+
 @router.post("/api/cameras", dependencies=[ADMIN])
 async def add_camera(request: Request):
     svc = services(request)
@@ -142,6 +150,7 @@ async def add_camera(request: Request):
         raise HTTPException(400, "A camera needs a name and a source.")
     await run_in_threadpool(_check_source, request, source)
     loop, enabled = bool_field(body, "loop", False), bool_field(body, "enabled", True)
+    _refuse_if_blocked(svc, enabled)
     config = _clean_config(body.get("config"))
     cam = await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
     record(request, "camera_add", target=f"camera {cam['id']}", detail={"name": name, "enabled": enabled})
@@ -178,6 +187,7 @@ async def patch_camera(request: Request, camera_id: int):
     for k in ("enabled", "loop"):
         if k in body:
             fields[k] = bool_field(body, k)
+    _refuse_if_blocked(svc, fields.get("enabled", False))
     if "config" in body:
         fields["config"] = _clean_config(body["config"])
     cam = await run_in_threadpool(lambda: svc.cameras.update(camera_id, **fields))

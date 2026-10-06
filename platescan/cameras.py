@@ -9,6 +9,7 @@ import time
 import cv2
 
 from .camhosts import connect_problem
+from .compliance import is_blocked
 from .redact import mask_text
 from .watcher import Watcher, open_problem
 
@@ -155,10 +156,20 @@ class CameraManager:
                        min_plate_px=int(cfg.get("min_plate_px", 0)),
                        on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
 
+    def blocked(self) -> bool:
+        """True when the jurisdiction bans private plate readers and no override is set: no
+        camera watcher starts (photo scans still work)."""
+        return is_blocked(self.settings() if callable(self.settings) else self.settings)
+
     def start(self, camera_id: int) -> None:
         with self._lock:
             cam = self.store.get_camera(camera_id)
             if cam is None:
+                return
+            if self.blocked():
+                self._stop_locked(camera_id)
+                log.warning("camera %s not started: private plate readers are not allowed in the chosen "
+                            "jurisdiction", cam["name"])
                 return
             self._stop_locked(camera_id)
             w = self._build(cam)
@@ -205,6 +216,12 @@ class CameraManager:
                         self.start(cam["id"])
                     except Exception as e:  # its message may hold the source: logged masked
                         log.error("camera %s failed to start: %s", cam["name"], mask_text(repr(e), cam["source"]))
+
+    def stop_all(self) -> None:
+        """Stop every watcher (cameras stay enabled, to start again with start_all)."""
+        with self._lock:
+            for camera_id in list(self._watchers):
+                self._stop_locked(camera_id)
 
     def shutdown(self) -> None:
         with self._lock:
