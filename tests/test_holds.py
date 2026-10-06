@@ -40,3 +40,35 @@ def test_hold_rules(svc):
     rows = {r["action"]: r for r in svc.store.audit_rows(limit=50)[0]}
     assert "Court order 42" in rows["hold_on"]["detail"] and "Case closed" in rows["hold_off"]["detail"]
     assert rows["hold_on"]["target"] == f"event {eid}"
+
+
+def test_a_bad_patch_changes_nothing(svc):
+    eid = svc.store.add_event(plate="ABC123", display="ABC-123", source="photo", first_seen=1000.0)
+    admin = signed_in(svc.test_app, base_url=LOCAL)
+    for body in ({"hold": True, "reason": "Court order", "plate": "!!!"},
+                 {"hold": True, "reason": "Court order", "plate": "A" * 11},
+                 {"hold": True, "reason": "Court order", "note": {"x": 1}},
+                 {"note": "kept?", "plate": 7}):
+        assert admin.patch(f"/api/events/{eid}", json=body).status_code == 400, body
+    e = svc.store.get_event(eid)
+    assert e["hold"] is False and e["note"] in (None, "") and e["plate"] == "ABC123"
+    assert svc.store.audit_rows(limit=5, action="hold_on")[1] == 0
+
+
+def test_a_held_read_refuses_corrections_but_takes_notes(svc):
+    import json
+    eid = svc.store.add_event(plate="ABC123", display="ABC-123", source="photo", first_seen=1000.0)
+    admin = signed_in(svc.test_app, base_url=LOCAL)
+    op = signed_in(svc.test_app, "operator", base_url=LOCAL)
+    # putting on hold and correcting in one go is refused too, and nothing is applied
+    r = admin.patch(f"/api/events/{eid}", json={"hold": True, "reason": "Court order", "plate": "XYZ789"})
+    assert r.status_code == 409 and "on legal hold" in r.json()["detail"]
+    assert svc.store.get_event(eid)["hold"] is False
+    assert admin.patch(f"/api/events/{eid}", json={"hold": True, "reason": "Court order"}).status_code == 200
+    r = op.patch(f"/api/events/{eid}", json={"plate": "XYZ789"})
+    assert r.status_code == 409 and "on legal hold" in r.json()["detail"]
+    assert op.patch(f"/api/events/{eid}", json={"plate": "ABC-123"}).status_code == 200   # the same plate
+    r = op.patch(f"/api/events/{eid}", json={"note": "Seen by the court clerk"})
+    assert r.status_code == 200 and r.json()["note"] == "Seen by the court clerk" and r.json()["plate"] == "ABC123"
+    edit = svc.store.audit_rows(limit=5, action="event_edit")[0][0]
+    assert json.loads(edit["detail"]) == {"note": "Seen by the court clerk", "held": True}

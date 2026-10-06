@@ -32,6 +32,7 @@ EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "countr
 RANGES = {"24h": (1, 24), "7d": (6, 28), "30d": (24, 30)}
 MAX_OFFSET = 10**9
 HELD = "This read is on legal hold. Release the hold first."
+HELD_EDIT = "This read is on legal hold: its plate can't be corrected. Notes can still be added."
 BROWSE_DEBOUNCE_S = 600.0  # a polling view: one "browse" row per user, view and page per 10 minutes
 
 
@@ -136,9 +137,15 @@ async def patch_event(request: Request, event_id: int):
     is kept by retention, the storage cap and a data-subject deletion until the hold is lifted."""
     svc = services(request)
     body = await json_body(request)
+    # The whole request is checked before any part of it is applied: a bad plate must not
+    # leave a hold changed (or the other way round).
     if body.get("plate") is not None and not isinstance(body["plate"], str):
         raise HTTPException(400, "plate must be text.")
+    if body.get("note") is not None and not isinstance(body["note"], str):
+        raise HTTPException(400, "note must be text.")
+    key = _plate_key(body["plate"]) if body.get("plate") else None
     hold = bool_field(body, "hold") if "hold" in body else None
+    reason = None
     if hold is not None:
         if not role_at_least(current_user(request).get("role"), "admin"):
             raise HTTPException(403, NEEDS["admin"])
@@ -146,32 +153,43 @@ async def patch_event(request: Request, event_id: int):
     before = await run_in_threadpool(svc.store.get_event, event_id)
     if before is None:
         raise HTTPException(404, "No such event.")
+    if key is not None and key != before["plate"] and (before["hold"] or hold):
+        # a read kept as evidence stays as it was read; a note can still be added (and is audited)
+        raise HTTPException(409, HELD_EDIT)
     if hold is not None and hold != before["hold"]:
         await run_in_threadpool(svc.store.set_hold, event_id, hold)
         record(request, "hold_on" if hold else "hold_off", target=f"event {event_id}", query=before["plate"],
                detail={"reason": reason})
-    out = await run_in_threadpool(_patch_event, svc, event_id, body)
+    out = await run_in_threadpool(_patch_event, svc, event_id, body, key)
     changed = {}
     if out["plate"] != before["plate"]:
         changed["plate"] = {"from": before["plate"], "to": out["plate"]}
     if out["note"] != before["note"]:
         changed["note"] = out["note"]
     if changed:
+        if out.get("hold"):
+            changed["held"] = True
         record(request, "event_edit", target=f"event {event_id}", query=out["plate"], detail=changed)
     return out
 
 
-def _patch_event(svc, event_id: int, body: dict) -> dict:
+def _plate_key(plate: str) -> str:
+    key = clean_plate(plate)
+    if not key or len(key) > 10:
+        raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
+    return key
+
+
+def _patch_event(svc, event_id: int, body: dict, key: str | None) -> dict:
     e = svc.store.get_event(event_id)
     if e is None:
         raise HTTPException(404, "No such event.")
     fields: dict = {}
     if "note" in body:
         fields["note"] = "" if body["note"] is None else str(body["note"])[:2000]
-    if body.get("plate"):
-        key = clean_plate(body["plate"])
-        if not key or len(key) > 10:
-            raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
+    if key is not None:
+        if key != e["plate"] and e["hold"]:  # put on hold since the check above
+            raise HTTPException(409, HELD_EDIT)
         if key != e["plate"]:
             res = formats.resolve(key, (1.0,) * len(key), svc.settings()["home_regions"])
             rec = svc.registry.lookup_exact(key) if svc.registry is not None else None  # as typed
