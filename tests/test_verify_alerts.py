@@ -48,3 +48,14 @@ def test_ack_requires_an_outcome_and_records_it(app_svc):  # noqa: F811
     assert c.get("/api/alerts").json()[0]["verified"] is True
     audit = s.store.audit_rows(limit=5, action="alert_ack")[0][0]
     assert json.loads(audit["detail"])["outcome"] == "confirmed"
+
+
+def test_all_open_alerts_can_only_be_dismissed_at_once(app_svc):  # noqa: F811
+    c, s = app_svc
+    s.store.add_watch("AXJL*", "Stolen")
+    c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    for outcome in ("confirmed", "misread"):
+        r = c.post("/api/alerts/ack", json={"outcome": outcome})
+        assert r.status_code == 400 and "Only dismiss alerts all at once" in r.json()["detail"]
+    assert c.get("/api/alerts?open=true").json()[0]["outcome"] is None
+    assert c.post("/api/alerts/ack", json={"outcome": "dismissed"}).json() == {"acked": 1, "outcome": "dismissed"}

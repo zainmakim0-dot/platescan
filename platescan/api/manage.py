@@ -118,7 +118,8 @@ def alerts(request: Request, open: bool = False, limit: int = 100):
 
 @router.post("/api/alerts/ack", dependencies=[OPERATOR])
 async def ack(request: Request):
-    """{"id": n, "outcome": ...} answers one alert; without "id", every open alert. The outcome
+    """{"id": n, "outcome": ...} answers one alert; without "id", every open alert, and then only
+    as "dismissed". The outcome
     says what the person found when they compared the photo with the plate: "confirmed",
     "misread" or "dismissed" (required)."""
     svc = services(request)
@@ -130,6 +131,11 @@ async def ack(request: Request):
     if outcome not in OUTCOMES:
         raise HTTPException(400, "Say what you found: outcome must be confirmed (you compared the photo and it "
                                  "matches), misread, or dismissed.")
+    if alert_id is None and outcome != "dismissed":
+        # "confirmed" means someone compared this alert's photo with the plate: it can't be said
+        # of every open alert at once.
+        raise HTTPException(400, "Only dismiss alerts all at once. To mark one confirmed or misread, "
+                                 "compare its photo with the plate and answer that alert.")
     user = request.state.user
     n = await run_in_threadpool(lambda: svc.store.ack_alert(alert_id, outcome, user.get("username", "")))
     record(request, "alert_ack", target=f"alert {alert_id}" if alert_id is not None else "all alerts",
