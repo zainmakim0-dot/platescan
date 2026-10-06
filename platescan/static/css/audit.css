@@ -1,0 +1,45 @@
+/* audit view: styles owned by static/js/views/audit.js. Shared components live in app.css.
+   Plates' Finder-style list: a line of direction, the tools, a filter bar with no card, then
+   the count and the table on a single card. */
+
+.v-audit { display: grid; gap: 16px; min-width: 0; }
+.au-lede { max-width: 72ch; color: var(--text-2); font-size: 15px; text-wrap: pretty; }
+.au-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.au-verify { margin: 0; font-size: 13px; }
+.au-verify .badge { white-space: normal; }
+
+.au-filters {
+  display: grid;
+  grid-template-columns: minmax(12rem, 2fr) repeat(4, minmax(8.5rem, 1fr)) auto;
+  align-items: end;
+  gap: 10px 12px;
+}
+.au-filters .field label { color: var(--text-2); font-size: 13px; font-weight: 500; letter-spacing: 0; }
+.au-filters :is(input, select) { width: 100%; min-width: 0; }
+.au-clear { display: flex; align-items: center; min-height: 36px; }
+
+.au-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 8px; }
+.au-count { font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+.au-count:focus { outline: none; }
+.au-pager { display: flex; align-items: center; gap: 8px; }
+.au-range { margin-right: 4px; color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.au-pager .btn .icon { margin: 0 -4px; }
+
+.au-table-wrap { max-height: none; }
+.au-table td { vertical-align: top; padding-top: 10px; padding-bottom: 10px; }
+.au-table td > span, .au-table td > time { display: block; }
+.au-sub { color: var(--text-2); font-size: 12px; letter-spacing: 0; }
+.au-time time { font-variant-numeric: tabular-nums; }
+.au-what { max-width: 32ch; overflow-wrap: anywhere; }
+.au-ip { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.au-empty .empty { padding-block: 32px; }
+
+@media (max-width: 1100px) {
+  .au-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .au-filters .au-q { grid-column: 1 / -1; }
+  .au-clear { grid-column: 1 / -1; min-height: 0; }
+}
+@media (max-width: 560px) {
+  .au-head, .au-pager { width: 100%; }
+  .au-range { margin-right: auto; }
+}

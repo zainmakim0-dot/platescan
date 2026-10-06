@@ -65,3 +65,13 @@ def test_settings_manage_users_and_reasons_for_administrators():
     settings = _read("js/views/settings.js")
     assert "audit_retention_days" in settings and "require_purpose" in src
     assert "usersGroup(kit)" in settings and "accessGroup(kit)" in settings
+
+
+def test_audit_page_is_routed_and_admin_only():
+    assert (STATIC / "js" / "views" / "audit.js").is_file() and (STATIC / "css" / "audit.css").is_file()
+    src = _read("js/views/audit.js")
+    assert re.search(r"export\s+function\s+mount\s*\(", src)
+    assert "isAdmin()" in src and "'/api/audit'" in src and "'/api/audit/verify'" in src and "/api/audit.csv" in src
+    assert "view: 'audit'" in _read("js/app.js")
+    html = _read("index.html")
+    assert 'href="/static/css/audit.css"' in html and 'data-route="audit"' in html

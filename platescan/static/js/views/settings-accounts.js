@@ -308,3 +308,13 @@ export function accessGroup(kit) {
   return { el };
 }
 
+
+export function auditGroup({ group, box }) {
+  const el = group('audit', 'shield', 'Audit log', 'Who looked at what, and why.',
+    box([h('div', { class: 's-row' },
+      h('div', { class: 's-text' },
+        h('span', { class: 's-label' }, 'Every sign-in, search, plate opened, change and export'),
+        h('p', { class: 's-hint' }, 'With the person, their reason for access and where they were. How long it is kept is under Storage.')),
+      h('div', { class: 's-ctl' }, h('a', { class: 'btn', href: '/audit' }, 'Open audit log')))]));
+  return { el };
+}

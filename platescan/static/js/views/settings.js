@@ -10,7 +10,7 @@
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import { isAdmin } from '../session.js';
-import { accessGroup, usersGroup } from './settings-accounts.js';
+import { accessGroup, auditGroup, usersGroup } from './settings-accounts.js';
 import { EASE, countUp, flipIn, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
@@ -1008,6 +1008,7 @@ export function mount(root) {
   };
   const users = usersGroup(kit);
   const access = accessGroup(kit);
+  const auditLink = auditGroup(kit);
 
   // ---- about -------------------------------------------------------------------------
   const aboutBody = h('div', { class: 's-about' }, h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Loading…')));
@@ -1096,7 +1097,7 @@ export function mount(root) {
       if (!built) {
         built = true;
         const groups = admin
-          ? [recognition, visits, storage, notifications, phone, users.el, access.el, plateList, lookup, exportsGroup, about]
+          ? [recognition, visits, storage, notifications, phone, users.el, access.el, auditLink.el, plateList, lookup, exportsGroup, about]
           : [recognition, visits, storage, notifications, phone, plateList, lookup, about];
         // The index lists the groups shown, in their order.
         GROUPS.splice(0, GROUPS.length, ...groups.map(g => GROUPS.find(x => `s-${x.id}` === g.id)));

@@ -7,7 +7,7 @@ import {
   plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
-import { accountPanel, avatar, canOperate, changePassword, loadMe, onMe, openAccount } from './session.js';
+import { accountPanel, avatar, canOperate, changePassword, isAdmin, loadMe, onMe, openAccount } from './session.js';
 
 const $ = sel => document.querySelector(sel);
 const viewEl = $('#view');
@@ -66,8 +66,9 @@ const ROUTES = [
   { re: /^\/plates\/([^/]+)$/, view: 'plate', title: 'Plate', nav: 'plates', keys: ['plate'] },
   { re: /^\/watchlist$/, view: 'watchlist', title: 'Watchlist', nav: 'watchlist' },
   { re: /^\/settings$/, view: 'settings', title: 'Settings', nav: 'settings' },
+  { re: /^\/audit$/, view: 'audit', title: 'Audit log', nav: 'audit' },
 ];
-const SHEET_ROUTES = new Set(['live', 'watchlist', 'settings']);
+const SHEET_ROUTES = new Set(['live', 'watchlist', 'settings', 'audit']);
 // Paths that are files or API calls, never app pages.
 const NOT_PAGES = /^\/(api|static|media)(\/|$)/;
 
@@ -749,7 +750,7 @@ function renderAccount(me) {
     icon('chevron-right'));
   sheetAccount.replaceChildren(accountPanel({ before: fn => { closeSheet(); fn(); } }));
   // Pages the role cannot use at all leave the navigation (the page itself says why, if opened).
-  const hide = { scan: !canOperate(), live: !canOperate() };
+  const hide = { scan: !canOperate(), live: !canOperate(), audit: !isAdmin() };
   for (const a of document.querySelectorAll('[data-route]')) {
     if (a.dataset.route in hide) (a.closest('li') || a).hidden = hide[a.dataset.route];
   }

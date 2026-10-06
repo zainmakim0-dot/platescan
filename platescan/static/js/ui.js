@@ -682,6 +682,46 @@ export function toast(message, { kind = 'info', action, timeout = 5000 } = {}) {
   return { el, close };
 }
 
+// ---- exports: the reason first -------------------------------------------------------
+
+export const MAX_REASON = 200;
+
+/** Every export asks why first: the reason goes in the audit log with the export. Then the
+ *  browser downloads `href` (which may carry filters) with ?reason=. `what` names the file
+ *  for the title ("history as CSV"). */
+export function exportWithReason({ href, file, what }) {
+  const id = uid('reason');
+  const hintId = uid('reason-hint');
+  const input = h('input', {
+    id, type: 'text', maxlength: MAX_REASON, autocomplete: 'off', 'aria-describedby': hintId,
+    placeholder: 'Like: Police request 2026-118',
+  });
+  dialog({
+    title: `Download ${what}`,
+    body: [
+      h('div', { class: 'field' }, h('label', { for: id }, 'Why are you downloading this?'), input,
+        h('p', { class: 'hint', id: hintId }, 'The audit log records every download with your name and this reason.')),
+    ],
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Download', kind: 'primary', icon: 'download',
+        fn: () => {
+          const reason = input.value.replace(/\s+/g, ' ').trim();
+          if (!reason) { input.focus(); throw new Error('Say why you are downloading this.'); }
+          const u = new URL(href, location.href);
+          u.searchParams.set('reason', reason.slice(0, MAX_REASON));
+          const a = h('a', { href: u.pathname + u.search, download: file || '', hidden: true });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          toast(`Downloading ${what}`, { kind: 'ok' });
+        },
+      },
+    ],
+  });
+}
+
 // ---- watching a plate ----------------------------------------------------------------
 
 /** Save a watch rule: turn a paused `rule` back on with this label and lookalike choice, or

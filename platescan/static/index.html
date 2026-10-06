@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="/static/css/plates.css">
 <link rel="stylesheet" href="/static/css/watchlist.css">
 <link rel="stylesheet" href="/static/css/settings.css">
+<link rel="stylesheet" href="/static/css/audit.css">
 <script>
   // Apply a stored theme before first paint, so a chosen theme never flashes the other one.
   try {
@@ -36,6 +37,7 @@
     <li><a href="/plates" data-route="plates"><span data-icon="plates"></span>Plates</a></li>
     <li><a href="/watchlist" data-route="watchlist"><span data-icon="watch"></span>Watchlist<span class="count" data-alert-count hidden></span></a></li>
     <li><a href="/settings" data-route="settings"><span data-icon="settings"></span>Settings</a></li>
+    <li hidden><a href="/audit" data-route="audit"><span data-icon="shield"></span>Audit log</a></li>
   </ul>
   <p class="conn" id="conn" data-conn data-state="connecting"><span class="dot"></span><span class="conn-label">Connecting…</span></p>
   <button class="account-btn" id="account-btn" type="button" aria-haspopup="dialog" hidden></button>
@@ -70,6 +72,7 @@
       <li><a href="/live" data-route="live"><span data-icon="live"></span>Live</a></li>
       <li><a href="/watchlist" data-route="watchlist"><span data-icon="watch"></span>Watchlist<span class="count" data-alert-count hidden></span></a></li>
       <li><a href="/settings" data-route="settings"><span data-icon="settings"></span>Settings</a></li>
+      <li hidden><a href="/audit" data-route="audit"><span data-icon="shield"></span>Audit log</a></li>
     </ul>
     <section id="sheet-account" aria-label="Account" hidden></section>
     <p class="conn" data-conn data-state="connecting"><span class="dot"></span><span class="conn-label">Connecting…</span></p>
