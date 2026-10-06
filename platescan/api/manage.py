@@ -175,9 +175,12 @@ def _settings_payload(svc, admin: bool = True) -> dict:
     if admin:
         shown["webhook_set"] = bool(shown.get("webhook_url"))
         shown["webhook_url"] = webhook_shown(shown.get("webhook_url"))
-    return {"settings": shown, "regions": region_choices(),
-            "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup), "error": svc.vehicle_lookup_error},
-            "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
+    out = {"settings": shown, "regions": region_choices(),
+           "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup), "error": svc.vehicle_lookup_error},
+           "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
+    if admin:  # {pending, dead, dropped, last_error}: last_error is a plain sentence, never the address
+        out["webhook_status"] = svc.alerts.outbox.status()
+    return out
 
 
 @router.get("/api/settings")

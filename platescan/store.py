@@ -705,6 +705,65 @@ class Store:
     def prune_sessions(self, now: float, idle_s: float) -> int:
         return self._x("DELETE FROM sessions WHERE expires_at<=? OR last_seen<?", (now, now - idle_s)).rowcount
 
+    # -- webhook outbox (the delivery itself is outbox.py's) --------------------------------
+    OUTBOX_DROPPED = "outbox_dropped"  # meta key: pending rows dropped over the bound, ever
+
+    def outbox_add(self, body: str, now: float, max_pending: int) -> int:
+        """Queue one webhook body; past `max_pending` pending rows the oldest go. Returns how
+        many were dropped (also added to the running count in meta)."""
+        with self._lock:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (?, ?, ?)", (now, now, body))
+                over = db.execute("SELECT COUNT(*) FROM outbox WHERE status='pending'").fetchone()[0] - max_pending
+                if over > 0:
+                    db.execute("DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE status='pending' "
+                               "ORDER BY id LIMIT ?)", (over,))
+                    db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                               "value=CAST(CAST(value AS INTEGER) + ? AS TEXT)", (self.OUTBOX_DROPPED, str(over), over))
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+        return max(0, over)
+
+    def outbox_due(self, now: float, limit: int = 50) -> list[dict]:
+        return [dict(r) for r in self._q("SELECT * FROM outbox WHERE status='pending' AND next_at<=? "
+                                          "ORDER BY id LIMIT ?", (now, limit))]
+
+    def outbox_next_at(self) -> float | None:
+        return self._q("SELECT MIN(next_at) FROM outbox WHERE status='pending'")[0][0]
+
+    def outbox_done(self, row_id: int) -> None:
+        self._x("DELETE FROM outbox WHERE id=?", (row_id,))
+
+    def outbox_failed(self, row_id: int, attempts: int, next_at: float | None, error: str) -> None:
+        """A failed attempt: retry at `next_at`, or (None) give up and mark the row dead."""
+        if next_at is None:
+            self._x("UPDATE outbox SET status='dead', attempts=?, last_error=? WHERE id=?", (attempts, error, row_id))
+        else:
+            self._x("UPDATE outbox SET attempts=?, next_at=?, last_error=? WHERE id=?",
+                    (attempts, next_at, error, row_id))
+
+    def outbox_prune_dead(self, before: float, keep: int) -> int:
+        """Dead rows older than `before`, and any past the newest `keep`, go."""
+        with self._lock:
+            n = self._db.execute("DELETE FROM outbox WHERE status='dead' AND created_at<?", (before,)).rowcount
+            n += self._db.execute("DELETE FROM outbox WHERE status='dead' AND id NOT IN (SELECT id FROM outbox "
+                                  "WHERE status='dead' ORDER BY id DESC LIMIT ?)", (keep,)).rowcount
+        return n
+
+    def outbox_status(self) -> dict:
+        counts = dict(self._q("SELECT status, COUNT(*) FROM outbox GROUP BY status"))
+        return {"pending": counts.get("pending", 0), "dead": counts.get("dead", 0),
+                "dropped": int(self.get_meta(self.OUTBOX_DROPPED) or 0)}
+
+    def outbox_last_error(self) -> str | None:
+        rows = self._q("SELECT last_error FROM outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 1")
+        return rows[0][0] if rows else None
+
     # -- meta: small values that are not settings people change ----------------------------
     def get_meta(self, key: str) -> str | None:
         rows = self._q("SELECT value FROM meta WHERE key=?", (key,))

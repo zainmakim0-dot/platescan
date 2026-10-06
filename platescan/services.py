@@ -213,6 +213,7 @@ class Services:
             if self.vehicles is not None and self.settings().get("vehicle_attrs") and hasattr(self.vehicles, "warm"):
                 self.vehicles.warm()  # its first run downloads 115 MB: now, in the background
             self.cameras.start_all()
+            self.alerts.outbox.start()
             for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
                 t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)
                 t.start()
@@ -228,6 +229,7 @@ class Services:
             threads, self._threads = self._threads, []
         for t in threads:
             t.join(timeout=2.0)
+        self.alerts.outbox.stop()
         self.jobs.shutdown()  # first: a video being read stops at its next frame
         self.cameras.shutdown()
 

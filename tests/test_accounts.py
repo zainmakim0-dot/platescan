@@ -297,7 +297,8 @@ def test_only_admins_see_the_webhook_address(app, svc):
     viewer = signed_in(app, "viewer", client=LOCAL, base_url=LOCAL_URL)
     shown = admin.get("/api/settings").json()["settings"]
     assert shown["webhook_url"] == "https://hooks.example/…" and shown["webhook_set"] is True  # never the token
-    assert "webhook_url" not in viewer.get("/api/settings").json()["settings"]
+    seen = viewer.get("/api/settings").json()
+    assert "webhook_url" not in seen["settings"] and "webhook_status" not in seen
 
 
 def test_exports_need_a_reason_and_are_audited(app, svc):

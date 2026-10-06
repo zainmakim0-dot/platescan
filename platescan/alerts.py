@@ -19,6 +19,7 @@ import httpx
 
 from .formats import lookalike_class
 from .normalize import clean_plate
+from .outbox import WebhookOutbox
 from .store import DEFAULT_SETTINGS
 
 log = logging.getLogger("platescan")
@@ -97,6 +98,7 @@ class WebhookNotifier:
     def __init__(self, settings, client: httpx.Client | None = None) -> None:
         self.settings = settings
         self._client = client or httpx.Client(timeout=5.0)
+        self.outbox: WebhookOutbox | None = None  # AlertService gives it one
 
     def enabled(self) -> bool:
         return valid_webhook(self.settings().get("webhook_url", ""))
@@ -112,27 +114,35 @@ class WebhookNotifier:
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             return False, _redact(str(e), url) or type(e).__name__
 
-    def test_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
-        """send_sync for a person pressing "Send a test": (ok, a plain sentence). Never the
-        exception's text, which can name hosts, addresses and parts of the URL."""
+    def deliver(self, content: str) -> tuple[bool, str]:
+        """One attempt to post an already-encoded body: (ok, a plain sentence). Never the
+        exception's text, which can name hosts, addresses and parts of the URL; and the
+        sentence is redacted against the address anyway, since it is logged and shown."""
         url = self.settings().get("webhook_url", "")
+        if not url:
+            return False, "No webhook address is set."
         if not valid_webhook(url):
             return False, "The webhook address must start with http:// or https://."
         try:
-            r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
-                                  headers={"Content-Type": "application/json"})
+            r = self._client.post(url, content=content, headers={"Content-Type": "application/json"})
         except httpx.TimeoutException:
             return False, "Timed out."
         except (httpx.HTTPError, httpx.InvalidURL):
             return False, "Couldn't connect."
-        return r.status_code < 400, f"The webhook answered HTTP {r.status_code}."
+        return r.status_code < 400, _redact(f"The webhook answered HTTP {r.status_code}.", url)
+
+    def test_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
+        """For a person pressing "Send a test": sent now, not queued."""
+        return self.deliver(json.dumps({"title": title, "body": body, **payload}, default=str))
 
     def send(self, title: str, body: str, payload: dict) -> None:
-        def run():
-            ok, detail = self.send_sync(title, body, payload)
-            if not ok:
-                log.warning("webhook failed: %s", detail)
-        threading.Thread(target=run, name="platescan-webhook", daemon=True).start()
+        """Queued in the outbox; its worker delivers and retries. (Without one, a single try.)"""
+        if self.outbox is not None:
+            self.outbox.enqueue(title, body, payload)
+            return
+        ok, detail = self.test_sync(title, body, payload)
+        if not ok:
+            log.warning("webhook failed: %s", detail)
 
 
 class AlertService:
@@ -142,6 +152,7 @@ class AlertService:
         self.settings = settings or (lambda: DEFAULT_SETTINGS)
         self.notifiers = notifiers if notifiers is not None else [MacNotifier(self.settings)]
         self.webhook = WebhookNotifier(self.settings)
+        self.webhook.outbox = self.outbox = WebhookOutbox(store, self.webhook.deliver)
         self._lock = threading.Lock()
 
     def _publish(self, kind: str, data: dict) -> None:
