@@ -11,6 +11,7 @@ import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
 import { isAdmin } from '../session.js';
 import { accessGroup, auditGroup, usersGroup } from './settings-accounts.js';
+import { complianceGroup, complianceNote } from './settings-compliance.js';
 import { EASE, countUp, flipIn, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, exportWithReason, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
@@ -492,6 +493,11 @@ export function mount(root) {
   });
   const visits = group('visits', 'camera', 'Camera visits', 'When a returning car starts a new visit.', box([gap.el]));
 
+  // ---- compliance (administrators; a short note for everyone else) --------------------
+  const compliance = admin
+    ? complianceGroup({ group, box, errorLine, savedSlot, setError, save, switchRow, syncers, dialogs, alive: () => alive })
+    : { ...complianceNote({ group, box }), retentionGuide: null };
+
   // ---- storage -----------------------------------------------------------------------
   const photos = switchRow({
     key: 'save_images', label: 'Save photos with each read',
@@ -504,6 +510,8 @@ export function mount(root) {
     check: v => (!Number.isInteger(v) || v < 0 || v > 3650 ? 'Enter a whole number of days, from 0 to 3650.' : null),
     toServer: v => v, fromServer: v => String(v),
   });
+  // The jurisdiction's longest period, right under the control it limits.
+  if (compliance.retentionGuide) retention.el.append(compliance.retentionGuide);
   const auditKeep = numberRow({
     key: 'audit_retention_days', label: 'Keep the audit log for', unit: 'days',
     hint: 'Who signed in, and what they searched, opened, changed and exported. From 365 days to 10 years.',
@@ -1101,8 +1109,8 @@ export function mount(root) {
       if (!built) {
         built = true;
         const groups = admin
-          ? [recognition, visits, storage, notifications, phone, users.el, access.el, auditLink.el, plateList, lookup, exportsGroup, about]
-          : [recognition, visits, storage, notifications, phone, plateList, lookup, about];
+          ? [recognition, visits, compliance.el, storage, notifications, phone, users.el, access.el, auditLink.el, plateList, lookup, exportsGroup, about]
+          : [recognition, visits, storage, notifications, phone, plateList, lookup, compliance.el, about];
         // The index lists the groups shown, in their order.
         GROUPS.splice(0, GROUPS.length, ...groups.map(g => GROUPS.find(x => `s-${x.id}` === g.id)));
         view.replaceChildren(h('div', { class: 's-layout' }, indexNav(), h('div', { class: 's-main' },
@@ -1116,6 +1124,11 @@ export function mount(root) {
           users.load();
         }
         watchGroups(groups);
+        // A link to one group (/settings#s-compliance, from the Overview) lands on it.
+        const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target && target.classList.contains('s-group')) {
+          later(() => { target.scrollIntoView({ block: 'start' }); target.querySelector('h2')?.focus({ preventScroll: true }); }, 0);
+        }
         return;
       }
       applyPayload(r);
@@ -1163,6 +1176,7 @@ export function mount(root) {
     refresh.cancel();
     refreshUsage.cancel();
     saveConf.cancel();
+    if (compliance.cancel) compliance.cancel();
     if (groupWatch) groupWatch.disconnect();
     if (indexWatch) indexWatch.disconnect();
     phoneGen += 1;

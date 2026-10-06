@@ -107,3 +107,30 @@ def test_plates_list_filters_by_hold():
     assert "hold: s.hold ? 1 : undefined" in plates
     assert "u.set('hold', '1')" in plates
     assert "'On hold'" in plates
+
+
+# ---- slice 3: Settings -> Compliance --------------------------------------------------
+
+def test_compliance_settings_cover_every_key():
+    src = _src("views/settings-compliance.js")
+    for key in ("operator_name", "operator_contact", "operator_website", "jurisdiction", "sharing_statement",
+                "signage_confirmed", "blocked_override", "blocked_override_reason"):
+        assert key in src, key
+    assert "get('/api/compliance')" in src
+    assert "askReason({" in src  # the override says why, both ways
+    assert "'/privacy'" in src and "'/signage'" in src
+    assert "disclaimer" in src and "checklist" in src
+    # the policy must be on the operator's own website: /privacy is only on this Mac or the network
+    assert "only on this Mac or your local network" in src
+    assert "The printed sign links to this address" in src
+
+
+def test_settings_page_shows_compliance_by_role():
+    settings = _src("views/settings.js")
+    assert "complianceGroup(" in settings and "complianceNote(" in settings
+    assert "compliance.retentionGuide" in settings
+
+
+def test_live_stops_on_a_refusal():
+    live = _src("views/live.js")
+    assert "err.status === 409" in live and "stop(refused)" in live
