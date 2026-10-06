@@ -1,4 +1,4 @@
-"""`platescan scan|search|export|users|web`: the CLI over the same Services (pipeline + history)
+"""`platescan scan|search|export|users|service|web`: the CLI over the same Services (pipeline + history)
 the web app uses.
 
 The CLI reads the database directly, so it is as trusted as whoever can open the data folder:
@@ -27,7 +27,7 @@ from .store import Store, csv_cell
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}  # what OpenCV decodes (not HEIC)
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
-SUBCOMMANDS = ("scan", "search", "export", "users", "web")
+SUBCOMMANDS = ("scan", "search", "export", "users", "service", "web")
 SINCE_CHOICES = ("24h", "7d", "30d", "all")
 _SINCE_SECONDS = {"24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
 CSV_FIELDS = ["file", "plate", "display", "confidence", "listed", "vehicle", "region", "video_ts", "status"]
@@ -97,6 +97,19 @@ def _build_parser() -> argparse.ArgumentParser:
     u_reset.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
     for name, what in (("disable", "stop a user signing in (signs them out)"), ("enable", "let a disabled user sign in again")):
         usub.add_parser(name, help=what).add_argument("username")
+
+    p_service = sub.add_parser("service", help="run the web app in the background, at every login")
+    ssub = p_service.add_subparsers(dest="service_command", required=True)
+    s_inst = ssub.add_parser("install", help="install (or replace) the LaunchAgent and start it now")
+    s_inst.add_argument("--host", help="as for platescan-web (default 127.0.0.1)")
+    s_inst.add_argument("--port", type=int, help="as for platescan-web (default 8765)")
+    s_inst.add_argument("--https", action="store_true", help="serve HTTPS with a self-signed certificate")
+    s_inst.add_argument("--cert", metavar="PATH", help="your own TLS certificate (PEM); needs --key")
+    s_inst.add_argument("--key", metavar="PATH", help="the private key for --cert (PEM)")
+    s_inst.add_argument("--insecure-http", action="store_true",
+                        help="allow plain HTTP with a network --host (not recommended)")
+    ssub.add_parser("uninstall", help="stop the service and remove the LaunchAgent")
+    ssub.add_parser("status", help="say whether the service is installed and running")
 
     # Real dispatch for "web" happens before argparse ever sees it (it hands its own flags
     # straight to platescan.server:main); this pseudo-subparser exists only so --help lists it.
@@ -419,6 +432,47 @@ def _account_services(paths):
     return SimpleNamespace(store=store, accounts=Accounts(store), audit=AuditLog(store), stop=store.close)
 
 
+# -- service ---------------------------------------------------------------------------------
+
+def _cmd_service(args, data: Path, agent=None) -> int:
+    from .launchagent import LaunchAgent, server_args, sign_in_url
+
+    agent = agent or LaunchAgent()
+    cmd = args.service_command
+    if cmd == "status":
+        st = agent.status()
+        if not st["installed"] and not st["loaded"]:
+            print("The platescan service is not installed. Install it with: platescan service install")
+            return 0
+        print(f"LaunchAgent: {st['plist'] if st['installed'] else 'missing (but still loaded in launchd)'}")
+        if not st["loaded"]:
+            print("Not loaded: launchd is not running it. Reinstall with: platescan service install")
+        elif st["pid"]:
+            print(f"Running (pid {st['pid']}).")
+        else:
+            print(f"Loaded, but not running right now. Its logs are in {st['logs']}")
+        return 0
+    if cmd == "uninstall":
+        if agent.uninstall():
+            print("The platescan service is stopped and removed.")
+        else:
+            print("The platescan service was not installed.")
+        return 0
+    try:
+        extra = server_args(args.host, args.port, args.https, args.cert, args.key, args.insecure_http)
+        agent.install(data, extra)
+    except (ValueError, RuntimeError, OSError) as e:
+        print(f"platescan: {e}", file=sys.stderr)
+        return 1
+    url = sign_in_url(args.host, args.port, args.https or bool(args.cert))
+    print(f"The platescan service is installed and starts at every login: {agent.plist_path}")
+    print(f"data folder: {data}")
+    print(f"logs: {agent.log_dir}")
+    print(f"Sign in at {url}")
+    print(f"If no one has an account yet, open {url}/setup on this Mac to create the administrator.")
+    return 0
+
+
 # -- web ---------------------------------------------------------------------------------
 
 def _cmd_web(rest: list[str]) -> int:
@@ -437,7 +491,8 @@ def _cmd_web(rest: list[str]) -> int:
 
 # -- main ---------------------------------------------------------------------------------
 
-def main(argv: list[str] | None = None, services=None) -> int:
+def main(argv: list[str] | None = None, services=None, agent=None) -> int:
+    """`services` and `agent` (a launchagent.LaunchAgent) are for tests; normally both are built here."""
     argv = sys.argv[1:] if argv is None else list(argv)
     data, argv = _split_data(argv)
     if argv and argv[0] == "web":
@@ -454,6 +509,10 @@ def main(argv: list[str] | None = None, services=None) -> int:
     if args.command is None:
         ap.print_help()
         return 2
+
+    if args.command == "service":
+        from .services import data_dir
+        return _cmd_service(args, data_dir(data or args.data), agent=agent)
 
     owns_services = services is None
     if owns_services:
