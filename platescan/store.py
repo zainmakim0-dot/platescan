@@ -25,6 +25,8 @@ from .formats import REGIONS, lookalike_class
 
 log = logging.getLogger("platescan")
 SCHEMA_VERSION = 5
+BUSY_TIMEOUT_MS = 5000
+AUDIT_RETRIES = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -196,6 +198,9 @@ class Store:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        # The CLI and the server can write the same file: wait up to 5 s for the other's write
+        # lock instead of failing at once with "database is locked".
+        self._db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         # Deleted rows (plates, sessions, audit rows past retention) are overwritten with zeros,
@@ -950,18 +955,37 @@ class Store:
         return rows[0][0] if rows else (self.get_meta(self.AUDIT_ANCHOR) or GENESIS)
 
     def append_audit(self, row: dict, chain) -> int:
-        """Insert one audit row. `chain(prev_hash, row_with_id)` returns its hash; it is called
-        under the lock with the id the row will get, so no two rows ever share a prev_hash."""
+        """Insert one audit row. `chain(prev_hash, row_with_id)` returns its hash. The last hash,
+        the next id and the insert are one BEGIN IMMEDIATE transaction, so another process (the
+        CLI beside the server) can neither take the same id nor fork the chain; a write lock it
+        holds past busy_timeout is retried a few times before giving up."""
+        for attempt in range(AUDIT_RETRIES):
+            try:
+                return self._append_audit_once(row, chain)
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) and "busy" not in str(e) or attempt == AUDIT_RETRIES - 1:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    def _append_audit_once(self, row: dict, chain) -> int:
         with self._lock:
-            prev = self.audit_last_hash()
-            seq = self._q("SELECT seq FROM sqlite_sequence WHERE name='audit'")
-            top = self._q("SELECT MAX(id) FROM audit")[0][0] or 0
-            rid = max(top, seq[0][0] if seq else 0) + 1
-            full = {**row, "id": rid}
-            digest = chain(prev, full)
-            cols = ["id", *row.keys(), "prev_hash", "hash"]
-            self._db.execute(f"INSERT INTO audit ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-                             (rid, *row.values(), prev, digest))
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                prev = self.audit_last_hash()
+                seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit'").fetchall()
+                top = db.execute("SELECT MAX(id) FROM audit").fetchone()[0] or 0
+                rid = max(top, seq[0][0] if seq else 0) + 1
+                digest = chain(prev, {**row, "id": rid})
+                cols = ["id", *row.keys(), "prev_hash", "hash"]
+                db.execute(f"INSERT INTO audit ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                           (rid, *row.values(), prev, digest))
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
             return rid
 
     @staticmethod
