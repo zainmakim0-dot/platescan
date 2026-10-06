@@ -23,7 +23,7 @@ import numpy as np
 from .formats import REGIONS, lookalike_class
 
 log = logging.getLogger("platescan")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS events (
   vehicle_type TEXT, vehicle_color TEXT, make TEXT, model TEXT, direction TEXT,
   box TEXT, frame_path TEXT, crop_path TEXT,
   corrected INTEGER NOT NULL DEFAULT 0, original TEXT, note TEXT NOT NULL DEFAULT '',
-  image_w INTEGER, image_h INTEGER, vehicle_rgb TEXT
+  image_w INTEGER, image_h INTEGER, vehicle_rgb TEXT, hold INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ev_plate ON events(plate);
 CREATE INDEX IF NOT EXISTS ev_first ON events(first_seen);
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS watchlist (
 );
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, watch_id INTEGER, reason TEXT NOT NULL,
-  created_at REAL NOT NULL, acked INTEGER NOT NULL DEFAULT 0
+  created_at REAL NOT NULL, acked INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT, acked_by TEXT, acked_at REAL
 );
 CREATE INDEX IF NOT EXISTS al_event ON alerts(event_id);
 CREATE TABLE IF NOT EXISTS jobs (
@@ -82,6 +83,12 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 CREATE INDEX IF NOT EXISTS au_at ON audit(at);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, next_at REAL NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+  body TEXT NOT NULL, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS ob_due ON outbox(status, next_at);
 """
 
 DEFAULT_SETTINGS: dict = {
@@ -116,6 +123,10 @@ EVENT_COLS = {"plate", "display", "read", "confidence", "chars", "region", "coun
 JSON_COLS = {"chars", "box", "vehicle_rgb"}
 # Columns schema v2 added to events (v1 databases get them, NULL for existing rows).
 V2_EVENT_COLS = (("image_w", "INTEGER"), ("image_h", "INTEGER"), ("vehicle_rgb", "TEXT"))
+# Columns schema v4 added: a hold keeps an event from retention and the storage cap; alerts
+# gain an outcome and who acknowledged them, when.
+V4_COLS = (("events", "hold", "INTEGER NOT NULL DEFAULT 0"), ("alerts", "outcome", "TEXT"),
+           ("alerts", "acked_by", "TEXT"), ("alerts", "acked_at", "REAL"))
 CAMERAS_V2 = """CREATE TABLE cameras_v2 (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
@@ -169,6 +180,9 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        # Deleted rows (plates, sessions, audit rows past retention) are overwritten with zeros,
+        # not left readable in free pages of the file.
+        self._db.execute("PRAGMA secure_delete=ON")
         # SCHEMA runs first, on v1 databases too (its CREATE ... IF NOT EXISTS leave old tables
         # as they are), then _migrate. So an index or anything else that names a v2 column
         # must go in _migrate, not in SCHEMA, or opening a v1 database fails before migrating.
@@ -182,7 +196,8 @@ class Store:
         v2: events gain image_w/image_h (the box's coordinate space) and vehicle_rgb; cameras
         get AUTOINCREMENT ids, so a new camera never takes a deleted one's id (and its visits).
         v3: users, sessions, audit and meta tables (made by SCHEMA, since they are new); the
-        shared access code that accounts replaced is deleted from settings."""
+        shared access code that accounts replaced is deleted from settings.
+        v4: events.hold; alerts.outcome, acked_by, acked_at; the webhook outbox (made by SCHEMA)."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
@@ -205,6 +220,9 @@ class Store:
                                      "UNION ALL SELECT MAX(camera_id) FROM events)").fetchone()[0] or 0
                     db.execute("DELETE FROM sqlite_sequence WHERE name='cameras'")
                     db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('cameras', ?)", (top,))
+                for table, col, kind in V4_COLS:
+                    if col not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
                 for key in RETIRED_SETTINGS:
                     db.execute("DELETE FROM settings WHERE key=?", (key,))
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -235,6 +253,7 @@ class Store:
         for c in JSON_COLS:
             d[c] = json.loads(d[c]) if d.get(c) else ([] if c == "chars" else None)
         d["corrected"] = bool(d["corrected"])
+        d["hold"] = bool(d.get("hold"))
         d["frame_url"] = f"/media/{d['frame_path']}" if d.get("frame_path") else None
         d["crop_url"] = f"/media/{d['crop_path']}" if d.get("crop_path") else None
         d["dwell"] = round(d["last_seen"] - d["first_seen"], 1)

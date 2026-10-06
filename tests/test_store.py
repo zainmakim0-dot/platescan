@@ -250,6 +250,50 @@ def test_migration_failure_leaves_v1_untouched(tmp_path, monkeypatch):
     raw.close()
 
 
+def _downgrade(path, to: int):
+    """A real database as an earlier version left it: built now, then v4 (and, for v2, v3) taken out."""
+    import sqlite3
+    st = Store(path)
+    ev = st.add_event(plate="AXJL595", display="AXJL-595", source="upload", first_seen=100.0, last_seen=100.0)
+    st.add_alert(ev, None, "unlisted")
+    st.close()
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.execute("DROP TABLE outbox")
+    for table, col in (("events", "hold"), ("alerts", "outcome"), ("alerts", "acked_by"), ("alerts", "acked_at")):
+        db.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+    if to <= 2:
+        for t in ("sessions", "audit", "users", "meta"):
+            db.execute(f"DROP TABLE {t}")
+        db.execute("INSERT INTO settings (key, value) VALUES ('access_code', '\"1234\"')")
+    db.execute(f"PRAGMA user_version={to}")
+    db.close()
+    return ev
+
+
+@pytest.mark.parametrize("version", [3, 2])
+def test_migration_to_v4(tmp_path, version):
+    import sqlite3
+    path = tmp_path / f"v{version}.db"
+    ev = _downgrade(path, version)
+    for _ in range(2):                                     # idempotent: the second open changes nothing
+        st = Store(path)
+        try:
+            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 4
+            assert st.get_event(ev)["hold"] is False and st.get_event(ev)["alert_count"] == 1
+            assert {"outcome", "acked_by", "acked_at"} <= {r["name"] for r in st._q("PRAGMA table_info(alerts)")}
+            assert st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
+            assert "access_code" not in st.settings() and st._q("SELECT COUNT(*) FROM users")[0][0] == 0
+        finally:
+            st.close()
+    raw = sqlite3.connect(str(path))
+    assert raw.execute("SELECT hold FROM events").fetchone() == (0,)
+    raw.close()
+
+
+def test_secure_delete_is_on(st):
+    assert st._q("PRAGMA secure_delete")[0][0] == 1
+
+
 def test_camera_ids_are_never_reused(st):
     a = st.add_camera("A", "0")
     b = st.add_camera("B", "1")
@@ -361,7 +405,8 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     db.close()
     for _ in range(2):                                     # idempotent: a second open changes nothing
         st = Store(path)
-        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 3
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 4
+        assert st.get_event(4)["hold"] is False and st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
         tables = {r[0] for r in st._q("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"users", "sessions", "audit", "meta"} <= tables
         assert st.get_event(4)["image_w"] == 1920 and st.settings()["retention_days"] == 7
@@ -375,9 +420,9 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     st.close()
 
 
-def test_a_v1_database_goes_all_the_way_to_v3(tmp_path):
+def test_a_v1_database_goes_all_the_way_to_v4(tmp_path):
     path = tmp_path / "v1.db"
     _v1_db(path)
     st = Store(path)
-    assert st._q("PRAGMA user_version")[0][0] == 3 and st.user_count() == 0
+    assert st._q("PRAGMA user_version")[0][0] == 4 and st.user_count() == 0
     st.close()
