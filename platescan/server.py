@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, engine
-from .api import auditlog, cameras, events, manage, scan, stream, users
+from .api import auditlog, cameras, compliance, events, manage, scan, stream, users
 from .redact import mask_source
 from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
 from .signin import AuthMiddleware, install_signin_routes
@@ -253,7 +253,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     app.add_middleware(BodyLimit)  # before anything reads a body (sign-in included)
     app.add_middleware(NoFraming)  # wraps everything, so even a refusal carries its headers
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router, users.router,
-              auditlog.router):
+              auditlog.router, compliance.router):
         app.include_router(r)
 
     @app.get("/api/health")

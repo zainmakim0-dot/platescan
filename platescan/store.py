@@ -111,6 +111,15 @@ DEFAULT_SETTINGS: dict = {
     "require_purpose": True,
     "audit_retention_days": 730,
     "max_storage_gb": 20,          # photos + database; 0 = no cap. Held events are never deleted to meet it.
+    # Compliance (compliance.py, the public /privacy page and /signage): who runs the cameras,
+    # where, and what they promise.
+    "operator_name": "",
+    "operator_contact": "",
+    "operator_website": "",
+    "jurisdiction": "",            # a compliance.JURISDICTIONS code; "" = not chosen
+    "sharing_statement": "",
+    "signage_confirmed": False,
+    "blocked_override": False,     # an administrator attests to legal advice that use is lawful here
 }
 # Keys earlier versions stored that mean nothing now; the v3 migration deletes them.
 RETIRED_SETTINGS = ("access_code",)

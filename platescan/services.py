@@ -9,6 +9,7 @@ import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .accounts import Accounts
 from .alerts import AlertService, MacNotifier, valid_webhook
@@ -73,7 +74,11 @@ class Paths:
 BOOL_KEYS = {"save_images": "Save photos with each read", "vehicle_attrs": "Estimate vehicle type and colour",
              "notify_macos": "Mac notifications", "notify_sound": "Alert sound",
              "notify_browser": "Browser notifications", "alert_unlisted": "Alert on plates not on your list",
-             "require_purpose": "Ask for a reason for access at sign-in"}
+             "require_purpose": "Ask for a reason for access at sign-in",
+             "signage_confirmed": "Signs are posted", "blocked_override": "Use cameras despite the local ban"}
+# Free-text compliance settings: (the name people see, the longest allowed).
+TEXT_KEYS = {"operator_name": ("The operator's name", 100), "operator_contact": ("The contact for requests", 200),
+             "operator_website": ("The website", 200), "sharing_statement": ("The sharing statement", 1000)}
 MAX_PURPOSES, MAX_PURPOSE_LEN = 20, 100
 
 
@@ -136,6 +141,22 @@ def validate_settings(patch: dict) -> dict:
         v = p["audit_retention_days"]
         if not _is_intlike(v) or not (365 <= int(v) <= 3650):
             raise ValueError("Keep the audit log for a whole number of days, from 365 to 3650.")
+    for k, (label, limit) in TEXT_KEYS.items():
+        if k in p:
+            if not isinstance(p[k], str):
+                raise ValueError(f"{label} must be text.")
+            v = p[k].strip() if k == "sharing_statement" else " ".join(p[k].split())
+            if len(v) > limit:
+                raise ValueError(f"{label} can be up to {limit} characters.")
+            p[k] = v
+    if p.get("operator_website"):
+        u = urlsplit(p["operator_website"])
+        if u.scheme not in ("http", "https") or not u.hostname or " " in p["operator_website"]:
+            raise ValueError("The website must be a full address starting with https:// (or leave it empty).")
+    if "jurisdiction" in p:
+        from .compliance import JURISDICTIONS
+        if p["jurisdiction"] not in ("", *JURISDICTIONS):
+            raise ValueError("Choose where the cameras are from the list.")
     for k, label in BOOL_KEYS.items():
         if k in p and not isinstance(p[k], bool):
             raise ValueError(f"{label} must be on or off.")
