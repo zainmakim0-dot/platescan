@@ -96,3 +96,11 @@ def test_signage_needs_a_public_policy_website(svc):
     t = text(r.text)
     assert r.status_code == 200 and "public website" in t and "only opens on this Mac" in t
     assert "License plate recognition in use" not in t and "localhost" not in t and "http://" not in t
+
+
+def test_privacy_describes_deletion_accurately(svc):
+    svc.update_settings({"operator_name": "Acme", "operator_contact": "555-0100", "jurisdiction": "US-CT"})
+    t = text(TestClient(svc.test_app, base_url=LOCAL).get("/privacy").text)
+    assert "Deleted information is overwritten" not in t                  # photos are unlinked, not overwritten
+    assert "database records are overwritten" in t and "photo files are deleted from the disk" in t
+    assert svc.store._q("PRAGMA secure_delete")[0][0] == 1                # what makes the first half true

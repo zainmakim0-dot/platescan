@@ -136,7 +136,12 @@ and this page publishes itself.</p>""")
                 "software's maker.",
                 "Every person who uses the system has their own account and password, with one of the roles "
                 "above; repeated failed sign-ins lock the account for a while and are recorded.",
-                "Deleted information is overwritten, not just hidden."]
+                # Accurate on purpose: SQLite's secure_delete zeroes deleted rows in the database file;
+                # photos are unlinked. Overwriting a photo in place would not reach the old blocks
+                # on APFS (copy-on-write), so the policy doesn't claim it.
+                "When information is deleted, its database records are overwritten, not just hidden, and its "
+                "photo files are deleted from the disk. Copies in any backups of the computer are not changed by "
+                "this."]
     if lan and https:
         security.append("Other devices on our network can reach the system only over an encrypted (HTTPS) "
                         "connection.")
