@@ -1290,6 +1290,9 @@ export function mount(root) {
     poll();
     for (const p of panels.values()) p.reloadRecent();
   }));
+  // A camera that went offline (or came back): its panel shows the new state at once.
+  offs.push(bus.on('camera.offline', () => poll()));
+  offs.push(bus.on('camera.online', () => poll()));
   offs.push(bus.on('connection', ({ online } = {}) => {
     if (!online) return;
     poll();

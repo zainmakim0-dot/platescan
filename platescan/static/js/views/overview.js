@@ -11,12 +11,12 @@
 // read fades in with a soft tint, a count moves on, the current column rises, a new alert's
 // row tints once.
 import { bus, replaceQuery, setTitle } from '../app.js';
-import { get, send, url } from '../api.js';
+import { get, url } from '../api.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
-  sentence, svg, timeAgo, toast, whereOf,
+  OUTCOMES, ackAlert, alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
+  outcomeChoice, sentence, svg, timeAgo, toast, verifyNotice, whereOf,
 } from '../ui.js';
 
 const RANGES = [
@@ -781,7 +781,7 @@ export function mount(root, params = {}) {
     }
     if (focusAfter === 'heading') heading.focus();
     else if (focusAfter != null) {
-      const b = el.alerts.querySelector(`[data-alert="${focusAfter}"] .ov-dismiss`);
+      const b = el.alerts.querySelector(`[data-alert="${focusAfter}"] .outcome-choice button`);
       if (b) b.focus(); else heading.focus();
     }
   }
@@ -803,11 +803,9 @@ export function mount(root, params = {}) {
         h('div', { class: 'ov-alert-head' },
           h('span', { class: 'ov-alert-label' }, icon('bell'), h('span', null, alertLabel(a))),
           possible && a.label ? h('span', { class: 'badge orange' }, 'Possible match') : null),
-        pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)])),
-      canOperate() ? h('div', { class: 'meta' }, btn({
-        label: 'Dismiss', kind: 'sm ov-dismiss',
-        fn: e => dismiss(a.id, e.currentTarget), attrs: { 'aria-label': `Dismiss the alert for ${a.display || a.plate}` },
-      })) : null);
+        pairs([['Seen', ago(a.created_at || a.first_seen)], whereOf(a, cameraName)]),
+        verifyNotice(a.notice, { compact: true }),
+        canOperate() ? outcomeChoice({ display: a.display || a.plate, onPick: outcome => answer(a.id, outcome) }) : null));
   }
 
   // Busy buttons use aria-disabled, not disabled: a disabled button drops keyboard focus to
@@ -815,17 +813,15 @@ export function mount(root, params = {}) {
   const busy = b => b.getAttribute('aria-disabled') === 'true';
   const setBusy = (b, on) => { if (on) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled'); };
 
-  async function dismiss(id, button) {
-    if (busy(button)) return;
-    setBusy(button, true);
+  async function answer(id, outcome) {
     try {
-      await send('POST', '/api/alerts/ack', { id });
+      await ackAlert(id, outcome);
       if (disposed) return;
       removeAlert(id);
+      toast(OUTCOMES[outcome].done, { kind: 'ok' });
     } catch (err) {
       if (disposed) return;
-      setBusy(button, false);
-      toast(failed('Dismissing the alert', 'work', err), { kind: 'error' });
+      toast(failed('Answering the alert', 'work', err), { kind: 'error' });
     }
   }
 
@@ -835,7 +831,7 @@ export function mount(root, params = {}) {
     const n = state.alerts.length;
     setBusy(button, true);
     try {
-      await send('POST', '/api/alerts/ack', {});
+      await ackAlert(null, 'dismissed'); // a bulk answer can only be "dismissed": nobody checked each photo
       if (disposed) return;
       removeAlert(null);
       toast(`Dismissed ${plural(n, 'alert', 'alerts')}.`, { kind: 'ok' });
@@ -1088,6 +1084,8 @@ export function mount(root, params = {}) {
     removeAlert(id);
   }));
   offs.push(bus.on('data.cleared', () => { state.alertsShown = false; loadAll(); }));
+  offs.push(bus.on('camera.offline', () => pollCameras()));
+  offs.push(bus.on('camera.online', () => pollCameras()));
   let wasOffline = false;
   offs.push(bus.on('connection', ({ online } = {}) => {
     if (!online) { wasOffline = true; return; }

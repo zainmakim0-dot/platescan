@@ -454,3 +454,11 @@
   .pd-when { display: flex; align-items: baseline; gap: 10px; padding-top: 0; }
   .pd-when .pd-ago { display: inline; }
 }
+
+/* a sighting's alerts: the notice and the answers while open, the outcome once answered */
+.pd-alerts { display: grid; gap: 8px; }
+.pd-alert { display: grid; gap: 6px; }
+.pd-alert-label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 600; }
+.pd-alert-label .icon { flex: none; width: 16px; height: 16px; color: var(--red-text); }
+.pd-alert.is-answered .pd-alert-label { font-weight: 500; color: var(--text-2); }
+.pd-alert.is-answered .pd-alert-label .icon { color: var(--text-2); }

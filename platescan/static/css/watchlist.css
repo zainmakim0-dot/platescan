@@ -309,10 +309,12 @@
     grid-template-columns: 8px minmax(0, 1fr) auto;
     grid-template-areas:
       "dot plate when"
+      ". crop crop"
       ". what what"
       ". act act";
   }
-  .v-watchlist .wl-crop { display: none; }
+  /* the photo stays: the notice asks to compare it with the plate */
+  .v-watchlist .wl-crop { width: 120px; height: 44px; }
   .v-watchlist .wl-alert-act { justify-content: flex-start; }
 }
 

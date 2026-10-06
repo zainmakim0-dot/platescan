@@ -11,8 +11,8 @@ import { bus, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  REASONS, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
-  timeAgo, toast, uid, whereOf,
+  OUTCOMES, REASONS, ackAlert, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
+  outcomeChoice, outcomeLine, timeAgo, toast, uid, verifyNotice, whereOf,
 } from '../ui.js';
 
 const ALERT_LIMIT = 100; // the server's default page for GET /api/alerts
@@ -418,7 +418,7 @@ export function mount(root) {
   // ---- alert history -----------------------------------------------------------------
   const openCount = h('span', { class: 'badge red wl-open' });
   const dismissAllBtn = h('button', { type: 'button', class: 'btn sm', disabled: true, 'data-focus': 'dismiss-all' },
-    'Dismiss all');
+    'Dismiss all open');
   const alertsBody = h('div', { class: 'wl-alerts-body' }, h('p', { class: 'muted' }, 'Loading alerts…'));
   const historyTitle = h('h2', { id: 'wl-history-title', tabindex: -1 }, 'Alert history');
   const alertsSection = h('section', { class: 'wl-history', 'aria-labelledby': 'wl-history-title' },
@@ -426,19 +426,27 @@ export function mount(root) {
       h('div', { class: 'wl-head-actions' }, dismissAllBtn)),
     alertsBody);
 
-  async function ack(id) {
-    const body = id === undefined ? {} : { id };
+  // Answer one alert with what the person found, or (undefined) every open one as
+  // "dismissed": a bulk answer cannot say anyone checked each photo.
+  async function ack(id, outcome = 'dismissed') {
     try {
-      await send('POST', '/api/alerts/ack', body);
+      await ackAlert(id === undefined ? null : id, outcome);
       if (!alive || !alerts) return;
-      for (const a of alerts) if (id === undefined || a.id === id) a.acked = true;
+      for (const a of alerts) if (id === undefined ? !a.acked : a.id === id) Object.assign(a, { acked: true, outcome });
       renderAlerts();
+      if (id !== undefined) toast(OUTCOMES[outcome].done, { kind: 'ok' }); // the stream's alerts.ack reloads the list
     } catch (err) {
-      if (alive) toast(failed(id === undefined ? 'Dismissing the alerts' : 'Dismissing the alert', 'work', err), { kind: 'error' });
+      if (alive) toast(failed(id === undefined ? 'Dismissing the alerts' : 'Answering the alert', 'work', err), { kind: 'error' });
     }
   }
 
   dismissAllBtn.addEventListener('click', () => ack(undefined));
+
+  function answerControls(a, display) {
+    const group = outcomeChoice({ display, onPick: outcome => ack(a.id, outcome) });
+    for (const b of group.querySelectorAll('button')) b.dataset.focus = `ack-${a.id}-${b.dataset.outcome}`;
+    return group;
+  }
 
   function alertRow(a) {
     // The reason's own words; a lookalike read (a possible match) is orange, other alerts red.
@@ -470,16 +478,16 @@ export function mount(root) {
         h('div', { class: 'wl-alert-title' },
           h('span', { class: `badge ${reason.tone}` }, reason.text),
           label ? h('strong', null, label) : null),
-        pairs(info)),
+        pairs(info),
+        // Open: the unverified-read notice beside the photo, and the three answers.
+        // Answered: what was found, by whom and when.
+        a.acked ? outcomeLine(a) : verifyNotice(a.notice, { compact: true }),
+        a.acked || !operate ? null : answerControls(a, display)),
       h('div', { class: 'wl-alert-when' },
         h('time', { title: timeAgo(seen) }, fmtTime(seen)),
-        a.acked ? h('span', { class: 'wl-state' }, 'Dismissed')
+        a.acked ? h('span', { class: 'wl-state' }, 'Answered')
           : h('span', { class: 'wl-state is-open' }, 'Open')),
-      h('div', { class: 'wl-alert-act' },
-        a.acked || !operate ? null : h('button', {
-          type: 'button', class: 'btn sm', 'data-focus': `ack-${a.id}`, onClick: () => ack(a.id),
-          'aria-label': `Dismiss the alert for ${display}`,
-        }, 'Dismiss')));
+      h('div', { class: 'wl-alert-act' }));
   }
 
   function renderAlerts() {

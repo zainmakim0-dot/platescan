@@ -98,6 +98,11 @@ const ICONS = {
   person: [['circle', { cx: 12, cy: 8, r: 4 }], ['path', { d: 'M4.5 20.5a7.5 7.5 0 0 1 15 0' }]],
   key: [['circle', { cx: 8, cy: 15.5, r: 4.5 }], ['path', { d: 'M11.2 12.3 20 3.5M16.5 7l2.5 2.5M14 9.5l2 2' }]],
   'sign-out': [['path', { d: 'M14.5 4.5h-8a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8M10 12h10.5M17 8.5l3.5 3.5-3.5 3.5' }]],
+  warn: [['path', { d: 'M12 4 2.8 19.5h18.4z' }], ['path', { d: 'M12 10v4.5M12 17.2h.01' }]],
+  hold: [['rect', { x: 5, y: 10.5, width: 14, height: 10, rx: 2 }], ['path', { d: 'M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3' }]],
+  link: [['path', { d: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1' }]],
+  print: [['path', { d: 'M7 9V3.5h10V9M7 17.5H5a1.5 1.5 0 0 1-1.5-1.5v-5.5A1.5 1.5 0 0 1 5 9h14a1.5 1.5 0 0 1 1.5 1.5V16a1.5 1.5 0 0 1-1.5 1.5h-2' }],
+    ['rect', { x: 7, y: 14, width: 10, height: 6.5, rx: 1 }]],
   shield: [['path', { d: 'M12 3.5 4.5 6.5v5c0 4.5 3.2 8 7.5 9 4.3-1 7.5-4.5 7.5-9v-5z' }], ['path', { d: 'm8.5 12 2.5 2.5 4.5-5' }]],
   'chevron-left': [['path', { d: 'm14.5 6-6 6 6 6' }]],
   'chevron-right': [['path', { d: 'm9.5 6 6 6-6 6' }]],
@@ -270,6 +275,57 @@ export function alertBadge(x) {
   const why = reasons.map(r => REASONS[r] || r).join(', ');
   return h('span', { class: ['badge', possible ? 'orange' : 'red', 'alert-badge'], title: why || null },
     icon('bell'), possible ? REASONS['watchlist-possible'] : 'Alert');
+}
+
+// ---- alert outcomes: verify before acting --------------------------------------------
+
+/** What every alert says until a person has compared the photo with the plate. */
+export const VERIFY_NOTICE = 'Unverified machine read — compare the photo with the plate before acting.';
+
+/** How a person answered an alert, by the server's outcome. */
+export const OUTCOMES = {
+  confirmed: { badge: 'Checked: it’s this plate', tone: 'red', done: 'Marked as checked: it’s this plate.' },
+  misread: { badge: 'Misread', tone: 'neutral', done: 'Marked as a misread.' },
+  dismissed: { badge: 'Dismissed', tone: 'neutral', done: 'Alert dismissed.' },
+};
+
+/** The unverified-read notice, shown next to the photo until the alert is answered. */
+export function verifyNotice(text, { compact = false } = {}) {
+  return h('p', { class: ['verify-notice', compact && 'is-compact'], role: 'note' },
+    icon('warn'), h('span', null, text || VERIFY_NOTICE));
+}
+
+/** Answer one alert (an id) or every open one (null) with an outcome. */
+export function ackAlert(id, outcome) {
+  return send('POST', '/api/alerts/ack', id == null ? { outcome } : { id, outcome });
+}
+
+/** The three answers to an alert, as a small button group: "I checked the photo: it's this
+ *  plate" (confirmed), "Misread", "Dismiss". onPick(outcome, button) runs on a click; the
+ *  group is aria-disabled while it runs (a promise), so focus stays on the button. */
+export function outcomeChoice({ display = 'this plate', onPick, size = 'sm' } = {}) {
+  const group = h('div', { class: 'outcome-choice', role: 'group', 'aria-label': `What did you find for ${display}?` });
+  const pick = outcome => async e => {
+    if (group.getAttribute('aria-disabled') === 'true') return;
+    group.setAttribute('aria-disabled', 'true');
+    try { await onPick(outcome, e.currentTarget); } finally { if (group.isConnected) group.removeAttribute('aria-disabled'); }
+  };
+  group.append(
+    h('button', { type: 'button', class: `btn ${size} primary`, 'data-outcome': 'confirmed', onClick: pick('confirmed') },
+      icon('check'), 'I checked the photo: it’s this plate'),
+    h('button', { type: 'button', class: `btn ${size}`, 'data-outcome': 'misread', onClick: pick('misread') }, 'Misread'),
+    h('button', { type: 'button', class: `btn ${size} plain`, 'data-outcome': 'dismissed', onClick: pick('dismissed') }, 'Dismiss'));
+  return group;
+}
+
+/** An answered alert: its outcome as a badge, then who answered and when. */
+export function outcomeLine(a = {}) {
+  const o = OUTCOMES[a.outcome];
+  const when = a.acked_at ? fmtTime(a.acked_at) : '';
+  const who = a.acked_by ? `by ${a.acked_by}` : '';
+  return h('p', { class: 'outcome-line' },
+    h('span', { class: ['badge', o ? o.tone : 'neutral'] }, o ? o.badge : 'Answered'),
+    who || when ? h('span', { class: 'outcome-who' }, [who, when].filter(Boolean).join(', ')) : null);
 }
 
 /** The list status as a badge, from the list match kind: "On your list" (exact), "Matched

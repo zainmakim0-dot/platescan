@@ -13,9 +13,9 @@ import { bus, navigate, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  DIRECTIONS, alertBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
+  DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
   isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
-  watchPlate, whereOf,
+  outcomeChoice, outcomeLine, verifyNotice, watchPlate, whereOf,
 } from '../ui.js';
 import { hasDwell, loadCameraNames, none } from './plates.js';
 
@@ -82,6 +82,7 @@ export function mount(root, params) {
   let painted = false; // the entrance has played (it plays once, on the first answer)
   let shownIds = null; // the sightings the last render showed: new ones arrive with motion
   let visitsShown = null;
+  let alertsByEvent = new Map(); // event id -> its alerts (newest first), from /api/alerts
   let hero = null; // {sig, chip}: an unchanged plate keeps its node, so a re-render never cuts its entrance
 
   /** The address does not name a plate: the server keeps plates of 1 to 10 letters and digits. */
@@ -436,6 +437,7 @@ export function mount(root, params) {
             size: 'sm',
           }),
           listBadge(ev.match_kind, ev.display || ev.plate, ev.corrected ? null : ev.read), alert),
+        alertsNode(ev),
         pairs(facts),
         ev.corrected ? h('p', { class: 'pd-corrected' }, icon('edit'), `Corrected from ${ev.original || ev.read}`) : null,
         ev.note ? h('p', { class: 'pd-note' }, h('span', { class: 'pd-note-label' }, 'Note'), ' ', ev.note) : null,
@@ -445,6 +447,30 @@ export function mount(root, params) {
           h('button', { type: 'button', class: 'btn sm', 'data-key': `note-${ev.id}`, onClick: () => editNote(ev) }, ev.note ? 'Edit note' : 'Add note'),
           isAdmin() ? h('button', { type: 'button', class: 'btn sm danger', 'data-key': `delete-${ev.id}`, onClick: () => remove(ev) }, icon('trash'), 'Delete') : null)
           : null));
+  }
+
+  /** The alerts this sighting raised: open ones carry the unverified-read notice beside the
+   *  photo and, for operators, the three answers; answered ones say what was found, by whom. */
+  function alertsNode(ev) {
+    const list = alertsByEvent.get(ev.id) || [];
+    if (!list.length) return null;
+    const display = ev.display || ev.plate;
+    return h('div', { class: 'pd-alerts' }, list.map(a => h('div', { class: ['pd-alert', a.acked ? 'is-answered' : 'is-open'] },
+      h('p', { class: 'pd-alert-label' }, icon('bell'), h('span', null, alertLabel(a))),
+      a.acked ? outcomeLine(a) : [
+        verifyNotice(a.notice),
+        canOperate() ? outcomeChoice({ display, onPick: outcome => answer(a, outcome) }) : null,
+      ])));
+  }
+
+  async function answer(a, outcome) {
+    try {
+      await ackAlert(a.id, outcome);
+      toast(OUTCOMES[outcome].done, { kind: 'ok' });
+      reload(); // for who answered and when
+    } catch (err) {
+      toast(failed('Answering the alert', 'work', err), { kind: 'error' });
+    }
   }
 
   function timelineNode(events) {
@@ -458,7 +484,7 @@ export function mount(root, params) {
     const groups = [];
     let current = null;
     for (const ev of events) {
-      const json = JSON.stringify(ev);
+      const json = JSON.stringify([ev, alertsByEvent.get(ev.id) || []]);
       const name = cameraNames.get(ev.camera_id) || '';
       const ago = timeAgo(ev.first_seen);
       const hit = cache.get(ev.id);
@@ -611,8 +637,21 @@ export function mount(root, params) {
     loadCtl = ctl;
     view.setAttribute('aria-busy', 'true');
     try {
-      const s = await get(`/api/plates/${encodeURIComponent(key)}`, null, { signal: ctl.signal });
+      const [s, alerts] = await Promise.all([
+        get(`/api/plates/${encodeURIComponent(key)}`, null, { signal: ctl.signal }),
+        // This plate's alerts, for their notices and answers. Without them the sightings
+        // still show (with their alert badges).
+        get('/api/alerts', { limit: 500 }, { signal: ctl.signal }).catch(() => null),
+      ]);
       if (!alive || mine !== seq) return;
+      if (Array.isArray(alerts)) {
+        alertsByEvent = new Map();
+        for (const a of alerts) {
+          if (a.plate !== key) continue;
+          if (!alertsByEvent.has(a.event_id)) alertsByEvent.set(a.event_id, []);
+          alertsByEvent.get(a.event_id).push(a);
+        }
+      }
       if (s && s.found === false && !s.record) { // never seen, and not on your list
         if (movedTo && movedTo !== key) { // its only sighting was corrected to another plate: follow it
           navigate(plateHref(movedTo), { replace: true });
@@ -648,6 +687,8 @@ export function mount(root, params) {
   offs.push(bus.on('event.update', data => { if (mine(data)) soon(); }));
   offs.push(bus.on('list', () => soon()));
   offs.push(bus.on('data.cleared', () => soon()));
+  offs.push(bus.on('alert', data => { if (mine(data)) soon(); }));
+  offs.push(bus.on('alerts.ack', () => { if (alertsByEvent.size) soon(); }));
 
   load();
   loadCameraNames(life.signal).then(names => {

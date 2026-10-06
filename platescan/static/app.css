@@ -1253,6 +1253,36 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
   .alert-actions { grid-column: auto; }
 }
 
+/* ---- verify before acting: the unverified-read notice and the three answers ----
+   Every alert carries the notice beside its photo until a person answers it (ui.js
+   verifyNotice, outcomeChoice, outcomeLine). */
+.verify-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border-left: 3px solid var(--orange);
+  background: color-mix(in srgb, var(--orange) 10%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+.verify-notice .icon { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--orange-text); }
+.verify-notice.is-compact { padding: 6px 10px; font-size: 12px; }
+.outcome-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.outcome-choice[aria-disabled="true"] .btn { opacity: .6; pointer-events: none; }
+.outcome-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; }
+.outcome-who { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.alert-banner .verify-notice { grid-column: 1 / -1; }
+.alert-crop { display: block; width: 96px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--surface); }
+@media (min-width: 900px) {
+  .alert-banner:has(.outcome-choice) .alert-actions { grid-column: 1 / -1; }
+}
+
 /* ---- dialogs: 18 px corners, the deepest shadow, over a dimmed, blurred page ---- */
 .dialog {
   width: min(520px, calc(100vw - 32px));

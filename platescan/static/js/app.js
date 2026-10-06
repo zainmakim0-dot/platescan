@@ -1,10 +1,10 @@
 // The shell: routing, the live event stream and its bus, alerts, global plate search,
 // the theme toggle and the phone "More" sheet. Views live in ./views/*.js and export
 // mount(root, params) -> cleanup.
-import { get, send } from './api.js';
+import { get } from './api.js';
 import {
-  alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fmtTime, h, icon, isMac, isPossible, modKey, onKey, pairs,
-  plateHref, readChip, sentence, timeAgo, toast, whereOf,
+  OUTCOMES, ackAlert, alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fmtTime, h, icon, isMac, isPossible, modKey,
+  onKey, outcomeChoice, pairs, plateHref, readChip, sentence, timeAgo, toast, verifyNotice, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
 import { accountPanel, avatar, canOperate, changePassword, isAdmin, loadMe, onMe, openAccount } from './session.js';
@@ -22,7 +22,7 @@ const topEl = $('.top');
 const listeners = new Map();
 
 /** bus.on(type, fn) -> off. Types: the SSE messages (alert, event.new, event.update,
- *  alerts.ack, settings, list, data.cleared) plus connection {online}. */
+ *  alerts.ack, settings, list, data.cleared, camera.offline, camera.online) plus connection {online}. */
 export const bus = {
   on(type, fn) {
     let set = listeners.get(type);
@@ -266,7 +266,8 @@ $('.skip').addEventListener('click', e => {
 
 // ---- live stream (SSE) ---------------------------------------------------------------
 
-const SSE_TYPES = ['alert', 'event.new', 'event.update', 'alerts.ack', 'settings', 'list', 'data.cleared'];
+const SSE_TYPES = ['alert', 'event.new', 'event.update', 'alerts.ack', 'settings', 'list', 'data.cleared',
+  'camera.offline', 'camera.online'];
 const CONN_LABELS = { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…' };
 let source = null;
 let retryTimer = null;
@@ -425,13 +426,21 @@ function renderBanner({ pulse: arriving = false } = {}) {
         test ? h('span', { class: 'badge neutral' }, 'Test') : null),
       test ? h('p', { class: 'alert-note' }, 'Real alerts also show where and when the plate was seen.')
         : pairs([whereOf(ev, cameraNames), ['Seen', fmtTime(seen)]])),
+    !test && ev.crop_url ? h('img', {
+      class: 'alert-crop', src: ev.crop_url, alt: `Photo of plate ${display}`, width: 96, height: 44, decoding: 'async',
+    }) : null,
+    // Every real alert is an unverified machine read until someone compares the photo.
+    test ? null : verifyNotice(a.notice, { compact: true }),
     h('div', { class: 'alert-actions' },
       plate ? h('a', {
         class: 'btn sm primary', href: plateHref(plate), 'data-action': 'open', onClick: () => dropAlert(a),
       }, 'Open plate') : null,
-      // Dismissing acknowledges the alert for everyone (operators); a viewer only hides the banner.
-      canOperate() || test ? h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dismissAlert(a) }, 'Dismiss')
-        : h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dropAlert(a) }, 'Hide'),
+      // An operator answers the alert for everyone, with what they found; a viewer only hides
+      // the banner, and a test alert has nothing to answer.
+      !test && canOperate() && typeof a.alert === 'number'
+        ? outcomeChoice({ display, onPick: outcome => answerAlert(a, outcome) })
+        : h('button', { type: 'button', class: 'btn sm', 'data-action': 'dismiss', onClick: () => dropAlert(a) },
+          test ? 'Dismiss' : 'Hide'),
       more > 0 ? h('a', { class: 'alert-more', href: '/watchlist', 'data-action': 'more' },
         more === 1 ? '1 more alert' : `${more} more alerts`) : null),
   );
@@ -457,13 +466,13 @@ function dropAlert(a) {
   renderBanner();
 }
 
-async function dismissAlert(a) {
-  dropAlert(a);
-  if (typeof a.alert !== 'number') return; // test alerts have nothing to acknowledge
+async function answerAlert(a, outcome) {
   try {
-    await send('POST', '/api/alerts/ack', { id: a.alert });
+    await ackAlert(a.alert, outcome);
+    dropAlert(a);
+    toast(OUTCOMES[outcome].done, { kind: 'ok' });
   } catch (err) {
-    toast(failed('Dismissing the alert', 'work', err), { kind: 'error' });
+    toast(failed('Answering the alert', 'work', err), { kind: 'error' });
   }
 }
 
@@ -544,6 +553,19 @@ bus.on('alerts.ack', data => {
   refreshAlertCount();
 });
 bus.on('data.cleared', () => { alertQueue = []; renderBanner(); refreshAlertCount(); });
+// A camera that stops working (after a couple of minutes) and comes back: a toast either
+// way; the Cameras and Overview views update their own panels from the same messages.
+bus.on('camera.offline', data => {
+  const name = (data && data.camera && data.camera.name) || 'A camera';
+  const since = data && data.since ? ` Not working since ${fmtTime(data.since)}.` : '';
+  toast(`${name} is offline.${since}`, {
+    kind: 'error', timeout: 0, action: { label: 'Open Cameras', fn: () => navigate('/cameras') },
+  });
+});
+bus.on('camera.online', data => {
+  const name = (data && data.camera && data.camera.name) || 'A camera';
+  toast(`${name} is working again.`, { kind: 'ok' });
+});
 bus.on('settings', loadSettings);
 
 // ---- global search -------------------------------------------------------------------
