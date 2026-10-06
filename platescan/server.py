@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import logging.handlers
+import os
 import re
 import sys
 import threading
@@ -321,10 +322,23 @@ class MaskSecrets(logging.Filter):
             msg = record.getMessage()
         except Exception:
             return True
-        masked = _URL.sub(lambda m: mask_source(m.group(0)), msg)
+        masked = _mask_urls(msg)
         if masked != msg:
             record.msg, record.args = masked, None
+        # A traceback carries the exception's message, and a camera or webhook error often
+        # names its URL: format it now, masked, so no handler formats the raw one later.
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = _mask_urls(record.exc_text)
+            record.exc_info = None
+        if record.stack_info:
+            record.stack_info = _mask_urls(record.stack_info)
         return True
+
+
+def _mask_urls(text: str) -> str:
+    return _URL.sub(lambda m: mask_source(m.group(0)), text)
 
 
 def configure_logging(log_file: str | Path | None = None) -> None:
@@ -333,9 +347,16 @@ def configure_logging(log_file: str | Path | None = None) -> None:
     root = logging.getLogger()
     if log_file:
         path = Path(log_file).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.handlers.RotatingFileHandler(path, maxBytes=LOG_FILE_BYTES, backupCount=LOG_FILE_COUNT,
-                                                       encoding="utf-8")
+        # The log names cameras, accounts and addresses: only this user may read it (0700/0600,
+        # and the rotated files are created under the same umask).
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        old_umask = os.umask(0o077)
+        try:
+            handler = logging.handlers.RotatingFileHandler(path, maxBytes=LOG_FILE_BYTES,
+                                                           backupCount=LOG_FILE_COUNT, encoding="utf-8")
+        finally:
+            os.umask(old_umask)
+        path.chmod(0o600)
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         root.addHandler(handler)
     for handler in root.handlers:

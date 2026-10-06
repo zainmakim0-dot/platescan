@@ -691,3 +691,35 @@ def test_log_file_rotates_and_no_secret_is_logged_at_startup(monkeypatch, tmp_pa
             if h not in before:
                 root.removeHandler(h)
                 h.close()
+
+
+def test_log_file_is_private_and_tracebacks_are_masked(tmp_path):
+    import logging
+    import stat
+
+    from platescan.server import MaskSecrets, configure_logging
+
+    log_file = tmp_path / "logs" / "platescan.log"
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        configure_logging(log_file)
+        added = [h for h in root.handlers if h not in before]
+        try:
+            raise RuntimeError("cannot open rtsp://admin:hunter2@cam.local/stream")
+        except RuntimeError:
+            logging.getLogger("platescan").exception("camera failed")
+        for h in added:
+            h.flush()
+        text = log_file.read_text()
+        assert "camera failed" in text and "RuntimeError" in text
+        assert "hunter2" not in text and "admin:•••@cam.local" in text
+        assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(log_file.parent.stat().st_mode) == 0o700
+    finally:
+        for h in [h for h in root.handlers if h not in before]:
+            root.removeHandler(h)
+            h.close()
+        for h in root.handlers:
+            for f in [f for f in h.filters if isinstance(f, MaskSecrets)]:
+                h.removeFilter(f)
