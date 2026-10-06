@@ -121,6 +121,7 @@ DEFAULT_SETTINGS: dict = {
     "signage_confirmed": False,
     "blocked_override": False,     # an administrator attests to legal advice that use is lawful here
 }
+ALERT_NOTICE = "Unverified machine read — compare the photo with the plate before acting."  # = alerts.NOTICE
 # Keys earlier versions stored that mean nothing now; the v3 migration deletes them.
 RETIRED_SETTINGS = ("access_code",)
 USER_COLS = "id, username, role, active, created_at, last_login, must_change"
@@ -668,12 +669,19 @@ class Store:
                            ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (limit,))
         return [{**dict(r), "acked": bool(r["acked"]), "corrected": bool(r["corrected"]),
                  "chars": json.loads(r["chars"]) if r["chars"] else [],
-                 "crop_url": f"/media/{r['crop_path']}" if r["crop_path"] else None} for r in rows]
+                 "crop_url": f"/media/{r['crop_path']}" if r["crop_path"] else None,
+                 "verified": r["outcome"] == "confirmed", "notice": ALERT_NOTICE} for r in rows]
 
-    def ack_alert(self, alert_id: int | None = None) -> int:
+    def ack_alert(self, alert_id: int | None = None, outcome: str = "dismissed", by: str = "",
+                  at: float | None = None) -> int:
+        """Answer one alert (any, again if need be), or every open one: acked, with the outcome
+        ("confirmed" | "misread" | "dismissed"), who answered and when."""
+        at = time.time() if at is None else at
         if alert_id is None:
-            return self._x("UPDATE alerts SET acked=1 WHERE acked=0").rowcount
-        return self._x("UPDATE alerts SET acked=1 WHERE id=?", (alert_id,)).rowcount
+            return self._x("UPDATE alerts SET acked=1, outcome=?, acked_by=?, acked_at=? WHERE acked=0",
+                           (outcome, by, at)).rowcount
+        return self._x("UPDATE alerts SET acked=1, outcome=?, acked_by=?, acked_at=? WHERE id=?",
+                       (outcome, by, at, alert_id)).rowcount
 
     # -- cameras ---------------------------------------------------------------
     @staticmethod

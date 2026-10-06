@@ -129,7 +129,7 @@ def test_watchlist_and_alert_flow(app_svc):
     r = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()
     assert r["plates"][0]["alerts"][0]["label"] == "Stolen"
     assert len(c.get("/api/alerts", params={"open": True}).json()) == 1
-    assert c.post("/api/alerts/ack", json={}).json()["acked"] == 1
+    assert c.post("/api/alerts/ack", json={"outcome": "confirmed"}).json()["acked"] == 1
     assert c.get("/api/alerts", params={"open": True}).json() == []
     assert c.patch(f"/api/watchlist/{w['id']}", json={"active": False}).json()["active"] is False
     assert c.delete(f"/api/watchlist/{w['id']}").json() == {"ok": True}

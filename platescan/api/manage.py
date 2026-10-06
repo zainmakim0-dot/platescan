@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import formats, security
 from ..accounts import role_at_least
+from ..alerts import OUTCOMES
 from ..audit import record
 from ..compliance import is_blocked
 from ..formats import region_choices
@@ -116,17 +117,24 @@ def alerts(request: Request, open: bool = False, limit: int = 100):
 
 @router.post("/api/alerts/ack", dependencies=[OPERATOR])
 async def ack(request: Request):
-    """{"id": n} acknowledges one alert; an empty body or {} acknowledges them all."""
+    """{"id": n, "outcome": ...} answers one alert; without "id", every open alert. The outcome
+    says what the person found when they compared the photo with the plate: "confirmed",
+    "misread" or "dismissed" (required)."""
     svc = services(request)
     body = await json_body(request) if await request.body() else {}
     alert_id = body.get("id")
     if alert_id is not None and (isinstance(alert_id, bool) or not isinstance(alert_id, int)):
         raise HTTPException(400, "id must be an alert number.")
-    n = await run_in_threadpool(svc.store.ack_alert, alert_id)
+    outcome = body.get("outcome")
+    if outcome not in OUTCOMES:
+        raise HTTPException(400, "Say what you found: outcome must be confirmed (you compared the photo and it "
+                                 "matches), misread, or dismissed.")
+    user = request.state.user
+    n = await run_in_threadpool(lambda: svc.store.ack_alert(alert_id, outcome, user.get("username", "")))
     record(request, "alert_ack", target=f"alert {alert_id}" if alert_id is not None else "all alerts",
-           detail={"acked": n})
-    svc.bus.publish("alerts.ack", {"id": alert_id})
-    return {"acked": n}
+           detail={"acked": n, "outcome": outcome})
+    svc.bus.publish("alerts.ack", {"id": alert_id, "outcome": outcome})
+    return {"acked": n, "outcome": outcome}
 
 
 # -- settings ---------------------------------------------------------------------

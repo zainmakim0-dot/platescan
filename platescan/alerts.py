@@ -20,9 +20,15 @@ import httpx
 from .formats import lookalike_class
 from .normalize import clean_plate
 from .outbox import WebhookOutbox
-from .store import DEFAULT_SETTINGS
+from .store import ALERT_NOTICE, DEFAULT_SETTINGS
 
 log = logging.getLogger("platescan")
+
+# Every alert is a machine read until a person compares the photo with the plate: it says so
+# wherever it goes (the API, the app's live stream, Mac notifications, the webhook).
+NOTICE = ALERT_NOTICE  # "Unverified machine read — compare the photo with the plate before acting."
+UNLISTED_LABEL = "Unlisted plate"  # the app's own word for it (static/js/ui.js REASONS)
+OUTCOMES = ("confirmed", "misread", "dismissed")
 
 
 def _pattern_key(pattern: str) -> str:
@@ -174,7 +180,7 @@ class AlertService:
                     any(pattern_matches(w["pattern"], c) for c in candidates):
                 hits.append((w["id"], "watchlist-possible", w["label"]))
         if self.settings().get("alert_unlisted") and not event.get("record_id"):
-            hits.append((None, "unlisted", "Not on your list"))
+            hits.append((None, "unlisted", UNLISTED_LABEL))
         return hits
 
     def check(self, event: dict, chars=(), candidates=()) -> list[dict]:
@@ -196,13 +202,14 @@ class AlertService:
                 log.exception("failed to record alert for event %s watch %s", event.get("id"), watch_id)
                 continue
             alert = {"id": alert_id, "event_id": event["id"], "watch_id": watch_id, "reason": reason,
-                     "label": label, "plate": event["plate"], "display": event.get("display", event["plate"])}
+                     "label": label, "plate": event["plate"], "display": event.get("display", event["plate"]),
+                     "verified": False, "notice": NOTICE}
             created.append(alert)
             self._publish("alert", {"alert": alert_id, "event": event, "reason": reason, "label": label,
-                                    "watch_id": watch_id})
+                                    "watch_id": watch_id, "verified": False, "notice": NOTICE})
             title = ("Possible match: " if reason == "watchlist-possible" else "Plate alert: ") + alert["display"]
-            body = label or reason
-            payload = {"alert": alert, "event": event, "watch_id": watch_id}
+            body = f"{label or reason}. {NOTICE}"
+            payload = {"alert": alert, "event": event, "watch_id": watch_id, "verified": False, "notice": NOTICE}
             for n in [*self.notifiers, self.webhook]:
                 try:
                     if n.enabled():

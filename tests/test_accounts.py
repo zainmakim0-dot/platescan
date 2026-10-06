@@ -269,7 +269,7 @@ def test_role_matrix(app, svc):
         ("GET", "/api/alerts", None, "viewer"),
         ("GET", "/api/cameras", None, "viewer"),
         ("POST", "/api/watchlist", {"pattern": "AB*"}, "operator"),
-        ("POST", "/api/alerts/ack", {}, "operator"),
+        ("POST", "/api/alerts/ack", {"outcome": "dismissed"}, "operator"),
         ("PATCH", "/api/settings", {"retention_days": 9}, "admin"),
         ("GET", "/api/users", None, "admin"),
         ("GET", "/api/audit", None, "admin"),
@@ -379,7 +379,7 @@ def test_key_actions_are_audited(app, svc):
     w = admin.post("/api/watchlist", json={"pattern": "AB*", "label": "Stolen"}).json()
     admin.patch(f"/api/watchlist/{w['id']}", json={"active": False})
     admin.delete(f"/api/watchlist/{w['id']}")
-    admin.post("/api/alerts/ack", json={})
+    admin.post("/api/alerts/ack", json={"outcome": "dismissed"})
     admin.patch("/api/settings", json={"webhook_url": "https://hooks.example/S3CRET", "retention_days": 9})
     cam = admin.post("/api/cameras", json={"name": "Gate", "source": "rtsp://u:pw@gate", "enabled": False}).json()
     admin.patch(f"/api/cameras/{cam['id']}", json={"source": "rtsp://u:pw2@gate"})
