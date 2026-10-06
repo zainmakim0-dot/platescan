@@ -452,7 +452,11 @@ def main() -> None:
         else:
             svc.store.add_camera(Path(args.camera).name if not args.camera.isdigit() else f"Camera {args.camera}",
                                  source, loop=args.loop)
-    svc.photo.reader.load()  # load the photo models now, not on the first scan
+    from .models import ModelIntegrityError
+    try:
+        svc.photo.reader.load()  # load the photo models now, not on the first scan
+    except ModelIntegrityError as e:
+        raise SystemExit(f"platescan: {e}") from None
     extra = list(args.allow_host)
     if lan and args.host not in ("0.0.0.0", "::"):  # a specific address people will type: answer at it too
         try:

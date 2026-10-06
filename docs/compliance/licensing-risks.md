@@ -60,7 +60,7 @@ rights. It is the only model on the critical path of every read.
 |---|---|---|---|
 | `samples/car1.png` | From ankandrew/fast-alpr's test image; photographer unknown. Tracked in git and used by tests; not in the wheel | Never ship it in an installer or the source to customers; replace with an own photo for tests | 1 hour |
 | `samples/ten_cars*.jpg`, `lot.mp4`, `driving*.mp4`, `docs/screenshots/` | AI-generated (C2PA: Grok Imagine / xAI); xAI terms unverified | Label as AI-generated in marketing; do not imply real customers; review xAI terms or replace with own footage | 1 hour–1 day |
-| Weights hosted on one person's GitHub releases | Availability risk | Mirror the model files on vendor storage; keep SHA-256 pins (spec § 6) | 2 hours |
+| Weights hosted on one person's GitHub releases | Availability risk. Integrity is covered: every model file is checked against a SHA-256 pinned in `platescan/models.py` before it loads, and a mismatch is refused | Mirror the pinned files on vendor storage, so a release deleted or replaced upstream can't stop new installs | 2 hours |
 | RF-DETR | Nano is Apache-2.0; XL/2XL are under the Roboflow Platform Model License | Never switch to XL/2XL | — |
 | `certifi`, `tqdm` (MPL-2.0) | Unmodified use | Notice and source pointer in THIRD_PARTY_NOTICES.md (done) | — |
 | ONNX Runtime | MIT | Ship ThirdPartyNotices.txt (included in THIRD_PARTY_NOTICES.md) | — |

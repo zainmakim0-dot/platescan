@@ -262,6 +262,8 @@ class PlateReader:
             import onnxruntime as ort
             from fast_alpr import ALPR
 
+            from .models import ensure_plate_models
+            ensure_plate_models(self.detector, self.ocr)  # refuses a file that isn't the pinned one
             det_prov, ocr_prov = self._provider_lists(self.providers)
             opts = None
             if self.threads:

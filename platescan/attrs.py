@@ -81,6 +81,9 @@ class VehicleDetector:
         _quiet_onnx()
         import onnxruntime as ort
         from open_image_models import create_detector
+
+        from .models import ensure_detection_model
+        ensure_detection_model(self.model)  # refuses a file that isn't the pinned one
         opts = ort.SessionOptions()
         if self.threads:
             opts.intra_op_num_threads = self.threads

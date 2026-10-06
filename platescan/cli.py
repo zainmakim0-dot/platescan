@@ -523,6 +523,7 @@ def main(argv: list[str] | None = None, services=None, agent=None) -> int:
     elif owns_services:
         from .services import default_services
         services = default_services(paths)
+    from .models import ModelIntegrityError
     try:
         if args.command == "scan":
             return _cmd_scan(args, services)
@@ -531,6 +532,9 @@ def main(argv: list[str] | None = None, services=None, agent=None) -> int:
         if args.command == "users":
             return _cmd_users(args, services)
         return _cmd_export(args, services)
+    except ModelIntegrityError as e:
+        print(f"platescan: {e}", file=sys.stderr)
+        return 1
     finally:
         if owns_services:
             services.stop()
