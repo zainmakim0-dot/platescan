@@ -69,6 +69,9 @@ def _redact(text: str, url: str) -> str:
     return text
 
 
+NOT_ALLOWED = "This webhook address isn't allowed."
+
+
 def valid_webhook(url: str) -> bool:
     """An http(s) address whose host, as written, is allowed (no DNS lookup: this runs per alert).
 
@@ -156,41 +159,43 @@ class MacNotifier:
 class WebhookNotifier:
     def __init__(self, settings, client: httpx.Client | None = None) -> None:
         self.settings = settings
-        self._client = client or httpx.Client(timeout=5.0)
+        # Redirects are never followed: the host checked before a post must be the one posted to.
+        self._client = client or httpx.Client(timeout=5.0, follow_redirects=False)
         self.outbox: WebhookOutbox | None = None  # AlertService gives it one
 
     def enabled(self) -> bool:
         return valid_webhook(self.settings().get("webhook_url", ""))
 
     def send_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
-        url = self.settings().get("webhook_url", "")
-        if not valid_webhook(url) or webhook_host_problem(url):
-            return False, "webhook URL must start with http:// or https://"
-        try:
-            r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
-                                  headers={"Content-Type": "application/json"})
-            return r.status_code < 400, f"HTTP {r.status_code}"
-        except (httpx.HTTPError, httpx.InvalidURL) as e:
-            return False, _redact(str(e), url) or type(e).__name__
+        return self.deliver(json.dumps({"title": title, "body": body, **payload}, default=str))
 
     def deliver(self, content: str, url: str | None = None) -> tuple[bool, str]:
         """One attempt to post an already-encoded body to `url` (the outbox passes the address
-        it checked the row against; else the one set now): (ok, a plain sentence). Never the
-        exception's text, which can name hosts, addresses and parts of the URL; and the
-        sentence is redacted against the address anyway, since it is logged and shown."""
+        it checked the row against; else the one set now): (ok, a plain sentence). Every send
+        goes through here (outbox rows, heartbeats, the notify test), so the host is checked
+        right before each one, as cameras' are: a name can resolve somewhere else later.
+        Never the exception's text, which can name hosts, addresses and parts of the URL; and
+        the sentence is redacted against the address anyway, since it is logged and shown."""
         url = self.settings().get("webhook_url", "") if url is None else url
         if not url:
             return False, "No webhook address is set."
-        if not valid_webhook(url):
-            return False, "The webhook address must start with http:// or https://."
-        if webhook_host_problem(url):
-            return False, "Couldn't connect."  # the same words as any failure: nothing about the network
         try:
-            r = self._client.post(url, content=content, headers={"Content-Type": "application/json"})
+            scheme_ok = urlparse(url).scheme in ("http", "https")
+        except ValueError:
+            scheme_ok = False
+        if not scheme_ok:
+            return False, "The webhook address must start with http:// or https://."
+        if not valid_webhook(url) or webhook_host_problem(url):
+            return False, NOT_ALLOWED
+        try:
+            r = self._client.post(url, content=content, headers={"Content-Type": "application/json"},
+                                  follow_redirects=False)
         except httpx.TimeoutException:
             return False, "Timed out."
         except (httpx.HTTPError, httpx.InvalidURL):
             return False, "Couldn't connect."
+        if 300 <= r.status_code < 400:
+            return False, "The webhook answered with a redirect."
         return r.status_code < 400, _redact(f"The webhook answered HTTP {r.status_code}.", url)
 
     def test_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:

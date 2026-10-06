@@ -318,7 +318,54 @@ def test_a_webhook_name_resolving_to_link_local_is_refused_and_never_posted(tmp_
     w = WebhookNotifier(lambda: s)
     calls = []
     w._client = httpx.Client(transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(200)))
-    assert w.deliver("{}") == (False, "Couldn't connect.") and calls == []
+    assert w.deliver("{}") == (False, "This webhook address isn't allowed.") and calls == []
     s["webhook_url"] = "http://alarm.lan/hook"
     assert w.deliver("{}")[0] is True and len(calls) == 1
     st.close()
+
+
+def test_every_send_checks_the_host_right_before_it(tmp_path, monkeypatch):
+    """Saved while the name didn't resolve (allowed), it later resolves to the metadata
+    service: outbox rows, heartbeats and the notify test are all refused, nothing is posted."""
+    import socket
+
+    from platescan.health import CameraHealth
+    answers = {"hooks.later": None}
+
+    def lookup(host, *a, **kw):
+        ip = answers.get(host)
+        if ip is None:
+            raise socket.gaierror(socket.EAI_NONAME, "no")
+        return [(socket.AF_INET, 0, 0, "", (ip, 0))]
+    monkeypatch.setattr("platescan.camhosts.getaddrinfo", lookup)
+    from platescan.services import validate_settings
+    assert validate_settings({"webhook_url": "http://hooks.later/x"})          # unresolved: allowed to save
+    st = Store(tmp_path / "a.db")
+    s = dict(DEFAULT_SETTINGS, webhook_url="http://hooks.later/x", heartbeat_minutes=1)
+    svc = AlertService(st, None, [], lambda: s)
+    calls = []
+    svc.webhook._client = httpx.Client(transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(200)))
+    answers["hooks.later"] = "169.254.169.254"
+    svc.outbox.enqueue("Plate alert", "x", {"event": {"id": 1, "plate": "AXJL595"}})
+    svc.outbox.run_once()
+    assert calls == [] and svc.outbox.status()["last_error"] == "This webhook address isn't allowed."
+    assert svc.webhook.test_sync("t", "b", {}) == (False, "This webhook address isn't allowed.")
+    hb = CameraHealth(None, svc, lambda: s)
+    assert hb.heartbeat(10_000.0, states=[]) is True
+    svc.outbox.run_once()
+    assert calls == []
+    answers["hooks.later"] = "10.0.0.7"                                         # a LAN address: sent
+    assert svc.webhook.test_sync("t", "b", {})[0] is True and len(calls) == 1
+    st.close()
+
+
+def test_a_redirect_is_a_failure_and_never_followed(tmp_path):
+    s = dict(DEFAULT_SETTINGS, webhook_url="https://hooks.example/x")
+    w = WebhookNotifier(lambda: s)
+    calls = []
+    w._client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: calls.append(str(r.url)) or httpx.Response(302, headers={"Location": "http://169.254.169.254/"})),
+        follow_redirects=True)                                   # even a client set to follow
+    assert w.deliver("{}") == (False, "The webhook answered with a redirect.")
+    assert calls == ["https://hooks.example/x"]
+    assert WebhookNotifier(lambda: s)._client.follow_redirects is False
