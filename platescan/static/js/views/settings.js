@@ -9,23 +9,18 @@
 // counts roll and the list's first plates fade in. A save says "Saved" beside its label.
 import { get, send, upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
+import { isAdmin } from '../session.js';
+import { accessGroup, usersGroup } from './settings-accounts.js';
 import { EASE, countUp, flipIn, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
-  sentence, svg, toast, uid,
+  roleNote, sentence, svg, toast, uid,
 } from '../ui.js';
 
 const SAVED_MS = 2500;
 const LAN_COMMAND = 'uv run platescan-web --host 0.0.0.0 --https';
-const NEW_CODE_COMMAND = 'uv run platescan-web --new-code';
 
 const nf = new Intl.NumberFormat();
-
-/** "ABCD2345" -> "ABCD-2345", the way the sign-in page shows it. */
-function formatCode(code) {
-  const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
-}
 
 // ---- the QR code: the server's SVG, rebuilt from an allowlist -------------------------
 // Only <svg>, <g>, <path> and <rect>, only these attributes, and only plain values: no
@@ -107,6 +102,9 @@ function sign(name) {
 
 export function mount(root) {
   setTitle('Settings');
+  // Only an administrator changes settings: everyone else sees them, with every control off
+  // and the parts that only act (delete, test, replace, export) left out.
+  const admin = isAdmin();
   let alive = true;
   let current = null; // the last settings the server confirmed
   const syncers = []; // (settings) -> void: show server values in controls the user is not editing
@@ -391,6 +389,7 @@ export function mount(root) {
       });
       describe(input, regionsHint.id, regionsError.id);
       guard(input);
+      input.disabled = !admin;
       const chip = plateChip({ display: r.example, size: 'sm', title: `A ${r.name} plate` });
       input.addEventListener('change', onRegionChange);
       return { r, input, chip };
@@ -505,6 +504,13 @@ export function mount(root) {
     check: v => (!Number.isInteger(v) || v < 0 || v > 3650 ? 'Enter a whole number of days, from 0 to 3650.' : null),
     toServer: v => v, fromServer: v => String(v),
   });
+  const auditKeep = numberRow({
+    key: 'audit_retention_days', label: 'Keep the audit log for', unit: 'days',
+    hint: 'Who signed in, and what they searched, opened, changed and exported. From 365 days to 10 years.',
+    min: 365, max: 3650, width: 6,
+    check: v => (!Number.isInteger(v) || v < 365 || v > 3650 ? 'Enter a whole number of days, from 365 to 3650.' : null),
+    toServer: v => v, fromServer: v => String(v),
+  });
   const usage = h('div', { class: 's-usage' }, h('p', { class: 'muted' }, 'Measuring…'));
 
   /** A number as the page shows it: {text, value, format}. `value` is the shown number (4.5
@@ -595,12 +601,12 @@ export function mount(root) {
   }
 
   const storage = group('storage', 'storage', 'Storage', 'What is kept, and for how long.',
-    box([photos.el, retention.el]),
+    box([photos.el, retention.el, auditKeep.el]),
     box([usage], { title: 'Usage' }),
-    box([h('div', { class: 's-row' },
+    admin ? box([h('div', { class: 's-row' },
       rowText(h('span', { class: 's-label' }, 'Delete all history'), null,
         h('p', { class: 's-hint' }, 'Every sighting, photo and alert. Your watchlist, plate list and settings stay.')),
-      h('div', { class: 's-ctl' }, deleteBtn))]));
+      h('div', { class: 's-ctl' }, deleteBtn))]) : null);
 
   // ---- notifications -----------------------------------------------------------------
   const sound = switchRow({ key: 'notify_sound', label: 'Sound', hint: 'A chime in this browser when an alert arrives.' });
@@ -662,7 +668,14 @@ export function mount(root) {
   }
   hookInput.addEventListener('change', commitHook);
   hookInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitHook(); } });
-  syncers.push(s => { if (!editing(hookInput)) hookInput.value = hookCommitted = s.webhook_url || ''; });
+  // The server shows a saved address shortened (https://host/…): sent back unchanged, it keeps
+  // the stored one, so only an edit is saved.
+  syncers.push(s => {
+    if (!editing(hookInput)) hookInput.value = hookCommitted = s.webhook_url || '';
+    hookHint.textContent = s.webhook_set
+      ? 'platescan posts each alert here as JSON. The saved address is shortened here; type a new one to replace it, or empty the field to turn the webhook off.'
+      : 'platescan posts each alert here as JSON. Leave it empty to turn the webhook off.';
+  });
 
   const eventsSaved = savedSlot();
   const eventsError = errorLine();
@@ -733,7 +746,7 @@ export function mount(root) {
 
   const notifications = group('notifications', 'bell', 'Notifications', 'How alerts reach you.',
     box([sound.el, mac.el, browser.el]),
-    box([
+    !admin ? null : box([
       h('div', { class: 's-row is-stack' },
         rowText(h('label', { for: hookId, class: 's-label' }, 'Webhook address'), hookSaved, hookHint),
         hookInput, hookError),
@@ -742,7 +755,7 @@ export function mount(root) {
         h('div', { class: 's-ctl' }, eventsSegs),
         eventsError),
     ], { title: 'Webhook' }),
-    box([h('div', { class: 's-row' },
+    !admin ? null : box([h('div', { class: 's-row' },
       rowText(h('span', { class: 's-label' }, 'Test alert'), null,
         h('p', { class: 's-hint' }, 'Sends a sample alert through every channel that is on.')),
       h('div', { class: 's-ctl' }, testBtn),
@@ -755,19 +768,17 @@ export function mount(root) {
   let lanSig = '';
   let phoneGen = 0; // bumped on each redraw, so a late entrance never plays on a newer panel
 
-  /** The phone panel's entrance, once it is on screen: the QR code fades in, and the access
-   *  code fades in after it. Both then stay still (the code stays clear to scan). */
+  /** The phone panel's entrance, once it is on screen: the QR code fades in, then stays
+   *  still (clear to scan). */
   function phoneEntrance() {
     const mine = ++phoneGen;
-    const chip = phonePanel.querySelector('.s-code-chip');
     const qr = phonePanel.querySelector('.s-qr');
-    if (!chip && !qr) return;
+    if (!qr) return;
     onSeen(phone, () => {
       if (mine !== phoneGen || reducedMotion()) return;
-      if (qr && qr.isConnected && typeof qr.animate === 'function') {
+      if (qr.isConnected && typeof qr.animate === 'function') {
         qr.animate([{ opacity: 0, transform: 'scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EASE.out });
       }
-      if (chip && chip.isConnected) flipIn(chip, { delay: 120, ticks: false });
     });
   }
 
@@ -792,7 +803,8 @@ export function mount(root) {
     return h('div', { class: 's-cmd' }, h('code', null, words), copyButton(text, what, { label: 'Copy command' }));
   }
 
-  const PRIVACY = 'Anyone on your network who has the access code can see your plate history.';
+  const PRIVACY = 'Anyone on your network can reach the sign-in page, but only people with an account get past it, '
+    + 'and everything they look at is recorded in the audit log.';
 
   /** Loopback only: how to open it to the network. */
   function phoneOff() {
@@ -804,11 +816,10 @@ export function mount(root) {
     ];
   }
 
-  /** Open to the network: the QR code, the addresses, and the access code, in the order a
+  /** Open to the network: the QR code, the addresses, and how to sign in, in the order a
    *  phone needs them. */
   function phoneOn(r) {
     const urls = Array.isArray(r.urls) ? r.urls.filter(u => typeof u === 'string' && /^https?:\/\//.test(u)) : [];
-    const code = formatCode(r.access_code);
     const qr = urls.length && r.qr_svg ? cleanQr(r.qr_svg, `QR code that opens ${urls[0]}`) : null;
     const steps = [];
     steps.push(h('li', null,
@@ -825,10 +836,9 @@ export function mount(root) {
         h('p', null, 'Your phone will warn that the certificate is self-signed; that is expected on your own network.')));
     }
     steps.push(h('li', null,
-      h('h3', null, 'Enter the access code'),
-      code
-        ? h('div', { class: 's-code' }, codeChip(code), copyButton(code, 'the access code', { label: 'Copy code' }))
-        : h('p', { class: 's-error' }, 'No access code is set. Restart platescan to make one.')));
+      h('h3', null, 'Sign in with your own account'),
+      h('p', null, 'Each person signs in on the phone with their own username and password, and says why they are looking. ',
+        isAdmin() ? 'Add an account for everyone who needs one under Users.' : 'An administrator adds accounts.')));
     const rows = [
       h('div', { class: ['s-row', 's-phone', qr ? null : 'no-qr'] },
         qr ? h('div', { class: 's-qr' }, qr) : null,
@@ -839,18 +849,8 @@ export function mount(root) {
         'This address is not encrypted, so a phone’s browser will not let Live use its camera. To use it, restart with ',
         h('code', null, '--https'), ' as well.')));
     }
-    rows.push(h('div', { class: 's-row is-block' },
-      h('p', { class: 's-hint' }, PRIVACY, ' To change the code, and sign every phone out, restart platescan with:'),
-      command(NEW_CODE_COMMAND, 'the command')));
+    rows.push(h('div', { class: 's-row is-block' }, h('p', { class: 's-hint' }, PRIVACY)));
     return rows;
-  }
-
-  /** The access code as a plate: the one thing to read off this screen and type in. */
-  function codeChip(code) {
-    const chip = plateChip({ display: code, size: 'md' });
-    chip.setAttribute('aria-label', `Access code ${[...code].filter(c => c !== '-').join(' ')}`);
-    chip.classList.add('s-code-chip');
-    return chip;
   }
 
   async function loadLan() {
@@ -866,7 +866,7 @@ export function mount(root) {
       return;
     }
     if (!alive || !r) return;
-    const sig = JSON.stringify([r.lan, r.https, r.urls, r.access_code, r.qr_svg]);
+    const sig = JSON.stringify([r.lan, r.https, r.urls, r.qr_svg]);
     if (sig === lanSig) return; // unchanged: keep focus and the page where they are
     lanSig = sig;
     const hadFocus = phonePanel.contains(document.activeElement);
@@ -956,7 +956,7 @@ export function mount(root) {
   const plateList = group('list', 'plates', 'Plate list', 'The plates each read is checked against.',
     box([
       h('div', { class: 's-row is-block' }, listSummary),
-      h('div', { class: 's-row' },
+      !admin ? null : h('div', { class: 's-row' },
         rowText(h('span', { class: 's-label' }, 'Replace the list'), null,
           h('p', { class: 's-hint' }, 'A CSV with the columns id, plate, special_code.')),
         h('div', { class: 's-ctl' }, replaceBtn, fileInput),
@@ -1001,6 +1001,13 @@ export function mount(root) {
       exportRow('Corrections for training', 'The plate photos you corrected, each with the right text.',
         '/api/export/corrections.zip', 'platescan-corrections.zip', 'Download ZIP', 'Download ZIP of corrections for training'),
     ]));
+
+  // ---- users and sign-in (administrators) ---------------------------------------------
+  const kit = {
+    group, box, errorLine, savedSlot, setError, save, switchRow, syncers, dialogs, alive: () => alive,
+  };
+  const users = usersGroup(kit);
+  const access = accessGroup(kit);
 
   // ---- about -------------------------------------------------------------------------
   const aboutBody = h('div', { class: 's-about' }, h('div', { class: 's-row' }, h('p', { class: 'muted' }, 'Loading…')));
@@ -1088,10 +1095,21 @@ export function mount(root) {
       if (!alive) return;
       if (!built) {
         built = true;
-        const groups = [recognition, visits, storage, notifications, phone, plateList, lookup, exportsGroup, about];
-        view.replaceChildren(h('div', { class: 's-layout' }, indexNav(), h('div', { class: 's-main' }, groups)));
+        const groups = admin
+          ? [recognition, visits, storage, notifications, phone, users.el, access.el, plateList, lookup, exportsGroup, about]
+          : [recognition, visits, storage, notifications, phone, plateList, lookup, about];
+        // The index lists the groups shown, in their order.
+        GROUPS.splice(0, GROUPS.length, ...groups.map(g => GROUPS.find(x => `s-${x.id}` === g.id)));
+        view.replaceChildren(h('div', { class: 's-layout' }, indexNav(), h('div', { class: 's-main' },
+          admin ? null : h('div', { class: 's-role' }, roleNote('Only an administrator can change settings. You can see how platescan is set up.')),
+          groups)));
         watchIndex(groups);
         applyPayload(r);
+        if (!admin) {
+          for (const c of view.querySelectorAll('.s-main :is(input, select, textarea)')) c.disabled = true;
+        } else {
+          users.load();
+        }
         watchGroups(groups);
         return;
       }

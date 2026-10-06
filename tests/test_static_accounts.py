@@ -50,3 +50,18 @@ def test_masked_camera_source_is_not_sent_back_unedited():
     src = _read("js/views/cameras.js")
     assert "delete payload.source" in src
     assert "camera_id: cam.id" in src
+
+
+def test_settings_has_no_access_code_any_more():
+    src = _read("js/views/settings.js") + _read("css/settings.css")
+    for gone in ("access_code", "--new-code", "access code", "s-code-chip"):
+        assert gone not in src, gone
+
+
+def test_settings_manage_users_and_reasons_for_administrators():
+    src = _read("js/views/settings-accounts.js")
+    for call in ("'/api/users'", "`/api/users/${u.id}`", "purposes: next"):
+        assert call in src, call
+    settings = _read("js/views/settings.js")
+    assert "audit_retention_days" in settings and "require_purpose" in src
+    assert "usersGroup(kit)" in settings and "accessGroup(kit)" in settings

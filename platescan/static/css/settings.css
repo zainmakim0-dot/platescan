@@ -115,7 +115,9 @@
 /* the hairline between rows, inset from the left */
 .v-settings .s-panel > * + *::before,
 .v-settings .s-usage dl > div + div::before,
-.v-settings .s-about-list > div + div::before {
+.v-settings .s-about-list > div + div::before,
+.v-settings .p-list > li + li::before,
+.v-settings .u-list > * + *::before {
   content: "";
   position: absolute;
   top: 0;
@@ -375,9 +377,6 @@
   text-decoration: none;
 }
 .v-settings .s-url-link:hover { text-decoration: underline; }
-.v-settings .s-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 6px; }
-/* a code, not a read: no confidence marks */
-.v-settings .s-code-chip .tick { visibility: hidden; }
 /* a command to run in Terminal */
 .v-settings .s-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .v-settings .s-cmd code,
@@ -438,3 +437,40 @@
 
 /* a control whose save is in flight */
 .v-settings input[aria-disabled="true"] { cursor: progress; }
+
+/* ---- Users (administrators): one row per account, then the Add a user form ---- */
+.v-settings .s-role { padding: 0 4px; }
+.v-settings .u-list { display: grid; }
+.v-settings .u-list > * { position: relative; }
+.v-settings .u-row { grid-template-columns: minmax(0, 1fr) auto; }
+.v-settings .u-row.is-disabled .u-who { opacity: .6; }
+.v-settings .u-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.v-settings .u-text { display: grid; gap: 2px; min-width: 0; }
+.v-settings .u-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.v-settings .u-name-line .s-label { font-weight: 500; overflow-wrap: anywhere; }
+.v-settings .u-ctl { gap: 4px; }
+.v-settings .u-role { width: auto; min-height: 30px; padding-block: 0; font-size: 13px; }
+.v-settings .u-role-text { color: var(--text-2); font-size: 13px; }
+.v-settings .u-ctl .btn.plain.danger { color: var(--red-text); }
+.v-settings .u-add { gap: 12px; padding-top: 14px; padding-bottom: 14px; }
+.v-settings .u-add-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 12rem); gap: 12px 16px; }
+.v-settings .u-add-pw { grid-column: 1 / -1; }
+.v-settings .u-pw-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.v-settings .u-pw-line .u-pw { flex: 1 1 14rem; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.v-settings .u-add-foot { display: flex; justify-content: flex-end; }
+@container (max-width: 640px) {
+  .v-settings .u-row { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .u-row > .u-ctl { justify-content: flex-start; margin-left: 40px; }
+}
+@container (max-width: 420px) {
+  .v-settings .u-add-grid { grid-template-columns: minmax(0, 1fr); }
+  .v-settings .u-row > .u-ctl { margin-left: 0; }
+}
+
+/* ---- Sign-in: the reasons for access, a list with a remove button each, then an add row ---- */
+.v-settings .p-list { display: grid; list-style: none; margin: 0; padding: 0; }
+.v-settings .p-list > li { position: relative; }
+.v-settings .p-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
+.v-settings .p-text { overflow-wrap: anywhere; }
+.v-settings .p-add { grid-template-columns: minmax(0, 1fr) auto; }
+.v-settings .p-add input { width: 100%; }
