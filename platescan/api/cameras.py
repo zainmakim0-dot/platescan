@@ -21,7 +21,7 @@ from ..camhosts import forbidden_host
 from ..compliance import blocked_message, is_blocked
 from ..redact import UnclearUrl, is_masked_echo, mask_source, mask_text, parse_url
 from ..security import from_this_mac
-from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
+from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, SessionWatch, bool_field, json_body, services, str_field
 
 router = APIRouter(dependencies=[VIEWER])
 RESTART_GRACE_S = 15.0  # how long an MJPEG stream waits for a restarting camera's new watcher
@@ -247,10 +247,11 @@ async def mjpeg(request: Request, camera_id: int):
     # Every lookup runs off the event loop: nothing here may wait on a camera being restarted.
     if await run_in_threadpool(svc.cameras.watcher, camera_id) is None:
         raise HTTPException(404, "Camera is not running.")
+    watch = SessionWatch(request)
 
     async def gen():
         seq, current, missing_since = 0, None, None
-        while not stopping.is_set() and not await request.is_disconnected():
+        while not stopping.is_set() and not await request.is_disconnected() and await watch.still_ok():
             w = await run_in_threadpool(svc.cameras.watcher, camera_id)
             if w is None:
                 # A settings change restarts the camera: wait for its new watcher rather than end

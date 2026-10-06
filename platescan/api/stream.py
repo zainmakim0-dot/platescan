@@ -8,7 +8,7 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from .deps import VIEWER, services
+from .deps import VIEWER, SessionWatch, services
 
 router = APIRouter(dependencies=[VIEWER])
 PING_S = 15.0
@@ -19,12 +19,13 @@ POLL_S = 0.5  # how often the stream looks at the server's shutdown flag between
 async def stream(request: Request):
     bus = services(request).bus
     stopping = request.app.state.stopping
+    watch = SessionWatch(request)
 
     async def gen():
         async with bus.subscribe() as q:
             yield ": connected\n\n"
             quiet_since = time.monotonic()
-            while not stopping.is_set() and not await request.is_disconnected():
+            while not stopping.is_set() and not await request.is_disconnected() and await watch.still_ok():
                 try:
                     msg = await asyncio.wait_for(q.get(), POLL_S)
                 except asyncio.TimeoutError:

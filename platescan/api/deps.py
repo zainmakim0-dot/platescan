@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import time
+
 import cv2
 import numpy as np
 from fastapi import Depends, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
-from ..accounts import role_at_least
+from ..accounts import COOKIE, role_at_least
 
 MAX_IMAGE = 25 * 1024 * 1024
 MAX_VIDEO = 500 * 1024 * 1024
@@ -50,6 +53,28 @@ def require(role: str):
 
 
 VIEWER, OPERATOR, ADMIN = (Depends(require(r)) for r in ("viewer", "operator", "admin"))
+
+SESSION_RECHECK_S = 5.0  # how often an open stream (SSE, MJPEG) re-checks its sign-in
+
+
+class SessionWatch:
+    """Sign-in is checked when a stream opens; a stream can stay open for days. Streams call
+    `still_ok()` in their loop: at most every SESSION_RECHECK_S it looks the session up again
+    (one indexed row) and says False once it was ended, its user disabled or removed, or the
+    account must choose a new password, so the stream stops."""
+
+    def __init__(self, request: Request) -> None:
+        self.accounts = services(request).accounts
+        self.token = request.cookies.get(COOKIE)
+        self.next_check = time.monotonic() + SESSION_RECHECK_S
+        self.ok = True
+
+    async def still_ok(self) -> bool:
+        if self.ok and time.monotonic() >= self.next_check:
+            self.next_check = time.monotonic() + SESSION_RECHECK_S
+            user = await run_in_threadpool(self.accounts.session_user, self.token)
+            self.ok = bool(user) and not user.get("must_change") and role_at_least(user.get("role"), "viewer")
+        return self.ok
 
 
 def clean_reason(v, doing: str = "doing this") -> str:
