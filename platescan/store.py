@@ -476,6 +476,38 @@ class Store:
             self._db.execute(f"DELETE FROM events WHERE id IN ({marks})", ids)
         return len(chosen), freed
 
+    def alerts_for_events(self, event_ids: list[int]) -> dict[int, list[dict]]:
+        """{event id: its alerts (with the rule's pattern and label), oldest first}."""
+        out: dict[int, list[dict]] = {i: [] for i in event_ids}
+        for start in range(0, len(event_ids), 500):
+            ids = event_ids[start:start + 500]
+            marks = ",".join("?" * len(ids))
+            for r in self._q(f"""SELECT a.id, a.event_id, a.watch_id, a.reason, a.created_at, a.acked, a.outcome,
+                                        a.acked_by, a.acked_at, w.pattern, w.label
+                                 FROM alerts a LEFT JOIN watchlist w ON w.id=a.watch_id
+                                 WHERE a.event_id IN ({marks}) ORDER BY a.created_at, a.id""", ids):
+                out[r["event_id"]].append({**dict(r), "acked": bool(r["acked"])})
+        return out
+
+    def delete_plate(self, plate: str, batch: int = 500) -> tuple[int, int]:
+        """Every unheld event of this exact plate goes, with its photos and alerts (a
+        data-subject deletion). Returns (deleted, held back)."""
+        deleted = 0
+        while True:
+            rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE plate=? AND hold=0 LIMIT ?",
+                           (plate, batch))
+            if not rows:
+                break
+            self._unlink_media(rows)
+            ids = [r["id"] for r in rows]
+            marks = ",".join("?" * len(ids))
+            with self._lock:
+                self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({marks})", ids)
+                self._db.execute(f"DELETE FROM events WHERE id IN ({marks})", ids)
+            deleted += len(ids)
+        held = self._q("SELECT COUNT(*) FROM events WHERE plate=? AND hold=1", (plate,))[0][0]
+        return deleted, held
+
     def set_hold(self, event_id: int, hold: bool) -> bool:
         return self._x("UPDATE events SET hold=? WHERE id=?", (int(bool(hold)), event_id)).rowcount > 0
 

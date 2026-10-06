@@ -36,6 +36,8 @@ ACTIONS = {
     "hold_on": "Put a read on legal hold",
     "hold_off": "Took a read off legal hold",
     "export": "Exported reads",
+    "subject_export": "Exported everything about a plate (access request)",
+    "subject_delete": "Deleted everything about a plate (deletion request)",
     "watchlist_add": "Added a watchlist rule",
     "watchlist_change": "Changed a watchlist rule",
     "watchlist_delete": "Deleted a watchlist rule",

@@ -4,13 +4,16 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import tempfile
 import time
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from .. import formats
 from ..alerts import pattern_matches
@@ -19,7 +22,7 @@ from ..normalize import clean_plate
 from ..store import csv_cell
 from ..accounts import role_at_least
 from .deps import (ADMIN, NEEDS, OPERATOR, VIEWER, bool_field, bool_q, clean_reason, current_user, export_reason,
-                   json_body, services)
+                   json_body, query_reason, services)
 
 router = APIRouter(dependencies=[VIEWER])
 EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "country", "source", "camera_id",
@@ -215,6 +218,107 @@ def plate(request: Request, plate: str):
     summary["watch"] = [w for w in svc.store.list_watch() if w["active"] and pattern_matches(w["pattern"], key)]
     record(request, "plate_view", target=key, query=key, debounce=True)
     return summary
+
+
+SUBJECT_README = """platescan: everything recorded about plate {plate}
+
+Made {made} by {operator} at the request of the person this plate belongs to
+(an access request). It holds every sighting of this exact plate still kept on this Mac.
+
+  sightings.json   one entry per sighting: when and where it was read, what the machine read
+                   (read, confidence, chars), any correction a person made (corrected,
+                   original, note), whether it is on legal hold, and every alert it raised
+                   (the rule, the reason, and how a person answered it)
+  images/          the photos: <sighting id>-frame.jpg is the whole picture,
+                   <sighting id>-crop.jpg the plate cut out of it
+
+Sightings: {count}. Sightings removed by the retention period ({retention}) are gone and
+cannot be included. Readings are machine reads and may be wrong: compare each photo with
+the plate.
+"""
+
+
+def _plate_key(plate: str) -> str:
+    key = clean_plate(plate)
+    if not key or len(key) > 10:
+        raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
+    return key
+
+
+@router.get("/api/plates/{plate}/export.zip", dependencies=[ADMIN])
+def plate_export(request: Request, plate: str):
+    """An access request: every sighting of this exact plate, its alerts and photos, as JSON and
+    JPEGs with a README. Built a page at a time into a private temporary file (memory-bounded),
+    which is removed once sent."""
+    key = _plate_key(plate)
+    reason = query_reason(request, "exporting everything about this plate")
+    svc = services(request)
+    store = svc.store
+    upto, total = store.export_snapshot(plate=key)
+    record(request, "subject_export", target=key, query=key, detail={"reason": reason, "rows": total})
+    settings = svc.settings()
+    made = datetime.now(timezone.utc).astimezone()
+    fd, tmp = tempfile.mkstemp(prefix="plate-export-", suffix=".zip", dir=svc.paths.root)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            with z.open("sightings.json", "w") as out:
+                out.write(json.dumps({"plate": key, "made_at": made.isoformat(timespec="seconds"),
+                                      "count": total})[:-1].encode() + b', "sightings": [\n')
+                page: list[dict] = []
+
+                def flush(first: bool) -> bool:
+                    alerts = store.alerts_for_events([e["id"] for e in page])
+                    for e in page:
+                        e = {k: v for k, v in e.items() if k not in ("frame_url", "crop_url", "alert_reasons",
+                                                                     "alert_count")}
+                        e["alerts"] = alerts.get(e["id"], [])
+                        files = {}
+                        for kind in ("frame", "crop"):
+                            rel = e.pop(f"{kind}_path", None)
+                            if rel and (store.media_dir / rel).is_file():
+                                files[kind] = f"images/{e['id']}-{kind}.jpg"
+                        e["images"] = files
+                        out.write((b"" if first else b",\n") + json.dumps(e, default=str).encode())
+                        first = False
+                    page.clear()
+                    return first
+
+                first = True
+                for e in store.iter_events(upto, plate=key):
+                    page.append(e)
+                    if len(page) >= 200:
+                        first = flush(first)
+                first = flush(first)
+                out.write(b"\n]}\n")
+            # the photos, in a second pass (a zip takes one open entry at a time)
+            for e in store.iter_events(upto, plate=key):
+                for kind in ("frame", "crop"):
+                    src = store.media_dir / e[f"{kind}_path"] if e.get(f"{kind}_path") else None
+                    if src is not None and src.is_file():
+                        z.write(src, f"images/{e['id']}-{kind}.jpg")
+            z.writestr("README.txt", SUBJECT_README.format(
+                plate=key, made=made.strftime("%Y-%m-%d %H:%M %Z"), operator=settings.get("operator_name") or "this site",
+                count=total, retention=f"{settings.get('retention_days')} days" if settings.get("retention_days")
+                else "none set"))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return FileResponse(tmp, media_type="application/zip", filename=f"platescan-plate-{key}.zip",
+                        background=BackgroundTask(os.unlink, tmp))
+
+
+@router.delete("/api/plates/{plate}", dependencies=[ADMIN])
+def plate_delete(request: Request, plate: str):
+    """A deletion request: every sighting of this exact plate not on legal hold goes, with its
+    alerts and photos. Held sightings stay and are counted."""
+    key = _plate_key(plate)
+    reason = query_reason(request, "deleting everything about this plate")
+    svc = services(request)
+    deleted, held = svc.store.delete_plate(key)
+    record(request, "subject_delete", target=key, query=key,
+           detail={"reason": reason, "deleted": deleted, "held_back": held})
+    return {"deleted": deleted, "held_back": held}
 
 
 def _local_epoch(dt: datetime) -> float:
