@@ -269,8 +269,17 @@ your data, and to object or ask for erasure.</p>
 @router.get("/signage", response_class=HTMLResponse, dependencies=[ADMIN])
 def signage(request: Request):
     s = request.app.state.services.settings()
-    policy_url = f"{s['operator_website'].rstrip('/')}" if s.get("operator_website") else \
-        str(request.base_url).rstrip("/") + "/privacy"
+    site = (s.get("operator_website") or "").strip()
+    if not site:
+        # A sign is read by drivers on the street: the address it prints must open on their
+        # phones. This app's own /privacy answers only on this Mac (or its network), so it can't be it.
+        return doc_page("Signs · platescan", """<h1>Signs to print</h1>
+<p>A sign has to point drivers to your usage and privacy policy at an address they can open from anywhere, so
+the policy must be posted on your organisation's public website first.</p>
+<p>platescan's own policy page (/privacy) only opens on this Mac or the network it runs on, so it can't go on a
+sign. Use it as a preview and as the text to copy: post that text on your website, then enter the page's address
+as the public policy website in Settings &gt; Compliance. The signs appear here once it is set.</p>""")
+    policy_url = site.rstrip("/")
     code = s.get("jurisdiction") or ""
     quebec = ("<p class=\"meta\">Quebec: French must be at least as prominent as any other language.</p>"
               if code == "CA-QC" else "")

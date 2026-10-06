@@ -219,9 +219,15 @@ async def patch_settings(request: Request):
             del patch["webhook_url"]  # the masked address came back unchanged: keep the stored one
         reason = None
         override = patch.get("blocked_override")
-        if isinstance(override, bool) and override != before.get("blocked_override"):
-            # an attestation that use is lawful despite a ban: said why, and on the record
+        code = patch.get("jurisdiction", before.get("jurisdiction")) or ""
+        if override is True and before.get("blocked_override") and before.get("blocked_override_for") == code:
+            del patch["blocked_override"]  # already attested for this place: nothing changes
+        elif isinstance(override, bool) and (override or before.get("blocked_override")):
+            # an attestation that use is lawful despite a ban (for this jurisdiction: a stale one
+            # is made again), or its withdrawal: said why, and on the record
             reason = clean_reason(override_reason, "changing the camera override")
+        elif override is False:
+            del patch["blocked_override"]
         try:
             after = svc.update_settings(patch)
         except (ValueError, TypeError) as e:
@@ -229,7 +235,7 @@ async def patch_settings(request: Request):
         changed = sorted(k for k in after if before.get(k) != after.get(k))
         if changed:  # the keys only: never a value (the webhook address can hold a token)
             record(request, "settings_change", detail={"keys": changed})
-        if reason is not None and "blocked_override" in changed:
+        if reason is not None and {"blocked_override", "blocked_override_for"} & set(changed):
             record(request, "override_on" if after["blocked_override"] else "override_off",
                    target=after.get("jurisdiction") or "", detail={"reason": reason})
         was, now = is_blocked(before), is_blocked(after)

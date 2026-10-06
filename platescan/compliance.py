@@ -150,11 +150,22 @@ def rules_list() -> list[dict]:
              "country": r["country"]} for c, r in JURISDICTIONS.items()]
 
 
+def override_applies(settings: dict) -> bool:
+    """An administrator's attestation covers one jurisdiction: the one chosen when it was made.
+    Moving the cameras' jurisdiction makes it stale; it counts again only when re-attested."""
+    code = settings.get("jurisdiction") or ""
+    return bool(settings.get("blocked_override") and code and settings.get("blocked_override_for") == code)
+
+
+def stale_override(settings: dict) -> bool:
+    return bool(settings.get("blocked_override")) and not override_applies(settings)
+
+
 def is_blocked(settings: dict) -> bool:
     """True when the chosen jurisdiction bans private use and no administrator has attested to
-    legal advice that this use is lawful: camera watchers stay off."""
+    legal advice that this use is lawful there: camera watchers stay off."""
     r = JURISDICTIONS.get(settings.get("jurisdiction") or "")
-    return bool(r and r["status"] == "blocked" and not settings.get("blocked_override"))
+    return bool(r and r["status"] == "blocked" and not override_applies(settings))
 
 
 BLOCKED_MESSAGE = ("Cameras are off: private plate readers are not allowed in {label}. Photo scans still work. "
@@ -215,8 +226,13 @@ def status(svc, lan: bool = False, https: bool = False, filevault=filevault_on) 
         items.append(_item("jurisdiction", "Jurisdiction", "fail", "No jurisdiction chosen, so platescan cannot "
                            "check the rules that apply.", "Choose where the cameras are in Settings."))
 
+    if stale_override(s):
+        made_for = (JURISDICTIONS.get(s.get("blocked_override_for") or "") or {}).get("label") or "another place"
+        items.append(_item("override", "Camera ban override", "fail", f"The override was attested for {made_for}, "
+                           "not where the cameras are now, so it does not apply.",
+                           "Turn the override off, or attest again for this jurisdiction with legal advice."))
     if r and r["status"] == "blocked":
-        if s.get("blocked_override"):
+        if override_applies(s):
             items.append(_item("allowed", "Private use allowed here", "warn", f"Private plate readers are not "
                                f"allowed in {r['label']}; an administrator attested to legal advice that this use "
                                "is lawful.", "Keep that advice on file."))
@@ -229,14 +245,24 @@ def status(svc, lan: bool = False, https: bool = False, filevault=filevault_on) 
     elif r:
         items.append(_item("allowed", "Private use allowed here", "ok", r["notes"], ""))
 
+    # /privacy is served by this Mac, reachable only here or on its network: a preview and the text
+    # to copy, not public hosting. The policy counts as posted only on the operator's website.
     missing = privacy_missing(s)
+    site = (s.get("operator_website") or "").strip()
+    state = "fail" if code == "US-CA" else "warn"
     if missing:
-        state = "fail" if code == "US-CA" else "warn"
-        items.append(_item("privacy", "Public privacy policy (/privacy)", state,
-                           "The policy page is missing " + ", ".join(missing) + ".",
-                           "Fill these in Settings; the page then publishes itself."))
+        items.append(_item("privacy", "Policy posted publicly", state,
+                           "The policy is missing " + ", ".join(missing) + ".",
+                           "Fill these in Settings, then post the policy on your public website."))
+    elif not site:
+        items.append(_item("privacy", "Policy posted publicly", state,
+                           "No public policy website is set. /privacy is only a preview and the text to copy: it "
+                           "opens on this Mac or its network, not for the public.",
+                           "Post the policy text from /privacy on your organisation's website and enter that "
+                           "address in Settings."))
     else:
-        items.append(_item("privacy", "Public privacy policy (/privacy)", "ok", "Published at /privacy.", ""))
+        items.append(_item("privacy", "Policy posted publicly", "ok",
+                           f"Posted at {site}. Keep it matching /privacy (the preview here) when settings change.", ""))
 
     days = int(s.get("retention_days") or 0)
     cap = r["max_retention_days"] if r else None

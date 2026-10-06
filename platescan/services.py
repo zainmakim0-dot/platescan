@@ -221,7 +221,12 @@ class Services:
 
     def update_settings(self, patch: dict) -> dict:
         patch = validate_settings(patch)
+        patch.pop("blocked_override_for", None)  # only ever set here, with the override itself
         with self._settings_lock:
+            if "blocked_override" in patch:
+                # the attestation covers the jurisdiction it was made for (compliance.override_applies)
+                code = patch.get("jurisdiction", self._settings.get("jurisdiction")) or ""
+                patch["blocked_override_for"] = code if patch["blocked_override"] else ""
             old_url = self._settings.get("webhook_url", "")
             self._settings = self.store.update_settings(patch)
             if self._settings.get("webhook_url", "") != old_url:

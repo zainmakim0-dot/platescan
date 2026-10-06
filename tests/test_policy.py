@@ -69,6 +69,7 @@ def test_signage_is_for_admins_and_follows_the_jurisdiction(svc):
                          "retention_days": 30})
     assert signed_in(svc.test_app, "operator", base_url=LOCAL).get("/signage").status_code == 403
     admin = signed_in(svc.test_app, base_url=LOCAL)
+    svc.update_settings({"operator_website": "https://acme.example/privacy"})
     t = text(admin.get("/signage").text)
     assert "Reconnaissance automatique" in t and "Automated licence plate recognition" in t
     assert t.index("Reconnaissance") < t.index("Automated licence")              # French first in Quebec
@@ -78,10 +79,20 @@ def test_signage_is_for_admins_and_follows_the_jurisdiction(svc):
     assert t.index("Automated licence") < t.index("Reconnaissance")
     svc.update_settings({"jurisdiction": "US-CA"})
     t = text(admin.get("/signage").text)
-    assert "License plate recognition in use" in t and "Reconnaissance" not in t and "/privacy" in t
+    assert "License plate recognition in use" in t and "Reconnaissance" not in t
+    assert "https://acme.example/privacy" in t and "localhost" not in t
     svc.update_settings({"jurisdiction": "UK"})
     assert "ANPR" in text(admin.get("/signage").text)
     svc.update_settings({"jurisdiction": ""})
     t = text(admin.get("/signage").text)
     assert "ANPR" in t and "Reconnaissance" in t and "License plate" in t
     assert TestClient(svc.test_app, base_url=LOCAL).get("/signage", follow_redirects=False).status_code in (303, 401)
+
+
+def test_signage_needs_a_public_policy_website(svc):
+    svc.update_settings({"operator_name": "Acme", "operator_contact": "555-0100", "jurisdiction": "US-CA"})
+    admin = signed_in(svc.test_app, base_url=LOCAL)
+    r = admin.get("/signage")
+    t = text(r.text)
+    assert r.status_code == 200 and "public website" in t and "only opens on this Mac" in t
+    assert "License plate recognition in use" not in t and "localhost" not in t and "http://" not in t

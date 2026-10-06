@@ -59,7 +59,7 @@ def test_checklist_follows_the_settings(svc):
     assert s["admin"] == "ok" and s["operator"] == "fail" and s["jurisdiction"] == "fail"
     assert s["filevault"] == "warn" and s["signage"] == "warn" and s["https"] == "ok" and s["webhook"] == "ok"
     svc.update_settings({"operator_name": "Acme", "operator_contact": "privacy@acme.test", "jurisdiction": "US-CT",
-                         "retention_days": 30, "signage_confirmed": True,
+                         "retention_days": 30, "signage_confirmed": True, "operator_website": "https://acme.test/lpr",
                          "webhook_url": "https://hooks.example.com/secret-token"})
     items = compliance.status(svc, lan=True, https=False, filevault=lambda: False)
     s = states(items)
@@ -95,6 +95,52 @@ def test_california_needs_the_privacy_fields(svc):
     svc.update_settings({"jurisdiction": "US-CA"})
     item = next(i for i in compliance.status(svc, filevault=lambda: True) if i["key"] == "privacy")
     assert item["state"] == "fail" and "operator's name" in item["detail"]
+
+
+def test_the_policy_counts_as_posted_only_on_a_public_website(svc):
+    svc.update_settings({"operator_name": "Acme", "operator_contact": "privacy@acme.test", "jurisdiction": "US-CT"})
+    item = next(i for i in compliance.status(svc, filevault=lambda: True) if i["key"] == "privacy")
+    assert item["label"] == "Policy posted publicly" and item["state"] == "warn"
+    assert "preview" in item["detail"] and "not for the public" in item["detail"]
+    svc.update_settings({"jurisdiction": "US-CA"})
+    assert states(compliance.status(svc, filevault=lambda: True))["privacy"] == "fail"
+    svc.update_settings({"operator_website": "https://acme.test/lpr"})
+    item = next(i for i in compliance.status(svc, filevault=lambda: True) if i["key"] == "privacy")
+    assert item["state"] == "ok" and "https://acme.test/lpr" in item["detail"]
+
+
+def test_the_override_counts_only_for_the_jurisdiction_it_was_attested_for(svc):
+    svc.update_settings({"jurisdiction": "US-NH", "blocked_override": True})
+    assert svc.settings()["blocked_override_for"] == "US-NH" and not compliance.is_blocked(svc.settings())
+    assert "override" not in states(compliance.status(svc, filevault=lambda: True))
+    svc.update_settings({"jurisdiction": "US-VT"})                 # moved: the attestation is stale
+    s = svc.settings()
+    assert s["blocked_override"] is True and compliance.is_blocked(s)
+    items = states(compliance.status(svc, filevault=lambda: True))
+    assert items["override"] == "fail" and items["allowed"] == "fail"
+    svc.update_settings({"blocked_override_for": "US-VT"})          # can't be set directly
+    assert compliance.is_blocked(svc.settings())
+    svc.update_settings({"blocked_override": True})                 # attested again, for here
+    assert not compliance.is_blocked(svc.settings())
+    svc.update_settings({"blocked_override": False})
+    assert svc.settings()["blocked_override_for"] == ""
+
+
+def test_renewing_a_stale_override_through_the_api_needs_a_reason_and_is_audited(svc):
+    admin = signed_in(svc.test_app, base_url=LOCAL)
+    assert admin.patch("/api/settings", json={"jurisdiction": "US-NH", "blocked_override": True,
+                                              "blocked_override_reason": "Counsel letter"}).status_code == 200
+    assert admin.patch("/api/settings", json={"jurisdiction": "US-VT"}).status_code == 200
+    assert compliance.is_blocked(svc.settings())
+    r = admin.patch("/api/settings", json={"blocked_override": True})
+    assert r.status_code == 400 and "Say why" in r.json()["detail"]
+    assert admin.patch("/api/settings", json={"blocked_override": True,
+                                              "blocked_override_reason": "Vermont counsel letter"}).status_code == 200
+    assert not compliance.is_blocked(svc.settings())
+    rows = svc.store.audit_rows(limit=5, action="override_on")[0]
+    assert [r["target"] for r in rows] == ["US-VT", "US-NH"]
+    # sending the same attestation again changes nothing and needs no reason
+    assert admin.patch("/api/settings", json={"blocked_override": True}).status_code == 200
 
 
 def test_api(svc):
