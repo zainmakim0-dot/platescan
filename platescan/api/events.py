@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 
 from .. import formats
 from ..alerts import pattern_matches
@@ -69,30 +69,42 @@ def list_events(request: Request, limit: int = 50, offset: int = 0):
     return {"items": items, "total": total}
 
 
-@router.get("/api/events.csv", response_class=PlainTextResponse, dependencies=[ADMIN])
-def export_csv(request: Request):
+def _export_rows(request: Request, kind: str):
+    """Every matching event, streamed a page at a time (no cap, memory-bounded). The export is
+    recorded before the first byte, with the number of rows it will hold."""
     reason = export_reason(request)
     f = _filters(request)
-    items, _ = services(request).store.search(**f, limit=100_000)
-    _audit_export(request, "events.csv", reason, f, len(items))
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(EXPORT_COLS)
-    for e in items:
-        w.writerow([csv_cell(e.get(k)) for k in EXPORT_COLS])
-    return Response(buf.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition": 'attachment; filename="platescan-events.csv"'})
+    store = services(request).store
+    upto, total = store.export_snapshot(**f)
+    _audit_export(request, kind, reason, f, total)
+    return store.iter_events(upto, **f)
+
+
+@router.get("/api/events.csv", response_class=PlainTextResponse, dependencies=[ADMIN])
+def export_csv(request: Request):
+    events = _export_rows(request, "events.csv")
+
+    def lines():
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(EXPORT_COLS)
+        for n, e in enumerate(events, 1):
+            w.writerow([csv_cell(e.get(k)) for k in EXPORT_COLS])
+            if n % 200 == 0:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+
+    return StreamingResponse(lines(), media_type="text/csv",
+                             headers={"Content-Disposition": 'attachment; filename="platescan-events.csv"'})
 
 
 @router.get("/api/events.jsonl", dependencies=[ADMIN])
 def export_jsonl(request: Request):
-    reason = export_reason(request)
-    f = _filters(request)
-    items, _ = services(request).store.search(**f, limit=100_000)
-    _audit_export(request, "events.jsonl", reason, f, len(items))
-    body = "".join(json.dumps(e, default=str) + "\n" for e in items)
-    return Response(body, media_type="application/x-ndjson",
-                    headers={"Content-Disposition": 'attachment; filename="platescan-events.jsonl"'})
+    events = _export_rows(request, "events.jsonl")
+    return StreamingResponse((json.dumps(e, default=str) + "\n" for e in events), media_type="application/x-ndjson",
+                             headers={"Content-Disposition": 'attachment; filename="platescan-events.jsonl"'})
 
 
 @router.get("/api/events/{event_id}")

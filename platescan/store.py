@@ -318,6 +318,34 @@ class Store:
                        (*args, int(limit), int(offset)))
         return [self._event(r) for r in rows], total
 
+    EXPORT_PAGE = 1000
+
+    def export_snapshot(self, **filters) -> tuple[int, int]:
+        """(newest event id now, how many events match up to it): what iter_events will give."""
+        where, args = self._where(**filters)
+        top = self._q("SELECT COALESCE(MAX(id), 0) FROM events")[0][0]
+        cond = f"{where}{' AND' if where else ' WHERE'} events.id<=?"
+        return top, self._q(f"SELECT COUNT(*) FROM events{cond}", (*args, top))[0][0]
+
+    def iter_events(self, upto_id: int, page: int | None = None, **filters):
+        """Every matching event with id <= upto_id, newest first like search(), read a page at a
+        time (keyset, so events added or deleted meanwhile never shift or repeat a row)."""
+        page = page or self.EXPORT_PAGE
+        where, args = self._where(**filters)
+        base = f"{where}{' AND' if where else ' WHERE'} events.id<=?"
+        after: tuple | None = None
+        while True:
+            cond, a = base, [*args, upto_id]
+            if after is not None:
+                cond += " AND (first_seen<? OR (first_seen=? AND events.id<?))"
+                a += [after[0], after[0], after[1]]
+            rows = self._q(f"{EVENT_SELECT}{cond} ORDER BY first_seen DESC, events.id DESC LIMIT ?", (*a, page))
+            for r in rows:
+                yield self._event(r)
+            if len(rows) < page:
+                return
+            after = (rows[-1]["first_seen"], rows[-1]["id"])
+
     def plate_summary(self, plate: str) -> dict | None:
         rows = self._q(f"{EVENT_SELECT} WHERE plate=? ORDER BY first_seen DESC", (plate,))
         if not rows:
