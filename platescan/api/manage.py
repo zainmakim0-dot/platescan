@@ -233,16 +233,19 @@ def lan_info(request: Request):
 
 @router.delete("/api/data", dependencies=[ADMIN])
 def delete_data(request: Request):
+    """All history except reads on legal hold: {"ok": true, "held_kept": n}."""
     svc = services(request)
-    record(request, "delete_all", detail={"events": svc.store.search(limit=1)[1]})
+    total, held = svc.store.search(limit=1)[1], svc.store.search(limit=1, hold=True)[1]
+    record(request, "delete_all", detail={"events": total - held, "held_kept": held})
+    kept = 0
     try:
-        svc.store.delete_all()
+        kept = svc.store.delete_all()
     finally:
         svc.cameras.forget_stills()  # a stopped camera's last picture is data too
         svc.paths.media.mkdir(parents=True, exist_ok=True)  # /media is served from it
         _forget_storage(svc)
         svc.bus.publish("data.cleared", {})
-    return {"ok": True}
+    return {"ok": True, "held_kept": kept}
 
 
 # -- the plate list -------------------------------------------------------------------

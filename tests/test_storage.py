@@ -112,3 +112,64 @@ def test_settings_payload_shows_disk_state(tmp_path):
     with signed_in(create_app(s, static_dir=tmp_path / "nostatic"), base_url=LOCAL, client=THIS_MAC) as c:
         st = c.get("/api/settings").json()["storage"]
     assert st["low_disk"] is True and st["free_bytes"] == GB and st["events"] == 0
+
+
+def test_a_hold_set_while_the_cap_chooses_its_victims_wins(tmp_path):
+    """The cap picks candidates, then deletes: a hold set in between keeps the event and its photo."""
+    st = Store(tmp_path / "s.db")
+    ids = [add(st, i, 1000.0 + i) for i in range(3)]
+    photo = st.media_dir / st.get_event(ids[0])["frame_path"]
+    real_q = st._q
+
+    def q(sql, args=()):
+        rows = real_q(sql, args)
+        if sql.startswith("SELECT id, frame_path, crop_path FROM events WHERE hold=0"):
+            st.set_hold(ids[0], True)           # someone holds the oldest read right now
+        return rows
+
+    st._q = q
+    n, freed = st.delete_oldest_unheld(need_bytes=10**12)
+    assert n == 2 and freed > 0
+    assert st.get_event(ids[0])["hold"] is True and photo.exists()
+    assert st._q("SELECT COUNT(*) FROM alerts WHERE event_id=?", (ids[0],))[0][0] == 1
+    assert st.get_event(ids[1]) is None and st.get_event(ids[2]) is None
+
+
+def test_retention_and_plate_deletion_keep_held_photos(tmp_path):
+    st = Store(tmp_path / "s.db")
+    held = add(st, 1, 100.0)
+    st.set_hold(held, True)
+    photo = st.media_dir / st.get_event(held)["frame_path"]
+    assert st.prune(before=1000.0) == 0 and photo.exists()
+    assert st.delete_plate("AB0001") == (0, 1) and photo.exists()
+    assert st.delete_event(held) is False and photo.exists() and st.get_event(held)
+
+
+def test_delete_all_keeps_held_reads_and_their_photos(tmp_path):
+    st = Store(tmp_path / "s.db")
+    held, other = add(st, 1, 100.0), add(st, 2, 200.0)
+    st.set_hold(held, True)
+    held_photo = st.media_dir / st.get_event(held)["frame_path"]
+    other_photo = st.media_dir / st.get_event(other)["frame_path"]
+    assert st.delete_all() == 1
+    assert st.get_event(held) and held_photo.exists() and not other_photo.exists() and st.get_event(other) is None
+    assert st._q("SELECT COUNT(*) FROM alerts")[0][0] == 1
+    st.set_hold(held, False)
+    assert st.delete_all() == 0 and not held_photo.exists() and st.media_dir.is_dir()
+
+
+def test_the_api_refuses_to_delete_a_held_read(tmp_path):
+    from platescan.server import create_app
+    from .conftest import signed_in
+    from .test_api import LOCAL
+    s = Services(Paths(tmp_path), notifiers=[], start_threads=False)
+    try:
+        held, other = add(s.store, 1, 100.0), add(s.store, 2, 100.0)
+        s.store.set_hold(held, True)
+        admin = signed_in(create_app(s, static_dir=tmp_path / "nostatic"), base_url=LOCAL)
+        r = admin.delete(f"/api/events/{held}")
+        assert r.status_code == 409 and r.json()["detail"] == "This read is on legal hold. Release the hold first."
+        assert admin.delete("/api/data").json() == {"ok": True, "held_kept": 1}
+        assert s.store.get_event(held) and s.store.get_event(other) is None
+    finally:
+        s.stop()

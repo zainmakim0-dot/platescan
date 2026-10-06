@@ -31,6 +31,7 @@ EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "countr
 # range -> (bucket hours, buckets): the last 24 hours by hour, 7 days by quarter day, 30 by day
 RANGES = {"24h": (1, 24), "7d": (6, 28), "30d": (24, 30)}
 MAX_OFFSET = 10**9
+HELD = "This read is on legal hold. Release the hold first."
 BROWSE_DEBOUNCE_S = 600.0  # a polling view: one "browse" row per user, view and page per 10 minutes
 
 
@@ -190,7 +191,11 @@ def _patch_event(svc, event_id: int, body: dict) -> dict:
 def delete_event(request: Request, event_id: int):
     store = services(request).store
     e = store.get_event(event_id)
-    if e is None or not store.delete_event(event_id):
+    if e is None:
+        raise HTTPException(404, "No such event.")
+    if e["hold"] or not store.delete_event(event_id):
+        if (store.get_event(event_id) or {}).get("hold"):  # held now, even if only just
+            raise HTTPException(409, HELD)
         raise HTTPException(404, "No such event.")
     record(request, "event_delete", target=f"event {event_id}", query=e["plate"])
     return {"ok": True}

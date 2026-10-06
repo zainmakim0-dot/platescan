@@ -273,7 +273,7 @@ def test_sse_stream_delivers_published_events(live_server):
 def test_delete_all_data(app_svc):
     c, s = app_svc
     c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
-    assert c.delete("/api/data").json() == {"ok": True}
+    assert c.delete("/api/data").json() == {"ok": True, "held_kept": 0}
     assert c.get("/api/events").json()["total"] == 0
     assert c.get("/media/2020-01-01/1-plate.jpg").status_code == 404   # media folder still served
 
@@ -401,7 +401,7 @@ def test_settings_storage_sizes_are_cached_and_reset_by_delete_all(app_svc, monk
     c.get("/api/settings")
     c.patch("/api/settings", json={"retention_days": 5})
     assert len(calls) == 1 and first["media_bytes"] > 0 and first["events"] == 1
-    assert c.delete("/api/data").json() == {"ok": True}
+    assert c.delete("/api/data").json() == {"ok": True, "held_kept": 0}
     after = c.get("/api/settings").json()["storage"]
     assert len(calls) == 2 and after["media_bytes"] == 0 and after["events"] == 0
 
@@ -513,7 +513,7 @@ def test_delete_all_data_survives_a_stuck_media_folder(app_svc, monkeypatch):
     published = []
     real_publish = s.bus.publish
     monkeypatch.setattr(s.bus, "publish", lambda kind, data: (published.append(kind), real_publish(kind, data)))
-    assert c.delete("/api/data").json() == {"ok": True}
+    assert c.delete("/api/data").json() == {"ok": True, "held_kept": 0}
     assert "data.cleared" in published and s.paths.media.is_dir()
     assert c.get("/api/events").json()["total"] == 0
 
@@ -768,7 +768,7 @@ def test_delete_all_data_forgets_stopped_camera_stills(live_server, monkeypatch)
     cam = httpx.post(f"{base}/api/cameras", json={"name": "Gate", "source": "rtsp://gate"}).json()
     httpx.patch(f"{base}/api/cameras/{cam['id']}", json={"enabled": False})
     assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 200    # the kept still
-    assert httpx.delete(f"{base}/api/data").json() == {"ok": True}
+    assert httpx.delete(f"{base}/api/data").json() == {"ok": True, "held_kept": 0}
     assert httpx.get(f"{base}/api/cameras/{cam['id']}/frame.jpg").status_code == 404
     assert httpx.get(f"{base}/api/cameras/{cam['id']}").json()["name"] == "Gate"       # cameras stay
 

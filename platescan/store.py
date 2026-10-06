@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -429,25 +430,44 @@ class Store:
                 if r[c]:
                     (self.media_dir / r[c]).unlink(missing_ok=True)
 
-    def delete_event(self, event_id: int) -> bool:
-        rows = self._q("SELECT frame_path, crop_path FROM events WHERE id=?", (event_id,))
-        if not rows:
-            return False
-        self._unlink_media(rows)
+    # Deleting reads and a legal hold race: a hold set while a deletion runs must win. So the
+    # hold=0 test, the event rows and their alerts go in one locked BEGIN IMMEDIATE transaction,
+    # and photos are unlinked only after it commits, only for the rows it actually deleted.
+    _RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)
+
+    def _delete_unheld(self, where: str, args=()) -> list[tuple]:
+        """Delete the events matching `where` that are not on hold, with their alerts, then their
+        photos. Returns the deleted rows as (id, frame_path, crop_path)."""
         with self._lock:
-            self._db.execute("DELETE FROM alerts WHERE event_id=?", (event_id,))
-            self._db.execute("DELETE FROM events WHERE id=?", (event_id,))
-        return True
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                cond = f"({where}) AND hold=0"
+                if self._RETURNING:
+                    rows = self._db.execute(f"DELETE FROM events WHERE {cond} RETURNING id, frame_path, crop_path",
+                                            args).fetchall()
+                else:  # older SQLite: select and delete inside the same write transaction
+                    rows = self._db.execute(f"SELECT id, frame_path, crop_path FROM events WHERE {cond}",
+                                            args).fetchall()
+                    self._db.execute(f"DELETE FROM events WHERE {cond}", args)
+                ids = [r[0] for r in rows]
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({','.join('?' * len(chunk))})", chunk)
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        self._unlink_media({"frame_path": r[1], "crop_path": r[2]} for r in rows)
+        return rows
+
+    def delete_event(self, event_id: int) -> bool:
+        """One event, with its photos and alerts; False when it does not exist or is on hold."""
+        return bool(self._delete_unheld("id=?", (event_id,)))
 
     def prune(self, before: float) -> int:
         """Events last seen before `before` go, with their photos and alerts; held ones stay."""
-        rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE last_seen<? AND hold=0", (before,))
-        self._unlink_media(rows)
-        with self._lock:
-            self._db.execute("DELETE FROM alerts WHERE event_id IN (SELECT id FROM events WHERE last_seen<? "
-                             "AND hold=0)", (before,))
-            self._db.execute("DELETE FROM events WHERE last_seen<? AND hold=0", (before,))
-        return len(rows)
+        return len(self._delete_unheld("last_seen<?", (before,)))
 
     def delete_oldest_unheld(self, need_bytes: int, limit: int = 500) -> tuple[int, int]:
         """The oldest events not on hold go, with their photos and alerts, until their photos
@@ -455,26 +475,35 @@ class Store:
         (events removed, photo bytes freed)."""
         rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE hold=0 ORDER BY last_seen, id LIMIT ?",
                        (limit,))
-        chosen, freed = [], 0
+        sizes: dict[int, int] = {}
         for r in rows:
+            sizes[r["id"]] = 0
             for c in ("frame_path", "crop_path"):
                 if r[c]:
                     try:
-                        freed += (self.media_dir / r[c]).stat().st_size
+                        sizes[r["id"]] += (self.media_dir / r[c]).stat().st_size
                     except OSError:
                         pass
-            chosen.append(r)
-            if freed + ROW_BYTES * len(chosen) >= need_bytes:
+            if sum(sizes.values()) + ROW_BYTES * len(sizes) >= need_bytes:
                 break
-        if not chosen:
+        if not sizes:
             return 0, 0
-        self._unlink_media(chosen)
-        ids = [r["id"] for r in chosen]
-        marks = ",".join("?" * len(ids))
-        with self._lock:
-            self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({marks})", ids)
-            self._db.execute(f"DELETE FROM events WHERE id IN ({marks})", ids)
-        return len(chosen), freed
+        ids = list(sizes)
+        gone = self._delete_unheld(f"id IN ({','.join('?' * len(ids))})", ids)  # a hold set meanwhile wins
+        return len(gone), sum(sizes[r[0]] for r in gone)
+
+    def delete_plate(self, plate: str, batch: int = 500) -> tuple[int, int]:
+        """Every unheld event of this exact plate goes, with its photos and alerts (a
+        data-subject deletion). Returns (deleted, held back)."""
+        deleted = 0
+        while True:
+            gone = self._delete_unheld("id IN (SELECT id FROM events WHERE plate=? AND hold=0 LIMIT ?)",
+                                       (plate, batch))
+            deleted += len(gone)
+            if len(gone) < batch:
+                break
+        held = self._q("SELECT COUNT(*) FROM events WHERE plate=? AND hold=1", (plate,))[0][0]
+        return deleted, held
 
     def alerts_for_events(self, event_ids: list[int]) -> dict[int, list[dict]]:
         """{event id: its alerts (with the rule's pattern and label), oldest first}."""
@@ -489,27 +518,17 @@ class Store:
                 out[r["event_id"]].append({**dict(r), "acked": bool(r["acked"])})
         return out
 
-    def delete_plate(self, plate: str, batch: int = 500) -> tuple[int, int]:
-        """Every unheld event of this exact plate goes, with its photos and alerts (a
-        data-subject deletion). Returns (deleted, held back)."""
-        deleted = 0
-        while True:
-            rows = self._q("SELECT id, frame_path, crop_path FROM events WHERE plate=? AND hold=0 LIMIT ?",
-                           (plate, batch))
-            if not rows:
-                break
-            self._unlink_media(rows)
-            ids = [r["id"] for r in rows]
-            marks = ",".join("?" * len(ids))
-            with self._lock:
-                self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({marks})", ids)
-                self._db.execute(f"DELETE FROM events WHERE id IN ({marks})", ids)
-            deleted += len(ids)
-        held = self._q("SELECT COUNT(*) FROM events WHERE plate=? AND hold=1", (plate,))[0][0]
-        return deleted, held
-
     def set_hold(self, event_id: int, hold: bool) -> bool:
-        return self._x("UPDATE events SET hold=? WHERE id=?", (int(bool(hold)), event_id)).rowcount > 0
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                n = self._db.execute("UPDATE events SET hold=? WHERE id=?", (int(bool(hold)), event_id)).rowcount
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        return n > 0
 
     def db_live_bytes(self) -> int:
         """The database's pages in use (freed pages are reused, so the file rarely shrinks)."""
@@ -519,15 +538,42 @@ class Store:
             size = self._db.execute("PRAGMA page_size").fetchone()[0]
         return (pages - free) * size
 
-    def delete_all(self) -> None:
+    def delete_all(self) -> int:
+        """All history except reads on legal hold (and their photos and alerts). Returns how many
+        held reads were kept."""
         with self._lock:
-            self._db.execute("DELETE FROM alerts")
-            self._db.execute("DELETE FROM events")
-            self._db.execute("DELETE FROM jobs")
-        # A file another process holds open must not make "delete everything" fail half-way:
-        # the rows are already gone, so remove what can be removed and keep the folder.
-        shutil.rmtree(self.media_dir, ignore_errors=True)
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("DELETE FROM alerts WHERE event_id NOT IN (SELECT id FROM events WHERE hold=1)")
+                self._db.execute("DELETE FROM events WHERE hold=0")
+                self._db.execute("DELETE FROM jobs")
+                kept = self._db.execute("SELECT frame_path, crop_path FROM events").fetchall()
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        keep = {(self.media_dir / p).resolve() for r in kept for p in r if p}
+        if not keep:
+            # A file another process holds open must not make "delete everything" fail half-way:
+            # the rows are already gone, so remove what can be removed and keep the folder.
+            shutil.rmtree(self.media_dir, ignore_errors=True)
+        else:  # every photo but the held reads' own
+            for root, dirs, files in os.walk(self.media_dir, topdown=False):
+                for f in files:
+                    p = Path(root) / f
+                    if p.resolve() not in keep:
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+                for d in dirs:
+                    try:
+                        (Path(root) / d).rmdir()  # only when empty
+                    except OSError:
+                        pass
         self.media_dir.mkdir(parents=True, exist_ok=True)
+        return len(kept)
 
     # -- media ---------------------------------------------------------------
     def save_media(self, event_id: int, frame: np.ndarray | None = None, crop: np.ndarray | None = None,
