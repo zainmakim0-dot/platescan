@@ -169,10 +169,8 @@ export function usersGroup(kit) {
       u.active ? null : h('span', { class: 'badge neutral' }, 'Disabled'),
       u.must_change && u.active ? h('span', { class: 'badge orange' }, 'Password not chosen yet') : null,
     ];
-    let controls;
-    if (me) {
-      controls = [h('span', { class: 'u-role-text' }, ROLE_NAMES[u.role] || u.role)];
-    } else {
+    let controls = null; // your own account: no controls (another administrator changes it)
+    if (!me) {
       const sel = roleSelect(u.role, { 'aria-label': `Role for ${u.username}`, class: 'u-role' });
       sel.addEventListener('change', async () => {
         sel.disabled = true;
@@ -201,8 +199,9 @@ export function usersGroup(kit) {
       h('div', { class: 'u-who' }, avatar(u),
         h('div', { class: 'u-text' },
           h('div', { class: 'u-name-line' }, h('span', { class: 's-label', id: nameId }, u.username), badges),
-          h('p', { class: 's-hint' }, h('span', { title: u.last_login ? fmtTime(u.last_login) : null }, lastSeen(u))))),
-      h('div', { class: 's-ctl u-ctl' }, controls),
+          h('p', { class: 's-hint' }, me ? `${ROLE_NAMES[u.role] || u.role} · ` : null,
+            h('span', { title: u.last_login ? fmtTime(u.last_login) : null }, lastSeen(u))))),
+      controls ? h('div', { class: 's-ctl u-ctl' }, controls) : null,
       error);
   }
 

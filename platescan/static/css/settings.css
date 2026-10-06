@@ -450,7 +450,6 @@
 .v-settings .u-name-line .s-label { font-weight: 500; overflow-wrap: anywhere; }
 .v-settings .u-ctl { gap: 4px; }
 .v-settings .u-role { width: auto; min-height: 30px; padding-block: 0; font-size: 13px; }
-.v-settings .u-role-text { color: var(--text-2); font-size: 13px; }
 .v-settings .u-ctl .btn.plain.danger { color: var(--red-text); }
 .v-settings .u-add { gap: 12px; padding-top: 14px; padding-bottom: 14px; }
 .v-settings .u-add-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 12rem); gap: 12px 16px; }
