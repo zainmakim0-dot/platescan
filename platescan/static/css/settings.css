@@ -531,3 +531,20 @@
 .v-settings .c-retention.is-over { color: var(--text); font-weight: 500; }
 .v-settings .c-retention.is-over .icon { color: var(--orange-text); }
 .v-settings .s-row > .c-retention { grid-column: 1 / -1; padding: 0; }
+
+/* ---- storage: the low-disk warning; webhook delivery status ---- */
+.v-settings .s-low-disk {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border-left: 3px solid var(--orange);
+  background: color-mix(in srgb, var(--orange) 10%, transparent);
+}
+.v-settings .s-low-disk[hidden] { display: none; }
+.v-settings .s-low-disk > .icon { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--orange-text); }
+.v-settings .s-low-title { font-weight: 600; }
+.v-settings .s-hook-status { display: grid; gap: 6px; }
+.v-settings .s-hook-status:empty { display: none; }
+.v-settings .s-row[hidden] { display: none; }

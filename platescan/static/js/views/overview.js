@@ -15,7 +15,7 @@ import { get, url } from '../api.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  OUTCOMES, ackAlert, alertLabel, btn, emptyState, errMessage, failed, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
+  OUTCOMES, ackAlert, alertLabel, btn, emptyState, errMessage, failed, fmtBytes, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   outcomeChoice, sentence, svg, timeAgo, toast, verifyNotice, whereOf,
 } from '../ui.js';
 
@@ -209,6 +209,33 @@ export function mount(root, params = {}) {
   const page = h('div', { class: 'v-overview' });
   root.append(page);
 
+  // ---- administrator notices: things only an administrator can fix, above everything --
+  // Fetched once on load (not polled); the page is rebuilt around them, so they stay put.
+  const notices = h('div', { class: 'ov-notices', hidden: true });
+  const notice = { disk: null };
+  function renderNotices() {
+    const items = [notice.disk].filter(Boolean);
+    notices.hidden = !items.length;
+    notices.replaceChildren(...items);
+  }
+  function noticeBox(title, detail, link) {
+    return h('div', { class: 'ov-notice', role: 'status' }, icon('warn'),
+      h('div', { class: 'ov-notice-text' }, h('p', { class: 'ov-notice-title' }, title), h('p', null, detail, link ? [' ', link] : null)));
+  }
+  async function loadNotices() {
+    if (!isAdmin()) return;
+    try {
+      const r = await get('/api/settings', null, opts);
+      const st = r && r.storage;
+      if (disposed || !st || !st.low_disk) return;
+      const free = Number(st.free_bytes);
+      notice.disk = noticeBox(Number.isFinite(free) ? `The disk is almost full: ${fmtBytes(free)} free.` : 'The disk is almost full.',
+        'New sightings are saved without photos until there is room.',
+        h('a', { href: '/settings#s-storage' }, 'Open Storage settings'));
+      renderNotices();
+    } catch { /* the notice is a nicety; Settings says the same */ }
+  }
+
   const cameraName = id => {
     const cam = state.cameras.find(c => c.id === id);
     return cam ? cam.name : `Camera ${id}`;
@@ -330,7 +357,7 @@ export function mount(root, params = {}) {
     page.replaceChildren();
     if (mode === 'welcome') {
       const w = welcome();
-      page.append(w);
+      page.append(notices, w);
       reveal(page);
       flipIn(w.querySelector('.ov-key > .plate'), { delay: 200 });
       return;
@@ -346,7 +373,7 @@ export function mount(root, params = {}) {
     // Open alerts lead (they need action and ignore the range); the summary holds the range
     // switch, which scopes exactly the blocks from there on: the counts, the chart and the
     // most-seen plates.
-    page.append(el.alerts, el.hero, h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
+    page.append(notices, el.alerts, el.hero, h('div', { class: 'ov-grid' }, el.chart, el.top, el.reads, el.cams));
     el.pill = segPill(el.rangeBox);
     // The whole page arrives as one sequence (see AT): the blocks' own entrances below are
     // timed against these reveals.
@@ -1102,6 +1129,7 @@ export function mount(root, params = {}) {
   document.addEventListener('visibilitychange', onVisible);
 
   loadAll();
+  loadNotices();
 
   return () => {
     disposed = true;

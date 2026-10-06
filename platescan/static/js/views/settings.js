@@ -519,7 +519,24 @@ export function mount(root) {
     check: v => (!Number.isInteger(v) || v < 365 || v > 3650 ? 'Enter a whole number of days, from 365 to 3650.' : null),
     toServer: v => v, fromServer: v => String(v),
   });
+  const storageCap = numberRow({
+    key: 'max_storage_gb', label: 'Keep at most', unit: 'GB',
+    hint: 'Photos and history together, sightings on legal hold included. Past it, the oldest sightings are deleted first, but never ones on legal hold. 0 means no limit.',
+    min: 0, max: 10000, width: 6,
+    check: v => (v < 0 || v > 10000 ? 'Enter a number of GB, from 0 (no limit) to 10000.' : null),
+    toServer: v => v, fromServer: v => String(v),
+  });
   const usage = h('div', { class: 's-usage' }, h('p', { class: 'muted' }, 'Measuring…'));
+  // The disk platescan writes to is nearly full: said at the top of Storage (and on the Overview).
+  const lowDisk = h('div', { class: 's-low-disk', role: 'status', hidden: true });
+  function renderLowDisk(st) {
+    lowDisk.hidden = !(st && st.low_disk);
+    if (lowDisk.hidden) { lowDisk.replaceChildren(); return; }
+    const free = Number(st.free_bytes);
+    lowDisk.replaceChildren(icon('warn'), h('div', null,
+      h('p', { class: 's-low-title' }, Number.isFinite(free) ? `The disk is almost full: ${fmtBytes(free)} free.` : 'The disk is almost full.'),
+      h('p', { class: 's-hint' }, 'New sightings are saved without photos until there is room. Free space on this Mac, or lower “Keep history for” or “Keep at most”.')));
+  }
 
   /** A number as the page shows it: {text, value, format}. `value` is the shown number (4.5
    *  for "4.5 MB") and `format` writes any number the same way, so a roll moves in shown
@@ -578,7 +595,7 @@ export function mount(root) {
     const d = dialog({
       title: 'Delete all history?',
       body: [
-        h('p', null, 'Every sighting, photo and alert is deleted for good. Your watchlist, plate list, cameras and settings stay.'),
+        h('p', null, 'Every sighting, photo and alert is deleted for good, except sightings on legal hold. Your watchlist, plate list, cameras and settings stay.'),
         h('div', { class: 'field' }, h('label', { for: inputId }, 'Type DELETE to confirm'), input),
       ],
       actions: [
@@ -587,9 +604,11 @@ export function mount(root) {
           label: 'Delete all history', kind: 'danger', icon: 'trash', failed: ['Deleting the history', 'work'],
           fn: async () => {
             if (input.value.trim() !== 'DELETE') { input.focus(); return false; }
-            await send('DELETE', '/api/data');
+            const r = await send('DELETE', '/api/data');
             if (!alive) return undefined;
-            toast('Deleted all history.', { kind: 'ok' });
+            const kept = Number(r && r.held_kept) || 0;
+            toast(kept ? `Deleted all history except ${kept === 1 ? '1 sighting' : `${nf.format(kept)} sightings`} on legal hold.`
+              : 'Deleted all history.', { kind: 'ok' });
             loadSettings();
             return undefined;
           },
@@ -609,11 +628,12 @@ export function mount(root) {
   }
 
   const storage = group('storage', 'storage', 'Storage', 'What is kept, and for how long.',
-    box([photos.el, retention.el, auditKeep.el]),
+    lowDisk,
+    box([photos.el, retention.el, storageCap.el, auditKeep.el]),
     box([usage], { title: 'Usage' }),
     admin ? box([h('div', { class: 's-row' },
       rowText(h('span', { class: 's-label' }, 'Delete all history'), null,
-        h('p', { class: 's-hint' }, 'Every sighting, photo and alert. Your watchlist, plate list and settings stay.')),
+        h('p', { class: 's-hint' }, 'Every sighting, photo and alert, except sightings on legal hold. Your watchlist, plate list and settings stay.')),
       h('div', { class: 's-ctl' }, deleteBtn))]) : null);
 
   // ---- notifications -----------------------------------------------------------------
@@ -683,6 +703,31 @@ export function mount(root) {
     hookHint.textContent = s.webhook_set
       ? 'platescan posts each alert here as JSON. The saved address is shortened here; type a new one to replace it, or empty the field to turn the webhook off.'
       : 'platescan posts each alert here as JSON. Leave it empty to turn the webhook off.';
+  });
+
+  // How webhook deliveries are going: retried in the background, so failures show here.
+  const hookStatus = h('div', { class: 's-hook-status', role: 'status' });
+  const deliveryRow = h('div', { class: 's-row is-stack', hidden: true }, rowText(h('span', { class: 's-label' }, 'Delivery'), null, null), hookStatus);
+  function renderHookStatus(ws) {
+    deliveryRow.hidden = !ws || !current || !current.webhook_set;
+    if (deliveryRow.hidden) { hookStatus.replaceChildren(); return; }
+    const pending = Number(ws.pending) || 0;
+    const dead = Number(ws.dead) || 0;
+    const dropped = Number(ws.dropped) || 0;
+    const lines = [];
+    if (!pending && !dead && !dropped && !ws.last_error) lines.push(resultLine(true, 'Deliveries', 'Everything sent has been delivered.'));
+    if (pending) lines.push(resultLine(null, 'Waiting', `${nf.format(pending)} ${pending === 1 ? 'message is' : 'messages are'} waiting to be delivered, and will be retried.`));
+    if (dead) lines.push(resultLine(false, 'Gave up', `${nf.format(dead)} ${dead === 1 ? 'message' : 'messages'} could not be delivered after every retry.`));
+    if (dropped) lines.push(resultLine(false, 'Dropped', `${nf.format(dropped)} ${dropped === 1 ? 'message was' : 'messages were'} dropped because too many were waiting.`));
+    if (ws.last_error) lines.push(resultLine(false, 'Last problem', sentence(ws.last_error)));
+    hookStatus.replaceChildren(...lines);
+  }
+  const heartbeat = numberRow({
+    key: 'heartbeat_minutes', label: 'Heartbeat every', unit: 'minutes',
+    hint: 'Posts “still running” to the webhook this often, so a missing heartbeat tells you platescan or this Mac is down. 0 turns it off.',
+    min: 0, max: 1440, width: 5,
+    check: v => (!Number.isInteger(v) || v < 0 || v > 1440 ? 'Enter a whole number of minutes, from 0 (off) to 1440.' : null),
+    toServer: v => v, fromServer: v => String(v),
   });
 
   const eventsSaved = savedSlot();
@@ -762,6 +807,8 @@ export function mount(root) {
         rowText(h('span', { class: 's-label', id: eventsTitleId }, 'Send to webhook'), eventsSaved, null),
         h('div', { class: 's-ctl' }, eventsSegs),
         eventsError),
+      heartbeat.el,
+      deliveryRow,
     ], { title: 'Webhook' }),
     !admin ? null : box([h('div', { class: 's-row' },
       rowText(h('span', { class: 's-label' }, 'Test alert'), null,
@@ -1099,6 +1146,8 @@ export function mount(root) {
     if (r.regions && !regionInputs.length) renderRegions(r.regions);
     if (sync) for (const fn of syncers) fn(current);
     renderUsage(r.storage);
+    renderLowDisk(r.storage);
+    renderHookStatus(r.webhook_status);
     renderLookup(r.vehicle_lookup);
   }
 
