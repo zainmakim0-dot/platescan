@@ -13,7 +13,7 @@ import { isAdmin } from '../session.js';
 import { accessGroup, auditGroup, usersGroup } from './settings-accounts.js';
 import { EASE, countUp, flipIn, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  coalesce, copyText, debounce, dialog, emptyState, errMessage, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
+  coalesce, copyText, debounce, dialog, emptyState, errMessage, exportWithReason, failed, fmtBytes, h, icon, lookupFailed, pairs, pct, plateChip,
   roleNote, sentence, svg, toast, uid,
 } from '../ui.js';
 
@@ -991,15 +991,19 @@ export function mount(root) {
     lookupError, lookupHint);
 
   // ---- data export -------------------------------------------------------------------
-  const exportRow = (label, hint, href, file, text, aria) => h('div', { class: 's-row' },
+  // Each download asks why first; the audit log keeps the reason.
+  const exportRow = (label, hint, href, file, text, aria, what) => h('div', { class: 's-row' },
     rowText(h('span', { class: 's-label' }, label), null, h('p', { class: 's-hint' }, hint)),
-    h('div', { class: 's-ctl' }, h('a', { class: 'btn', href, download: file, 'aria-label': aria }, text)));
-  const exportsGroup = group('export', 'download', 'Data export', 'Your history as files.',
+    h('div', { class: 's-ctl' }, h('button', {
+      type: 'button', class: 'btn', 'aria-label': aria, onClick: () => exportWithReason({ href, file, what }),
+    }, text)));
+  const exportsGroup = group('export', 'download', 'Data export', 'Your history as files. Each download asks why, for the audit log.',
     box([
       exportRow('All history', 'One row per sighting, with its plate, time, source and vehicle.',
-        '/api/events.csv', 'platescan-events.csv', 'Download CSV', 'Download CSV of all history'),
+        '/api/events.csv', 'platescan-events.csv', 'Download CSV', 'Download CSV of all history', 'all history as CSV'),
       exportRow('Corrections for training', 'The plate photos you corrected, each with the right text.',
-        '/api/export/corrections.zip', 'platescan-corrections.zip', 'Download ZIP', 'Download ZIP of corrections for training'),
+        '/api/export/corrections.zip', 'platescan-corrections.zip', 'Download ZIP', 'Download ZIP of corrections for training',
+        'corrections as a ZIP'),
     ]));
 
   // ---- users and sign-in (administrators) ---------------------------------------------

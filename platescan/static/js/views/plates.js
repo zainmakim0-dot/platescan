@@ -15,7 +15,7 @@ import { bus, navigate, replaceQuery, setTitle } from '../app.js';
 import { isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  alertBadge, coalesce, debounce, emptyState, errMessage, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
+  alertBadge, coalesce, debounce, emptyState, errMessage, exportWithReason, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
   plateHref, readChip, sentence, timeAgo, uid, vehicleNode, whereOf,
 } from '../ui.js';
 
@@ -247,8 +247,15 @@ export function mount(root, params) {
   // Says the result count after a change of filters or page; rows arriving live update the
   // count heading but are not read out.
   const status = h('p', { class: 'sr-only', role: 'status' });
-  const csv = h('a', { class: 'btn sm plain', download: 'platescan-events.csv', href: '/api/events.csv' }, icon('download'), 'Download CSV');
-  const jsonl = h('a', { class: 'btn sm plain', download: 'platescan-events.jsonl', href: '/api/events.jsonl' }, icon('download'), 'Download JSONL');
+  // Exports carry the same filters, and ask why first (the audit log keeps the reason).
+  const csv = h('button', {
+    type: 'button', class: 'btn sm plain',
+    onClick: () => exportWithReason({ href: exportHref('/api/events.csv'), file: 'platescan-events.csv', what: 'these sightings as CSV' }),
+  }, icon('download'), 'Download CSV');
+  const jsonl = h('button', {
+    type: 'button', class: 'btn sm plain',
+    onClick: () => exportWithReason({ href: exportHref('/api/events.jsonl'), file: 'platescan-events.jsonl', what: 'these sightings as JSONL' }),
+  }, icon('download'), 'Download JSONL');
   const exportsBox = h('div', { class: 'pl-exports', hidden: !isAdmin() }, csv, jsonl); // exports: administrators
   const newer = h('button', { type: 'button', class: 'btn sm primary', hidden: true, onClick: () => setPage(1) }, 'Show new sightings');
   const range = h('span', { class: 'pl-range tabular' });
@@ -365,11 +372,8 @@ export function mount(root, params) {
     qInput.focus();
   }
 
-  // Exports carry the same filters. Relative presets are re-measured at the moment of the click.
+  // Relative presets are re-measured at the moment of the click.
   function exportHref(path) { return url(path, apiFilters(state)); }
-  function refreshExports() { csv.href = exportHref('/api/events.csv'); jsonl.href = exportHref('/api/events.jsonl'); }
-  csv.addEventListener('click', () => { csv.href = exportHref('/api/events.csv'); });
-  jsonl.addEventListener('click', () => { jsonl.href = exportHref('/api/events.jsonl'); });
 
   // -- rows --
   function row(ev, { arrived = false } = {}) {
@@ -430,7 +434,6 @@ export function mount(root, params) {
     head.hidden = total === 0;
     newer.hidden = true;
     const countLabel = `${total.toLocaleString()} ${total === 1 ? 'sighting' : 'sightings'}`;
-    refreshExports();
 
     if (total === 0) {
       shown = new Map();

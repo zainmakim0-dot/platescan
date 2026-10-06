@@ -75,3 +75,12 @@ def test_audit_page_is_routed_and_admin_only():
     assert "view: 'audit'" in _read("js/app.js")
     html = _read("index.html")
     assert 'href="/static/css/audit.css"' in html and 'data-route="audit"' in html
+
+
+def test_every_export_asks_for_a_reason():
+    assert "export function exportWithReason" in _read("js/ui.js")
+    for rel in ("js/views/plates.js", "js/views/settings.js", "js/views/audit.js"):
+        src = _read(rel)
+        assert "exportWithReason(" in src, rel
+        # no bare download links to an export: each goes through the reason dialog
+        assert not re.search(r"href: '/api/(events\.csv|events\.jsonl|export/corrections\.zip|audit\.csv)'", src), rel
