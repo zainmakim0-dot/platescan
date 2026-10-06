@@ -89,3 +89,25 @@ def test_webhook_address_is_shown_as_its_host_only(admin, svc):
     assert svc.settings()["webhook_url"] == url
     off = admin.patch("/api/settings", json={"webhook_url": ""}).json()["settings"]
     assert off["webhook_url"] == "" and off["webhook_set"] is False
+
+
+@pytest.mark.parametrize("raw,shown", [
+    ("http://cam/snapshot.cgi?user=admin&pwd=secret", "http://cam/snapshot.cgi?user=•••&pwd=•••"),
+    ("rtsp://host/stream?token=abc&channel=1", "rtsp://host/stream?token=•••&channel=1"),
+    ("http://cam/a?API_KEY=k1&Password=p#frag", "http://cam/a?API_KEY=•••&Password=•••#frag"),
+    ("rtsp://admin:pa?ss@host/", "rtsp://admin:•••@host/"),
+    ("rtsp://admin:pa#ss@host/", "rtsp://admin:•••@host/"),
+    ("rtsp://admin:p@ss@host/live?pwd=x", "rtsp://admin:•••@host/live?pwd=•••"),
+])
+def test_query_credentials_and_odd_passwords_are_masked(raw, shown):
+    assert mask_source(raw) == shown
+    assert is_masked_echo(shown, raw)
+    assert mask_text(f"cannot open {raw!r}", raw) == f"cannot open {shown!r}"
+
+
+def test_watcher_state_and_open_errors_never_hold_the_password():
+    from platescan.watcher import Watcher, open_problem
+    assert "s3cret" not in open_problem(SECRET)
+    w = Watcher(SECRET, R(), name="Gate")
+    w.error = "frame failed"
+    assert w.state()["source"] == MASKED

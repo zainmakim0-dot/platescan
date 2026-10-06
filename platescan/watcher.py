@@ -26,6 +26,7 @@ import numpy as np
 
 from .engine import PlateRead, _iou, _overlap_of_smaller, vote_text
 from .normalize import clean_plate
+from .redact import mask_source, mask_text
 from .registry import _edit_distance
 
 log = logging.getLogger("platescan")
@@ -58,7 +59,7 @@ def open_problem(source: str, timeout: float = 2.0) -> str:
                     return WEB_PAGE
         except Exception:  # unreachable, refused, bad certificate...: the plain message says enough
             pass
-    return f"cannot open {source!r}"
+    return f"cannot open {mask_source(source)!r}"
 
 
 LABEL_PAD = 3                  # px of dark background around a server-drawn label's text
@@ -311,9 +312,9 @@ class Watcher:
                 cap.release()
                 cap, self.connected = None, False
                 if self._is_file() and not self.loop:
-                    self.error = f"no frames from {self.source!r}"
+                    self.error = f"no frames from {mask_source(self.source)!r}"
                     break
-                backoff, failing = self._retry(f"no frames from {self.source!r}", backoff), True
+                backoff, failing = self._retry(f"no frames from {mask_source(self.source)!r}", backoff), True
                 continue
             got, backoff = True, 1.0
             if failing:
@@ -326,8 +327,8 @@ class Watcher:
                 if bad == 1:
                     log.exception("frame failed on %s", self.name)
                 else:  # the traceback once, then a line with the count
-                    log.warning("frame failed on %s (%d in a row): %s", self.name, bad, e)
-                self.error = f"frame failed: {e}; retrying in {bad_wait:.0f}s"
+                    log.warning("frame failed on %s (%d in a row): %s", self.name, bad, mask_text(str(e), self.source))
+                self.error = f"frame failed: {mask_text(str(e), self.source)}; retrying in {bad_wait:.0f}s"
                 self._stop.wait(bad_wait)
                 bad_wait = min(30.0, bad_wait * 2)
                 continue
@@ -668,7 +669,7 @@ class Watcher:
                     "special_code": rec.special_code if rec else None,
                     "match": res.match.kind if res is not None and res.match is not None else None,
                 })
-            return {"name": self.name, "source": str(self.source), "running": self.running,
+            return {"name": self.name, "source": mask_source(self.source), "running": self.running,
                     "connected": self.connected, "frames": self.frames_seen, "skipped": self.frames_skipped,
                     "fps": round(fps, 1), "frame_ms": round(self.frame_ms, 1), "error": self.error,
                     "width": self.size[0], "height": self.size[1], "in_view": in_view}

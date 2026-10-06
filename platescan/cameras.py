@@ -8,6 +8,7 @@ import time
 
 import cv2
 
+from .redact import mask_text
 from .watcher import Watcher, open_problem
 
 log = logging.getLogger("platescan")
@@ -198,8 +199,8 @@ class CameraManager:
                 if cam["enabled"]:
                     try:
                         self.start(cam["id"])
-                    except Exception:
-                        log.exception("camera %s failed to start", cam["name"])
+                    except Exception as e:  # its message may hold the source: logged masked
+                        log.error("camera %s failed to start: %s", cam["name"], mask_text(repr(e), cam["source"]))
 
     def shutdown(self) -> None:
         with self._lock:

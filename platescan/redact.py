@@ -6,43 +6,63 @@ back unchanged means "keep what is stored" (see is_masked_echo).
 """
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 MASK = "•••"
 
 
+# Query keys whose values are credentials on many IP cameras (snapshot.cgi?user=admin&pwd=...).
+SECRET_KEYS = {"user", "username", "usr", "login", "pwd", "pass", "passwd", "password", "token",
+               "access_token", "auth", "key", "apikey", "api_key", "secret", "sig", "signature", "code"}
+
+
 def _userinfo_split(source: str) -> tuple[str, str, str] | None:
-    """(scheme://, userinfo, rest from the host on) for a URL with userinfo, else None."""
+    """(scheme://, userinfo, rest from the host on) for a URL with userinfo, else None.
+    The userinfo ends at the last "@": a password may hold "@", "/", "?" or "#" unencoded, and
+    a path or query with an "@" in it is only masked too much, never too little."""
     sep = source.find("://")
     if sep <= 0:
         return None
     head, rest = source[:sep + 3], source[sep + 3:]
-    # The last "@" before any query or fragment: a password may hold "@" or "/" unencoded, and
-    # a path with an "@" in it is only masked too much, never too little.
-    end = len(rest)
-    for ch in "?#":
-        i = rest.find(ch)
-        if i != -1:
-            end = min(end, i)
-    at = rest.rfind("@", 0, end)
+    at = rest.rfind("@")
     if at == -1:
         return None
     return head, rest[:at], rest[at + 1:]
 
 
+def _mask_query(rest: str) -> str:
+    """`rest` (host, path, query, fragment) with the values of credential-like query keys masked."""
+    q = rest.find("?")
+    if q == -1:
+        return rest
+    frag = rest.find("#", q)
+    query, tail = (rest[q + 1:frag], rest[frag:]) if frag != -1 else (rest[q + 1:], "")
+    parts = []
+    for part in query.split("&"):
+        key, eq, value = part.partition("=")
+        if eq and value and unquote_plus(key).strip().lower() in SECRET_KEYS:
+            part = f"{key}={MASK}"
+        parts.append(part)
+    return f"{rest[:q + 1]}{'&'.join(parts)}{tail}"
+
+
 def mask_source(source) -> str:
     """A camera source as responses show it: rtsp://admin:•••@host/path (a user name alone,
-    which may itself be a token, becomes •••). Device indexes and paths are shown as they are."""
+    which may itself be a token, becomes •••), and the values of credential-like query keys
+    (?user=•••&pwd=•••) masked too. Device indexes and paths are shown as they are."""
     if source is None:
         return source
     source = str(source)
+    if "://" not in source:
+        return source
     parts = _userinfo_split(source)
     if parts is None:
-        return source
+        sep = source.find("://") + 3
+        return source[:sep] + _mask_query(source[sep:])
     head, userinfo, rest = parts
     user, has_password, _ = userinfo.partition(":")
     shown = f"{user}:{MASK}" if has_password and user else MASK
-    return f"{head}{shown}@{rest}"
+    return f"{head}{shown}@{_mask_query(rest)}"
 
 
 def mask_text(text, source) -> str | None:
