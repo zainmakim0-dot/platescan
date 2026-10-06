@@ -9,11 +9,11 @@
 // the session log arrive with the light read.
 import { upload } from '../api.js';
 import { bus, setTitle } from '../app.js';
-import { canOperate } from '../session.js';
+import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, drawLockBrackets, flipIn, lockOnAt, pulse, readSequence, reducedMotion, reveal, scanSweep, sequence } from '../motion.js';
 import {
   alertBadge, emptyState, failed, needsRole, fmtDuration, fmtTime, glyphsOf, h, icon, isoTime, likeDisplay, listBadge, pairs, plateHref, readChip,
-  readDiffers, tickKind, vehicleNode,
+  readDiffers, sentence, tickKind, vehicleNode,
 } from '../ui.js';
 
 const MAX_WIDTH = 1280;     // frames are downscaled to at most this many pixels wide
@@ -166,6 +166,7 @@ export function mount(root, params) {
   let countSig = '';           // the readout's count as last written
   let dwellEl = null;
   let serverError = '';
+  let refused = ''; // the server's 409: plate reading is not allowed where the cameras are
   let paused = false;
   let waiting = true;          // started, no answer yet (the first frame loads the reader)
   let permStatus = null;
@@ -276,11 +277,14 @@ export function mount(root, params) {
       showMessage('idle', 'Starting the camera', 'Allow camera access if the browser asks.');
     } else if (next === 'error') {
       const title = detail === COPY.insecure ? 'The camera needs a secure page'
-        : detail === COPY.blocked ? 'No camera access' : 'The camera did not start';
+        : detail === COPY.blocked ? 'No camera access'
+          : refused && detail === refused ? 'Plate reading is off here' : 'The camera did not start';
       // the flag reads as a command-line token, not as a dash
       const body = detail === COPY.insecure
         ? ['Browsers only allow the camera on https or on this Mac. Start platescan with ', h('code', null, '--https'), ' to use a phone.']
-        : detail;
+        : refused && detail === refused && isAdmin()
+          ? [detail, ' ', h('a', { href: '/settings#s-compliance' }, 'Open Compliance settings')]
+          : detail;
       showMessage('error', title, body);
     }
     setToggle();
@@ -477,6 +481,7 @@ export function mount(root, params) {
       return await upload(`/api/live/${encodeURIComponent(session)}`, 'image', frame, { signal });
     } catch (err) {
       if (err && err.name === 'AbortError') throw err;
+      if (err && err.status === 409) throw err; // refused for good (a banned jurisdiction): its own words
       throw new Error(failed('The reader', 'answer', (err && err.message) || 'no reply'));
     }
   }
@@ -506,6 +511,9 @@ export function mount(root, params) {
       } catch (err) {
         if (controller === mine) controller = null;
         if (token !== runToken || disposed) return; // stopped or unmounted: the abort is expected
+        // 409: the server will not read plates here (private plate readers are banned where
+        // the cameras are, with no override). Retrying cannot help: stop and say why.
+        if (err && err.status === 409) { refused = sentence(err.message); stop(refused); return; }
         serverError = err && err.message ? err.message : failed('The reader', 'answer', 'no reply');
         waiting = false;
         updateStatus(true);
