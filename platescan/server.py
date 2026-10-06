@@ -78,6 +78,97 @@ class SameOriginWrites:
         return mine is None or _host_port(o.netloc, o.scheme.lower()) != mine
 
 
+MB, KB = 1024 * 1024, 1024
+DEFAULT_BODY_LIMIT = 1 * MB
+
+
+def body_limit(method: str, path: str) -> int:
+    """The most bytes a request to `path` may carry. Uploads get room for their file plus the
+    multipart wrapping (the routes check the file itself: 25 MB images, 500 MB videos, ...)."""
+    if path in ("/login", "/setup"):
+        return 4 * KB
+    if path.startswith("/api/live/"):
+        return 10 * MB
+    if method == "POST":
+        if path in ("/api/scan", "/scan"):
+            return 26 * MB
+        if path == "/api/videos":
+            return 501 * MB
+        if path == "/api/list":
+            return 20 * MB
+    return DEFAULT_BODY_LIMIT
+
+
+def too_large_message(limit: int) -> str:
+    size = f"{limit // MB} MB" if limit >= MB else f"{limit // KB} KB"
+    return f"That request is too large: the limit here is {size}."
+
+
+class BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimit:
+    """Cap every request body by route (body_limit) before anything parses it. A Content-Length
+    over the cap gets a 413 at once; a body sent without one (chunked) is counted as it arrives
+    and cut off with a 413 as soon as it passes the cap: the route never receives more.
+    Pure ASGI, so streaming responses are passed through as they are sent."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = body_limit(scope["method"], scope["path"])
+        refusal = JSONResponse({"detail": too_large_message(limit)}, status_code=413)
+        length = Headers(scope=scope).get("content-length")
+        if length is not None:
+            try:
+                declared = int(length)
+            except ValueError:
+                declared = -1
+            if declared < 0 or declared > limit:
+                if declared < 0:
+                    refusal = JSONResponse({"detail": "Bad Content-Length."}, status_code=400)
+                await refusal(scope, receive, send)
+                return
+        received = 0
+        over = False
+        started = False
+
+        async def counted_receive():
+            nonlocal received, over
+            if over:
+                raise BodyTooLarge()
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    over = True
+                    raise BodyTooLarge()
+            return message
+
+        async def guarded_send(message) -> None:
+            nonlocal started
+            if over and not started:
+                return  # whatever the route made of the cut-off body: the 413 goes out instead
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except BodyTooLarge:
+            pass
+        except Exception:
+            if not over:
+                raise
+        if over and not started:
+            await refusal(scope, receive, send)
+
+
 class NoFraming:
     """Every response tells the browser never to show it inside another site's frame
     (clickjacking): X-Frame-Options for older browsers, CSP frame-ancestors for the rest.
@@ -143,6 +234,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
         app.add_middleware(LanHostOnly, hosts=app.state.lan_hosts)
     else:
         app.add_middleware(LoopbackHostOnly)  # outermost check: DNS rebinding never reaches a route
+    app.add_middleware(BodyLimit)  # before anything reads a body (sign-in included)
     app.add_middleware(NoFraming)  # wraps everything, so even a refusal carries its headers
     for r in (scan.router, events.router, manage.router, cameras.router, stream.router, users.router,
               auditlog.router):
