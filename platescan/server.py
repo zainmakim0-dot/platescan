@@ -341,22 +341,28 @@ def _mask_urls(text: str) -> str:
     return _URL.sub(lambda m: mask_source(m.group(0)), text)
 
 
+class PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """A rotating log whose files are created 0600 and kept so: the first one and each new one
+    after a rollover (RotatingFileHandler opens them with the process umask otherwise)."""
+
+    def _open(self):
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
+
 def configure_logging(log_file: str | Path | None = None) -> None:
     """INFO to stderr and, with `log_file`, to that file too (10 MB, then rotated; 5 kept)."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     root = logging.getLogger()
     if log_file:
         path = Path(log_file).expanduser()
-        # The log names cameras, accounts and addresses: only this user may read it (0700/0600,
-        # and the rotated files are created under the same umask).
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        old_umask = os.umask(0o077)
-        try:
-            handler = logging.handlers.RotatingFileHandler(path, maxBytes=LOG_FILE_BYTES,
-                                                           backupCount=LOG_FILE_COUNT, encoding="utf-8")
-        finally:
-            os.umask(old_umask)
-        path.chmod(0o600)
+        # The log names cameras, accounts and addresses: only this user may read it. The folder
+        # is made 0700 even if it already existed, and every file (rotated ones too) 0600.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        handler = PrivateRotatingFileHandler(path, maxBytes=LOG_FILE_BYTES, backupCount=LOG_FILE_COUNT,
+                                             encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         root.addHandler(handler)
     for handler in root.handlers:

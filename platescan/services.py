@@ -148,6 +148,11 @@ class Services:
                  disk_floor_bytes: int = FREE_FLOOR_BYTES, disk_usage=shutil.disk_usage) -> None:
         self.paths = paths or Paths()
         self.paths.root.mkdir(parents=True, exist_ok=True)
+        # Plate history, photos and accounts live here: another account on this Mac must not be
+        # able to read them. 0700 on the folder covers everything inside it, whatever each
+        # file's own mode (an existing folder is tightened too; one we don't own is left alone).
+        if self.paths.root.stat().st_uid == os.getuid():
+            self.paths.root.chmod(0o700)
         self.store = Store(self.paths.db, self.paths.media)
         self.disk = DiskGuard(self.paths.root, disk_floor_bytes, disk_usage)
         self.store.photos_allowed = self.disk.photos_allowed

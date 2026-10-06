@@ -671,6 +671,7 @@ def test_log_file_rotates_and_no_secret_is_logged_at_startup(monkeypatch, tmp_pa
 
     from platescan.server import LOG_FILE_BYTES, LOG_FILE_COUNT
     log_file = tmp_path / "logs" / "platescan.log"
+    log_file.parent.mkdir(mode=0o755)                                          # an existing, open folder
     root = logging.getLogger()
     before = list(root.handlers)
     try:
@@ -700,6 +701,7 @@ def test_log_file_is_private_and_tracebacks_are_masked(tmp_path):
     from platescan.server import MaskSecrets, configure_logging
 
     log_file = tmp_path / "logs" / "platescan.log"
+    log_file.parent.mkdir(mode=0o755)                                          # an existing, open folder
     root = logging.getLogger()
     before = list(root.handlers)
     try:
@@ -716,6 +718,11 @@ def test_log_file_is_private_and_tracebacks_are_masked(tmp_path):
         assert "hunter2" not in text and "admin:•••@cam.local" in text
         assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
         assert stat.S_IMODE(log_file.parent.stat().st_mode) == 0o700
+        for h in added:
+            h.doRollover()                                                     # a new file after rotation
+            h.flush()
+        assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE((tmp_path / "logs" / "platescan.log.1").stat().st_mode) == 0o600
     finally:
         for h in [h for h in root.handlers if h not in before]:
             root.removeHandler(h)
@@ -723,3 +730,18 @@ def test_log_file_is_private_and_tracebacks_are_masked(tmp_path):
         for h in root.handlers:
             for f in [f for f in h.filters if isinstance(f, MaskSecrets)]:
                 h.removeFilter(f)
+
+
+def test_data_folder_is_private(tmp_path):
+    import stat
+
+    from platescan.services import Paths, Services
+
+    root = tmp_path / "data"
+    root.mkdir(mode=0o755)
+    s = Services(Paths(root), photo_reader=None, frame_reader_factory=None, vehicles=None, notifiers=[],
+                 start_threads=False)
+    try:
+        assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    finally:
+        s.stop()
