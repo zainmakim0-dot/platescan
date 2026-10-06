@@ -4,7 +4,7 @@ import json
 import httpx
 
 from platescan.alerts import AlertService, WebhookNotifier
-from platescan.outbox import WebhookOutbox, backoff
+from platescan.outbox import WebhookOutbox, backoff, fingerprint
 from platescan.store import DEFAULT_SETTINGS, Store
 
 
@@ -18,7 +18,7 @@ class Clock:
 class Sender:
     def __init__(self, answers=()):
         self.answers, self.bodies = list(answers), []
-    def __call__(self, body):
+    def __call__(self, body, url=""):
         self.bodies.append(json.loads(body))
         return self.answers.pop(0) if self.answers else (True, "")
 
@@ -89,7 +89,7 @@ def test_the_queue_is_bounded_and_drops_are_counted(tmp_path):
 
 def test_a_crashing_sender_does_not_spin(tmp_path):
     clock = Clock()
-    def boom(body):
+    def boom(body, url):
         raise RuntimeError("bug")
     ob = outbox(tmp_path, boom, clock)
     ob.enqueue("t", "b", {})
@@ -100,7 +100,7 @@ def test_a_crashing_sender_does_not_spin(tmp_path):
 def test_the_worker_delivers_in_the_background(tmp_path):
     import threading
     got = threading.Event()
-    def send(body):
+    def send(body, url):
         got.set()
         return True, ""
     ob = WebhookOutbox(Store(tmp_path / "o.db"), send)
@@ -227,6 +227,8 @@ def test_a_v4_outbox_gets_event_columns_from_its_bodies(tmp_path):
     db.execute("DROP INDEX ob_event")
     db.execute("ALTER TABLE outbox DROP COLUMN event_id")
     db.execute("ALTER TABLE outbox DROP COLUMN plate")
+    db.execute("ALTER TABLE outbox DROP COLUMN dest")
+    db.execute("INSERT INTO settings (key, value) VALUES ('webhook_url', ?)", (json.dumps("https://hooks.example/x"),))
     db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (1, 1, ?)",
                (json.dumps({"title": "t", "event": {"id": 7, "plate": "AXJL595"}}),))
     db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (1, 1, ?)", (json.dumps({"title": "beat"}),))
@@ -237,4 +239,47 @@ def test_a_v4_outbox_gets_event_columns_from_its_bodies(tmp_path):
         assert st._q("PRAGMA user_version")[0][0] == 5
         assert [tuple(r) for r in st._q("SELECT event_id, plate FROM outbox ORDER BY id")] == \
             [(7, "AXJL595"), (None, None)]
+        # queued before v5 for the address set then: still that address's
+        assert {r[0] for r in st._q("SELECT dest FROM outbox")} == {fingerprint("https://hooks.example/x")}
         st.close()
+
+
+def test_rows_never_reach_an_address_set_after_they_were_fetched(tmp_path, monkeypatch):
+    """The address changes after the worker fetched its rows but before it posts them (and
+    the change's clear runs too late): nothing queued for the old address reaches the new one."""
+    st = Store(tmp_path / "a.db")
+    s = dict(DEFAULT_SETTINGS, webhook_url="https://old.example/hook", webhook_events="all")
+    svc = AlertService(st, None, [], lambda: s)
+    posted = []
+    svc.webhook._client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: posted.append(str(r.url)) or httpx.Response(200)))
+    for plate in ("AAA111", "BBB222"):
+        ev = st.get_event(st.add_event(plate=plate, display=plate, source="upload", first_seen=1.0, last_seen=1.0))
+        svc.event(ev, "new")
+    real_due = st.outbox_due
+
+    def due_then_change(now, limit=50):
+        rows = real_due(now, limit)
+        s["webhook_url"] = "https://new.example/hook"            # changed mid-pass, before delivery
+        return rows
+    monkeypatch.setattr(st, "outbox_due", due_then_change)
+    svc.outbox.run_once()
+    assert posted == [] and st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
+    monkeypatch.setattr(st, "outbox_due", real_due)
+    ev = st.get_event(st.add_event(plate="CCC333", display="CCC333", source="upload", first_seen=2.0, last_seen=2.0))
+    svc.event(ev, "new")                                         # queued for the new address: goes there
+    svc.outbox.run_once()
+    assert posted == ["https://new.example/hook"]
+
+
+def test_a_row_queued_just_before_the_address_changes_is_not_sent_to_the_new_one(tmp_path):
+    st = Store(tmp_path / "a.db")
+    s = dict(DEFAULT_SETTINGS, webhook_url="https://old.example/hook")
+    svc = AlertService(st, None, [], lambda: s)
+    posted = []
+    svc.webhook._client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: posted.append(str(r.url)) or httpx.Response(200)))
+    svc.outbox.enqueue("Plate alert", "x", {"event": {"id": 1, "plate": "AXJL595"}})
+    s["webhook_url"] = "https://new.example/hook"                # no clear ran at all
+    svc.outbox.run_once()
+    assert posted == [] and svc.outbox.status()["pending"] == 0

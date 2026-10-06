@@ -6,6 +6,7 @@ are counted). Delivery goes to the webhook address set at the time of each attem
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -22,6 +23,12 @@ KEEP_DEAD_S = 7 * 86400.0  # dead rows stay a week (or less: see keep_dead), for
 IDLE_WAIT_S = 30.0
 
 
+def fingerprint(url: str) -> str:
+    """What an outbox row stores about its destination: a hash, not the address (which can
+    carry a token)."""
+    return hashlib.sha256((url or "").encode("utf-8")).hexdigest()
+
+
 def backoff(attempts: int, first: float = FIRST_RETRY_S, cap: float = MAX_RETRY_S) -> float:
     """Seconds before the next try, after `attempts` failed ones (1, 2, ...)."""
     return min(cap, first * 2 ** max(0, attempts - 1))
@@ -34,10 +41,18 @@ class WebhookOutbox:
     def __init__(self, store, deliver: Callable[[str], tuple[bool, str]], clock: Callable[[], float] = time.time,
                  max_pending: int = MAX_PENDING, first_retry: float = FIRST_RETRY_S,
                  max_retry: float = MAX_RETRY_S, give_up: float = GIVE_UP_S,
-                 keep_dead: Callable[[], float] = lambda: KEEP_DEAD_S) -> None:
+                 keep_dead: Callable[[], float] = lambda: KEEP_DEAD_S,
+                 destination: Callable[[], str] = lambda: "") -> None:
         """`keep_dead()` gives how long, in seconds, rows that gave up are kept: they hold the
-        whole event, so never longer than the plate history itself."""
+        whole event, so never longer than the plate history itself.
+
+        `destination()` is the webhook address now. Each row records a fingerprint of the
+        address it was queued for; right before each attempt the worker compares it with the
+        current one and drops the row on a mismatch, then posts to exactly the address it
+        checked (`deliver(body, url)`). So a row queued for one party never reaches another,
+        whatever the timing of an address change."""
         self.store, self.deliver, self.clock, self.keep_dead = store, deliver, clock, keep_dead
+        self.destination = destination
         self.max_pending, self.first_retry, self.max_retry, self.give_up = max_pending, first_retry, max_retry, give_up
         self._last_error: str | None = store.outbox_last_error()
         self._wake = threading.Event()
@@ -49,7 +64,8 @@ class WebhookOutbox:
         text = json.dumps({"title": title, "body": body, **payload}, default=str)
         event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
         event_id = event.get("id") if isinstance(event.get("id"), int) else None
-        dropped = self.store.outbox_add(text, self.clock(), self.max_pending, event_id, event.get("plate"))
+        dropped = self.store.outbox_add(text, self.clock(), self.max_pending, event_id, event.get("plate"),
+                                        fingerprint(self.destination()))
         if dropped:
             log.warning("webhook queue full: dropped the %d oldest undelivered", dropped)
         self._wake.set()
@@ -63,8 +79,13 @@ class WebhookOutbox:
                 if not rows:
                     break
                 for row in rows:
+                    url = self.destination()
+                    if row["dest"] != fingerprint(url):
+                        # queued for another address (changed since): never sent anywhere
+                        self.store.outbox_done(row["id"])
+                        continue
                     try:
-                        ok, error = self.deliver(row["body"])
+                        ok, error = self.deliver(row["body"], url)
                     except Exception as e:  # a bug in delivery must not spin the worker
                         ok, error = False, f"Delivery failed ({type(e).__name__})."
                     now = self.clock()

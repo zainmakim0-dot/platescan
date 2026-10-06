@@ -7,6 +7,7 @@ so this is simpler than a pool and safe across the camera threads.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import json
 import logging
 import os
@@ -145,7 +146,9 @@ V4_COLS = (("events", "hold", "INTEGER NOT NULL DEFAULT 0"), ("alerts", "outcome
            ("alerts", "acked_by", "TEXT"), ("alerts", "acked_at", "REAL"))
 # Columns schema v5 added to the outbox: the event (and plate) a queued webhook carries, so
 # deleting a read, a plate's history or old history also deletes the copies waiting to be sent.
-V5_OUTBOX_COLS = (("event_id", "INTEGER"), ("plate", "TEXT"))
+# `dest` is a fingerprint of the webhook address a row was queued for (outbox.fingerprint): it
+# is only ever delivered to that address.
+V5_OUTBOX_COLS = (("event_id", "INTEGER"), ("plate", "TEXT"), ("dest", "TEXT"))
 CAMERAS_V2 = """CREATE TABLE cameras_v2 (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
@@ -254,6 +257,11 @@ class Store:
                 if "event_id" not in have:  # rows queued before v5: their event, from the body
                     db.execute("UPDATE outbox SET event_id=json_extract(body, '$.event.id'), "
                                "plate=json_extract(body, '$.event.plate') WHERE json_valid(body)")
+                if "dest" not in have:  # before v5 a row went to whatever address was set: this one
+                    url = db.execute("SELECT value FROM settings WHERE key='webhook_url'").fetchone()
+                    url = json.loads(url[0]) if url else ""
+                    db.execute("UPDATE outbox SET dest=?",
+                               (hashlib.sha256((url if isinstance(url, str) else "").encode("utf-8")).hexdigest(),))
                 db.execute("CREATE INDEX IF NOT EXISTS ob_event ON outbox(event_id)")
                 for key in RETIRED_SETTINGS:
                     db.execute("DELETE FROM settings WHERE key=?", (key,))
@@ -875,7 +883,7 @@ class Store:
     OUTBOX_DROPPED = "outbox_dropped"  # meta key: pending rows dropped over the bound, ever
 
     def outbox_add(self, body: str, now: float, max_pending: int, event_id: int | None = None,
-                   plate: str | None = None) -> int:
+                   plate: str | None = None, dest: str | None = None) -> int:
         """Queue one webhook body (with the event and plate it carries, if any, so deleting
         them deletes it); past `max_pending` pending rows the oldest go. Returns how many were
         dropped (also added to the running count in meta)."""
@@ -883,8 +891,8 @@ class Store:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
             try:
-                db.execute("INSERT INTO outbox (created_at, next_at, body, event_id, plate) VALUES (?, ?, ?, ?, ?)",
-                           (now, now, body, event_id, plate))
+                db.execute("INSERT INTO outbox (created_at, next_at, body, event_id, plate, dest) "
+                           "VALUES (?, ?, ?, ?, ?, ?)", (now, now, body, event_id, plate, dest))
                 over = db.execute("SELECT COUNT(*) FROM outbox WHERE status='pending'").fetchone()[0] - max_pending
                 if over > 0:
                     db.execute("DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE status='pending' "

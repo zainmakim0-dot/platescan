@@ -120,11 +120,12 @@ class WebhookNotifier:
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             return False, _redact(str(e), url) or type(e).__name__
 
-    def deliver(self, content: str) -> tuple[bool, str]:
-        """One attempt to post an already-encoded body: (ok, a plain sentence). Never the
+    def deliver(self, content: str, url: str | None = None) -> tuple[bool, str]:
+        """One attempt to post an already-encoded body to `url` (the outbox passes the address
+        it checked the row against; else the one set now): (ok, a plain sentence). Never the
         exception's text, which can name hosts, addresses and parts of the URL; and the
         sentence is redacted against the address anyway, since it is logged and shown."""
-        url = self.settings().get("webhook_url", "")
+        url = self.settings().get("webhook_url", "") if url is None else url
         if not url:
             return False, "No webhook address is set."
         if not valid_webhook(url):
@@ -158,7 +159,9 @@ class AlertService:
         self.settings = settings or (lambda: DEFAULT_SETTINGS)
         self.notifiers = notifiers if notifiers is not None else [MacNotifier(self.settings)]
         self.webhook = WebhookNotifier(self.settings)
-        self.webhook.outbox = self.outbox = WebhookOutbox(store, self.webhook.deliver, keep_dead=self._keep_dead)
+        self.webhook.outbox = self.outbox = WebhookOutbox(
+            store, self.webhook.deliver, keep_dead=self._keep_dead,
+            destination=lambda: self.settings().get("webhook_url", "") or "")
         self._lock = threading.Lock()
 
     def _keep_dead(self) -> float:
