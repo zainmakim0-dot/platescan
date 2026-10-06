@@ -18,6 +18,11 @@ uv sync
 
 The plate models (about 16 MB) download into `~/.cache` the first time they are needed. The
 vehicle detector (about 115 MB) downloads the first time a photo or a camera finds a plate.
+Before loading a model file, platescan checks its SHA-256 against the one pinned in
+`platescan/models.py` (the files the accuracy figures were measured with). If a file doesn't
+match, platescan refuses to load it and names the file. Delete that file and it downloads
+again. `PLATESCAN_SKIP_MODEL_HASH=1` turns the check off, for trying other models in
+development (the `scripts/bench_*` runs that compare unpinned models need it).
 
 ## Run
 
@@ -39,6 +44,10 @@ Mac can use it: the server listens on 127.0.0.1 and only answers requests addres
 | `--loop` | with `--camera` and a video file: play it in a loop |
 | `--host 0.0.0.0` | let phones and other computers on your network connect; they sign in with their accounts |
 | `--https` | serve HTTPS with a self-signed certificate; phone browsers need it for the camera |
+| `--cert PATH --key PATH` | serve HTTPS with your own certificate and key (PEM) instead of the self-signed one |
+| `--insecure-http` | allow `--host 0.0.0.0` without HTTPS (not recommended: passwords and plates cross the network unencrypted) |
+| `--data DIR` | keep the data somewhere else (see Data and privacy); `PLATESCAN_DATA=DIR` does the same |
+| `--log-file PATH` | also write the log to PATH, rotated at 10 MB with 5 old files kept |
 | `--allow-host NAME` | also answer at NAME, for example a tunnel's host name (repeatable; needs `--host 0.0.0.0`) |
 
 ```bash
@@ -49,6 +58,25 @@ uv run platescan-web --camera samples/lot.mp4 --loop                # demo video
 
 A camera added with `--camera` is saved, so the next start runs it without the flag. You can
 also add, change, and remove cameras on the Cameras page.
+
+`--host 0.0.0.0` needs `--https` or `--cert`/`--key`; without either, platescan exits with an
+error unless you add `--insecure-http`.
+
+### Run it in the background
+
+```bash
+uv run platescan service install                       # same flags as above: --host, --port, --https, --cert, --key, --insecure-http
+uv run platescan service status
+uv run platescan service uninstall
+```
+
+`install` adds a LaunchAgent (`~/Library/LaunchAgents/com.platescan.web.plist`) that starts
+platescan when you log in and restarts it if it stops. It runs under `caffeinate`, so the Mac
+doesn't idle-sleep while platescan is watching cameras, and logs to
+`~/Library/Logs/platescan/platescan.log`. The data folder is fixed when you install, so pass
+`--data DIR` before `service` to use another one (`platescan --data DIR service install`).
+Installing again replaces the agent. `status` says whether it is installed and loaded, and the
+process id while it runs.
 
 ### Use it on your phone
 
@@ -329,6 +357,8 @@ samples/ten_cars.jpg  AXJL-555  100% sure  not on list  blue car  [Ontario]
   for `--since` (default 7d).
 - `search` and `export` need `--reason`; both are written to the audit log.
 - `users` manages accounts (see Accounts and roles).
+- `service` runs the web app in the background (see Run it in the background).
+- A leading `--data DIR` (`platescan --data DIR search …`) works for every command.
 - `platescan --help` and `platescan <command> --help` list everything.
 
 ## API
@@ -375,8 +405,10 @@ Request bodies are JSON (`Content-Type: application/json`) except the uploads.
 
 ## Data and privacy
 
-Everything platescan keeps is in `data/`. Git ignores the database, the photos, uploads, and
-certificates:
+Everything platescan keeps is in one data folder: `--data DIR`, else `$PLATESCAN_DATA`, else
+`data/` when run from a source checkout (as here), else `~/Library/Application
+Support/platescan`. The web app prints which one it uses at start. In a checkout, git ignores
+the database, the photos, uploads, and certificates:
 
 - `data/platescan.db` (SQLite): sightings, cameras, the watchlist, alerts, video jobs, and
   settings (including the webhook address), user accounts (scrypt password hashes), sign-in
@@ -393,6 +425,12 @@ Sightings older than **Keep history for** (30 days by default; 0 keeps everythin
 with their photos and alerts; the check runs at start and then every hour. **Delete all
 history** (type DELETE to confirm) removes every sighting, photo, alert, and video job, and
 keeps your watchlist, plate list, cameras, and settings.
+
+Photos and history together are capped at **max_storage_gb** (20 GB by default; 0 means no
+cap; set it with `PATCH /api/settings`). Past the cap, the oldest sightings go first, with their
+photos and alerts. Sightings on hold are never deleted by the cap or by **Keep history for**,
+though they still take up space. When the disk has less than 2 GB free, reads are still saved
+but without photos, and the log says so (at most once an hour).
 
 Nothing leaves the Mac except:
 
@@ -466,7 +504,9 @@ saves uses a temporary data folder; only `data/plates.csv` is read, by the list-
 - `platescan/audit.py`: the hash-chained audit log.
 - `platescan/vehicle.py`: the optional online make/model lookup (Auto.dev, CarsXE).
 - `platescan/server.py`: the FastAPI app, the CSRF check, and `platescan-web`.
-- `platescan/cli.py`: `platescan scan|search|export|users|web`.
+- `platescan/cli.py`: `platescan scan|search|export|users|service|web`.
+- `platescan/launchagent.py`: the LaunchAgent behind `platescan service`.
+- `platescan/models.py`: the pinned SHA-256 of each model file, checked before it loads.
 - `platescan/api/`: the API routes: `scan.py`, `events.py`, `cameras.py`, `manage.py`
   (watchlist, alerts, settings, list, data), `stream.py`, `users.py` (`/api/me`, `/api/users`),
   `auditlog.py`, and `deps.py` (shared checks and roles).

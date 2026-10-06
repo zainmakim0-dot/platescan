@@ -109,7 +109,7 @@ DEFAULT_SETTINGS: dict = {
     "purposes": ["Parking enforcement", "Access control", "Security incident investigation"],
     "require_purpose": True,
     "audit_retention_days": 730,
-    "max_storage_gb": 20,          # photos + database; 0 = no cap. Held events never count against it.
+    "max_storage_gb": 20,          # photos + database; 0 = no cap. Held events are never deleted to meet it.
 }
 # Keys earlier versions stored that mean nothing now; the v3 migration deletes them.
 RETIRED_SETTINGS = ("access_code",)
