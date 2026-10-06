@@ -134,3 +134,107 @@ def test_deliver_says_plain_words_and_never_the_address(tmp_path):
     assert w.deliver("{}") == (False, "Couldn't connect.")
     s["webhook_url"] = ""
     assert w.deliver("{}") == (False, "No webhook address is set.")
+
+
+# -- deletion and retention reach the outbox ------------------------------------------------
+
+def _queue_event(st, ob, plate="AXJL595", t=1000.0):
+    ev = st.add_event(plate=plate, display=plate, source="camera", first_seen=t, last_seen=t)
+    ob.enqueue(f"Plate new: {plate}", "camera", {"event": st.get_event(ev), "kind": "new"})
+    return ev
+
+
+def _bodies(st):
+    return [json.loads(r[0]) for r in st._q("SELECT body FROM outbox ORDER BY id")]
+
+
+def test_deleting_reads_deletes_their_queued_webhooks(tmp_path):
+    ob = outbox(tmp_path, Sender([(False, "x")] * 50), Clock())
+    st = ob.store
+    a, b, c = _queue_event(st, ob, "AAA111"), _queue_event(st, ob, "BBB222"), _queue_event(st, ob, "CCC333", t=5000.0)
+    held = _queue_event(st, ob, "AAA111")
+    st.set_hold(held, True)
+    ob.enqueue("Camera offline", "Gate", {"camera": 1})          # no event: stays
+    assert st.delete_event(b)
+    assert [x["event"]["plate"] for x in _bodies(st) if "event" in x] == ["AAA111", "CCC333", "AAA111"]
+    assert st.delete_plate("AAA111") == (1, 1)
+    assert [x["event"]["id"] for x in _bodies(st) if "event" in x] == [c, held]   # the held read stays
+    assert st.prune(before=2000.0) == 0 and st.prune(before=6000.0) == 1
+    assert [x["event"]["id"] for x in _bodies(st) if "event" in x] == [held]
+    assert any(x["title"] == "Camera offline" for x in _bodies(st))
+    assert a not in [x.get("event", {}).get("id") for x in _bodies(st)]
+
+
+def test_the_storage_cap_and_delete_all_reach_the_outbox(tmp_path):
+    ob = outbox(tmp_path, Sender(), Clock())
+    st = ob.store
+    ev = _queue_event(st, ob)
+    assert st.delete_oldest_unheld(1)[0] == 1
+    assert _bodies(st) == []
+    _queue_event(st, ob)
+    ob.enqueue("Camera offline", "Gate", {"camera": 1})
+    st.delete_all()
+    assert _bodies(st) == [] and ev
+
+
+def test_dead_rows_live_no_longer_than_retention(tmp_path):
+    clock = Clock()
+    days = {"v": 2}
+    ob = WebhookOutbox(Store(tmp_path / "o.db"), Sender([(False, "x")] * 50), clock, give_up=0,
+                       keep_dead=lambda: days["v"] * 86400.0)
+    ob.enqueue("t", "b", {"plate": "AXJL595"})
+    ob.run_once()
+    assert ob.status()["dead"] == 1
+    clock.t += 1.5 * 86400
+    ob.run_once()
+    assert ob.status()["dead"] == 1
+    clock.t += 1 * 86400                                       # past 2 days (less than the week)
+    ob.run_once()
+    assert ob.status()["dead"] == 0
+
+
+def test_alert_service_keeps_dead_rows_for_the_lesser_of_a_week_and_retention():
+    from platescan.outbox import KEEP_DEAD_S
+    svc = AlertService.__new__(AlertService)
+    for days, want in ((30, KEEP_DEAD_S), (3, 3 * 86400), (0, KEEP_DEAD_S)):
+        svc.settings = lambda d=days: {"retention_days": d}
+        assert svc._keep_dead() == want
+
+
+def test_a_new_webhook_address_clears_the_backlog(tmp_path):
+    from platescan.services import Paths, Services
+    from tests.test_api import R
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
+                 start_threads=False)
+    try:
+        s.update_settings({"webhook_url": "https://old.example/hook"})
+        s.alerts.outbox.enqueue("Plate alert", "x", {"event": {"id": 1, "plate": "AXJL595"}})
+        s.store.outbox_add("{}", 1.0, 10)
+        s.store._x("UPDATE outbox SET status='dead' WHERE id=(SELECT MAX(id) FROM outbox)")
+        s.update_settings({"retention_days": 10})                 # unrelated change: kept
+        assert s.store.outbox_status()["pending"] == 1 and s.store.outbox_status()["dead"] == 1
+        s.update_settings({"webhook_url": "https://new.example/hook"})
+        assert s.store._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
+    finally:
+        s.stop()
+
+
+def test_a_v4_outbox_gets_event_columns_from_its_bodies(tmp_path):
+    import sqlite3
+    path = tmp_path / "v4.db"
+    Store(path).close()
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.execute("DROP INDEX ob_event")
+    db.execute("ALTER TABLE outbox DROP COLUMN event_id")
+    db.execute("ALTER TABLE outbox DROP COLUMN plate")
+    db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (1, 1, ?)",
+               (json.dumps({"title": "t", "event": {"id": 7, "plate": "AXJL595"}}),))
+    db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (1, 1, ?)", (json.dumps({"title": "beat"}),))
+    db.execute("PRAGMA user_version=4")
+    db.close()
+    for _ in range(2):                                         # idempotent
+        st = Store(path)
+        assert st._q("PRAGMA user_version")[0][0] == 5
+        assert [tuple(r) for r in st._q("SELECT event_id, plate FROM outbox ORDER BY id")] == \
+            [(7, "AXJL595"), (None, None)]
+        st.close()

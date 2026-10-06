@@ -19,7 +19,7 @@ import httpx
 
 from .formats import lookalike_class
 from .normalize import clean_plate
-from .outbox import WebhookOutbox
+from .outbox import KEEP_DEAD_S, WebhookOutbox
 from .store import ALERT_NOTICE, DEFAULT_SETTINGS
 
 log = logging.getLogger("platescan")
@@ -158,8 +158,17 @@ class AlertService:
         self.settings = settings or (lambda: DEFAULT_SETTINGS)
         self.notifiers = notifiers if notifiers is not None else [MacNotifier(self.settings)]
         self.webhook = WebhookNotifier(self.settings)
-        self.webhook.outbox = self.outbox = WebhookOutbox(store, self.webhook.deliver)
+        self.webhook.outbox = self.outbox = WebhookOutbox(store, self.webhook.deliver, keep_dead=self._keep_dead)
         self._lock = threading.Lock()
+
+    def _keep_dead(self) -> float:
+        """Seconds a webhook that gave up is kept: a week, or retention_days when that is less
+        (it carries the read, which retention would have deleted by then)."""
+        try:
+            days = float(self.settings().get("retention_days", 30))
+        except (TypeError, ValueError):
+            days = 30.0
+        return KEEP_DEAD_S if days <= 0 else min(KEEP_DEAD_S, days * 86400)
 
     def _publish(self, kind: str, data: dict) -> None:
         if self.bus is not None:

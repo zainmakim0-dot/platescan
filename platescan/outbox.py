@@ -18,7 +18,7 @@ MAX_PENDING = 10_000
 FIRST_RETRY_S = 10.0
 MAX_RETRY_S = 3600.0
 GIVE_UP_S = 24 * 3600.0
-KEEP_DEAD_S = 7 * 86400.0  # dead rows stay a week, for the count in Settings
+KEEP_DEAD_S = 7 * 86400.0  # dead rows stay a week (or less: see keep_dead), for the count in Settings
 IDLE_WAIT_S = 30.0
 
 
@@ -33,8 +33,11 @@ class WebhookOutbox:
 
     def __init__(self, store, deliver: Callable[[str], tuple[bool, str]], clock: Callable[[], float] = time.time,
                  max_pending: int = MAX_PENDING, first_retry: float = FIRST_RETRY_S,
-                 max_retry: float = MAX_RETRY_S, give_up: float = GIVE_UP_S) -> None:
-        self.store, self.deliver, self.clock = store, deliver, clock
+                 max_retry: float = MAX_RETRY_S, give_up: float = GIVE_UP_S,
+                 keep_dead: Callable[[], float] = lambda: KEEP_DEAD_S) -> None:
+        """`keep_dead()` gives how long, in seconds, rows that gave up are kept: they hold the
+        whole event, so never longer than the plate history itself."""
+        self.store, self.deliver, self.clock, self.keep_dead = store, deliver, clock, keep_dead
         self.max_pending, self.first_retry, self.max_retry, self.give_up = max_pending, first_retry, max_retry, give_up
         self._last_error: str | None = store.outbox_last_error()
         self._wake = threading.Event()
@@ -44,7 +47,9 @@ class WebhookOutbox:
 
     def enqueue(self, title: str, body: str, payload: dict) -> None:
         text = json.dumps({"title": title, "body": body, **payload}, default=str)
-        dropped = self.store.outbox_add(text, self.clock(), self.max_pending)
+        event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+        event_id = event.get("id") if isinstance(event.get("id"), int) else None
+        dropped = self.store.outbox_add(text, self.clock(), self.max_pending, event_id, event.get("plate"))
         if dropped:
             log.warning("webhook queue full: dropped the %d oldest undelivered", dropped)
         self._wake.set()
@@ -77,7 +82,7 @@ class WebhookOutbox:
                         self.store.outbox_failed(row["id"], attempts,
                                                  now + backoff(attempts, self.first_retry, self.max_retry), error)
                         log.warning("webhook failed (try %d), will retry: %s", attempts, error)
-            self.store.outbox_prune_dead(self.clock() - KEEP_DEAD_S, self.max_pending)
+            self.store.outbox_prune_dead(self.clock() - min(KEEP_DEAD_S, self.keep_dead()), self.max_pending)
         return sent
 
     def status(self) -> dict:

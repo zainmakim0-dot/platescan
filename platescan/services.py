@@ -222,7 +222,12 @@ class Services:
     def update_settings(self, patch: dict) -> dict:
         patch = validate_settings(patch)
         with self._settings_lock:
+            old_url = self._settings.get("webhook_url", "")
             self._settings = self.store.update_settings(patch)
+            if self._settings.get("webhook_url", "") != old_url:
+                # Undelivered (and dead) webhooks were meant for the old address: a backlog of
+                # reads must never go to whoever the new address belongs to.
+                self.store.outbox_clear()
             return dict(self._settings)
 
     # -- registry & recognizers ---------------------------------------------------

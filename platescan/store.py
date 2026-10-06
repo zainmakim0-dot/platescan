@@ -24,7 +24,7 @@ import numpy as np
 from .formats import REGIONS, lookalike_class
 
 log = logging.getLogger("platescan")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -141,6 +141,9 @@ V2_EVENT_COLS = (("image_w", "INTEGER"), ("image_h", "INTEGER"), ("vehicle_rgb",
 # gain an outcome and who acknowledged them, when.
 V4_COLS = (("events", "hold", "INTEGER NOT NULL DEFAULT 0"), ("alerts", "outcome", "TEXT"),
            ("alerts", "acked_by", "TEXT"), ("alerts", "acked_at", "REAL"))
+# Columns schema v5 added to the outbox: the event (and plate) a queued webhook carries, so
+# deleting a read, a plate's history or old history also deletes the copies waiting to be sent.
+V5_OUTBOX_COLS = (("event_id", "INTEGER"), ("plate", "TEXT"))
 CAMERAS_V2 = """CREATE TABLE cameras_v2 (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
@@ -212,7 +215,8 @@ class Store:
         get AUTOINCREMENT ids, so a new camera never takes a deleted one's id (and its visits).
         v3: users, sessions, audit and meta tables (made by SCHEMA, since they are new); the
         shared access code that accounts replaced is deleted from settings.
-        v4: events.hold; alerts.outcome, acked_by, acked_at; the webhook outbox (made by SCHEMA)."""
+        v4: events.hold; alerts.outcome, acked_by, acked_at; the webhook outbox (made by SCHEMA).
+        v5: outbox.event_id and plate (filled in from queued bodies), indexed by event."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
@@ -238,6 +242,14 @@ class Store:
                 for table, col, kind in V4_COLS:
                     if col not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+                have = {r["name"] for r in db.execute("PRAGMA table_info(outbox)")}
+                for col, kind in V5_OUTBOX_COLS:
+                    if col not in have:
+                        db.execute(f"ALTER TABLE outbox ADD COLUMN {col} {kind}")
+                if "event_id" not in have:  # rows queued before v5: their event, from the body
+                    db.execute("UPDATE outbox SET event_id=json_extract(body, '$.event.id'), "
+                               "plate=json_extract(body, '$.event.plate') WHERE json_valid(body)")
+                db.execute("CREATE INDEX IF NOT EXISTS ob_event ON outbox(event_id)")
                 for key in RETIRED_SETTINGS:
                     db.execute("DELETE FROM settings WHERE key=?", (key,))
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -442,7 +454,7 @@ class Store:
                     (self.media_dir / r[c]).unlink(missing_ok=True)
 
     # Deleting reads and a legal hold race: a hold set while a deletion runs must win. So the
-    # hold=0 test, the event rows and their alerts go in one locked BEGIN IMMEDIATE transaction,
+    # hold=0 test, the event rows, their alerts and queued webhooks go in one locked BEGIN IMMEDIATE transaction,
     # and photos are unlinked only after it commits, only for the rows it actually deleted.
     _RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)
 
@@ -463,7 +475,10 @@ class Store:
                 ids = [r[0] for r in rows]
                 for i in range(0, len(ids), 500):
                     chunk = ids[i:i + 500]
-                    self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({','.join('?' * len(chunk))})", chunk)
+                    marks = ','.join('?' * len(chunk))
+                    self._db.execute(f"DELETE FROM alerts WHERE event_id IN ({marks})", chunk)
+                    # webhooks still waiting to carry these reads go with them
+                    self._db.execute(f"DELETE FROM outbox WHERE event_id IN ({marks})", chunk)
                 self._db.execute("COMMIT")
             except BaseException:
                 if self._db.in_transaction:
@@ -558,6 +573,7 @@ class Store:
                 self._db.execute("DELETE FROM alerts WHERE event_id NOT IN (SELECT id FROM events WHERE hold=1)")
                 self._db.execute("DELETE FROM events WHERE hold=0")
                 self._db.execute("DELETE FROM jobs")
+                self._db.execute("DELETE FROM outbox")  # queued webhooks carry the deleted reads
                 kept = self._db.execute("SELECT frame_path, crop_path FROM events").fetchall()
                 self._db.execute("COMMIT")
             except BaseException:
@@ -853,14 +869,17 @@ class Store:
     # -- webhook outbox (the delivery itself is outbox.py's) --------------------------------
     OUTBOX_DROPPED = "outbox_dropped"  # meta key: pending rows dropped over the bound, ever
 
-    def outbox_add(self, body: str, now: float, max_pending: int) -> int:
-        """Queue one webhook body; past `max_pending` pending rows the oldest go. Returns how
-        many were dropped (also added to the running count in meta)."""
+    def outbox_add(self, body: str, now: float, max_pending: int, event_id: int | None = None,
+                   plate: str | None = None) -> int:
+        """Queue one webhook body (with the event and plate it carries, if any, so deleting
+        them deletes it); past `max_pending` pending rows the oldest go. Returns how many were
+        dropped (also added to the running count in meta)."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
             try:
-                db.execute("INSERT INTO outbox (created_at, next_at, body) VALUES (?, ?, ?)", (now, now, body))
+                db.execute("INSERT INTO outbox (created_at, next_at, body, event_id, plate) VALUES (?, ?, ?, ?, ?)",
+                           (now, now, body, event_id, plate))
                 over = db.execute("SELECT COUNT(*) FROM outbox WHERE status='pending'").fetchone()[0] - max_pending
                 if over > 0:
                     db.execute("DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE status='pending' "
@@ -873,6 +892,11 @@ class Store:
                     db.execute("ROLLBACK")
                 raise
         return max(0, over)
+
+    def outbox_clear(self) -> int:
+        """Every undelivered and dead row (the webhook address changed: a backlog must never go
+        to a new party)."""
+        return self._x("DELETE FROM outbox WHERE status IN ('pending', 'dead')").rowcount
 
     def outbox_due(self, now: float, limit: int = 50) -> list[dict]:
         return [dict(r) for r in self._q("SELECT * FROM outbox WHERE status='pending' AND next_at<=? "

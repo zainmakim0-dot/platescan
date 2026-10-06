@@ -271,17 +271,18 @@ def _downgrade(path, to: int):
 
 
 @pytest.mark.parametrize("version", [3, 2])
-def test_migration_to_v4(tmp_path, version):
+def test_migration_to_v5(tmp_path, version):
     import sqlite3
     path = tmp_path / f"v{version}.db"
     ev = _downgrade(path, version)
     for _ in range(2):                                     # idempotent: the second open changes nothing
         st = Store(path)
         try:
-            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 4
+            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 5
             assert st.get_event(ev)["hold"] is False and st.get_event(ev)["alert_count"] == 1
             assert {"outcome", "acked_by", "acked_at"} <= {r["name"] for r in st._q("PRAGMA table_info(alerts)")}
             assert st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
+            assert {"event_id", "plate"} <= {r["name"] for r in st._q("PRAGMA table_info(outbox)")}
             assert "access_code" not in st.settings() and st._q("SELECT COUNT(*) FROM users")[0][0] == 0
         finally:
             st.close()
@@ -405,7 +406,7 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     db.close()
     for _ in range(2):                                     # idempotent: a second open changes nothing
         st = Store(path)
-        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 4
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 5
         assert st.get_event(4)["hold"] is False and st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
         tables = {r[0] for r in st._q("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"users", "sessions", "audit", "meta"} <= tables
@@ -420,9 +421,9 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     st.close()
 
 
-def test_a_v1_database_goes_all_the_way_to_v4(tmp_path):
+def test_a_v1_database_goes_all_the_way_to_v5(tmp_path):
     path = tmp_path / "v1.db"
     _v1_db(path)
     st = Store(path)
-    assert st._q("PRAGMA user_version")[0][0] == 4 and st.user_count() == 0
+    assert st._q("PRAGMA user_version")[0][0] == 5 and st.user_count() == 0
     st.close()
