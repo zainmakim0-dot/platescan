@@ -17,6 +17,7 @@ from starlette.datastructures import UploadFile
 
 from ..audit import record
 from ..cameras import probe_source
+from ..redact import is_masked_echo, mask_source, mask_text
 from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
 
 router = APIRouter(dependencies=[VIEWER])
@@ -54,9 +55,17 @@ def _clean_config(cfg) -> dict:
     return out
 
 
+def _shown(cam: dict | None) -> dict | None:
+    """A camera as responses show it: the source's password masked, here and in its error."""
+    if cam is None:
+        return None
+    src = cam.get("source")
+    return {**cam, "source": mask_source(src), **({"error": mask_text(cam["error"], src)} if "error" in cam else {})}
+
+
 @router.get("/api/cameras")
 def cameras(request: Request):
-    return services(request).cameras.states()
+    return [_shown(c) for c in services(request).cameras.states()]
 
 
 SOURCE_MAX = 4096  # characters in a camera source
@@ -105,7 +114,7 @@ async def add_camera(request: Request):
     config = _clean_config(body.get("config"))
     cam = await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
     record(request, "camera_add", target=f"camera {cam['id']}", detail={"name": name, "enabled": enabled})
-    return cam
+    return _shown(cam)
 
 
 @router.get("/api/cameras/{camera_id}")
@@ -113,7 +122,7 @@ def get_camera(request: Request, camera_id: int):
     s = next((c for c in services(request).cameras.states() if c["id"] == camera_id), None)
     if s is None:
         raise HTTPException(404, "No such camera.")
-    return s
+    return _shown(s)
 
 
 @router.patch("/api/cameras/{camera_id}", dependencies=[ADMIN])
@@ -126,9 +135,13 @@ async def patch_camera(request: Request, camera_id: int):
         if not fields["name"]:
             raise HTTPException(400, "A camera needs a name.")
     if "source" in body:
-        fields["source"] = _source(body)
-        if not fields["source"]:
-            raise HTTPException(400, "A camera needs a source.")
+        stored = await run_in_threadpool(svc.store.get_camera, camera_id)
+        if stored is not None and is_masked_echo(body["source"], stored["source"]):
+            pass  # the masked source came back unchanged: keep the stored one
+        else:
+            fields["source"] = _source(body)
+            if not fields["source"]:
+                raise HTTPException(400, "A camera needs a source.")
     for k in ("enabled", "loop"):
         if k in body:
             fields[k] = bool_field(body, k)
@@ -138,7 +151,7 @@ async def patch_camera(request: Request, camera_id: int):
     if cam is None:
         raise HTTPException(404, "No such camera.")
     record(request, "camera_edit", target=f"camera {camera_id}", detail=_camera_detail(fields))
-    return cam
+    return _shown(cam)
 
 
 @router.delete("/api/cameras/{camera_id}", dependencies=[ADMIN])
@@ -153,11 +166,20 @@ async def delete_camera(request: Request, camera_id: int):
 
 @router.post("/api/cameras/probe", dependencies=[ADMIN])
 async def probe(request: Request):
+    """{"source": ...}; with "camera_id", the masked source a response showed for that camera
+    tests the stored one."""
+    svc = services(request)
     body = await json_body(request)
     source = str(body.get("source", "")).strip()
     if not source:
         raise HTTPException(400, "Enter a camera index, a stream URL, or a video file path.")
-    return await run_in_threadpool(probe_source, source)
+    cid = body.get("camera_id")
+    if isinstance(cid, int) and not isinstance(cid, bool):
+        stored = await run_in_threadpool(svc.store.get_camera, cid)
+        if stored is not None and is_masked_echo(source, stored["source"]):
+            source = stored["source"]
+    out = await run_in_threadpool(probe_source, source)
+    return {**out, "error": mask_text(out.get("error"), source)}
 
 
 @router.get("/api/cameras/{camera_id}/frame.jpg")

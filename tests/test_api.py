@@ -921,7 +921,8 @@ def test_web_added_camera_keeps_a_relative_file_as_an_absolute_path(app_svc, tmp
     for typed in ("0", "rtsp://user:pw@gate/stream", "samples/missing.mp4", want, "~nosuchuser7/lot.mp4",
                   "samples/" + "x" * 300 + ".mp4"):
         r = c.patch(f"/api/cameras/{cam['id']}", json={"source": typed})
-        assert r.status_code == 200 and r.json()["source"] == typed, typed
+        assert r.status_code == 200 and s.store.get_camera(cam["id"])["source"] == typed, typed
+        assert r.json()["source"] == typed.replace(":pw@", ":•••@")  # responses never show the password
     assert c.patch(f"/api/cameras/{cam['id']}", json={"source": "./samples/lot.mp4"}).json()["source"] == want
     assert c.post("/api/cameras", json={"name": "USB", "source": 1, **off}).json()["source"] == "1"
     # a symlink stays the link (the user may repoint it), not the file it points at today

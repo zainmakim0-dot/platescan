@@ -17,6 +17,7 @@ from .. import formats, security
 from ..accounts import role_at_least
 from ..audit import record
 from ..formats import region_choices
+from ..redact import is_webhook_echo, webhook_shown
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
 from .deps import ADMIN, OPERATOR, VIEWER, bool_field, json_body, read_limited, services, str_field
@@ -168,7 +169,12 @@ def _forget_storage(svc) -> None:
 
 
 def _settings_payload(svc, admin: bool = True) -> dict:
+    """Settings as responses show them: the webhook address only to administrators, and to them
+    only as scheme://host/… with `webhook_set` (its path and query usually hold a token)."""
     shown = {k: v for k, v in svc.settings().items() if admin or k not in ADMIN_SETTINGS}
+    if admin:
+        shown["webhook_set"] = bool(shown.get("webhook_url"))
+        shown["webhook_url"] = webhook_shown(shown.get("webhook_url"))
     return {"settings": shown, "regions": region_choices(),
             "vehicle_lookup": {"provider": provider_name(svc.vehicle_lookup), "error": svc.vehicle_lookup_error},
             "storage": {**_storage_sizes(svc), "events": svc.store.search(limit=1)[1]}}
@@ -185,9 +191,12 @@ def get_settings(request: Request):
 async def patch_settings(request: Request):
     svc = services(request)
     patch = await json_body(request)
+    patch.pop("webhook_set", None)  # shown, not stored
 
     def apply():
         before = svc.settings()
+        if "webhook_url" in patch and is_webhook_echo(patch["webhook_url"], before.get("webhook_url")):
+            del patch["webhook_url"]  # the masked address came back unchanged: keep the stored one
         try:
             after = svc.update_settings(patch)
         except (ValueError, TypeError) as e:

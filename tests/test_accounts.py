@@ -292,7 +292,8 @@ def test_only_admins_see_the_webhook_address(app, svc):
     svc.update_settings({"webhook_url": "https://hooks.example/T0KEN"})
     admin = signed_in(app, "admin", client=LOCAL, base_url=LOCAL_URL)
     viewer = signed_in(app, "viewer", client=LOCAL, base_url=LOCAL_URL)
-    assert admin.get("/api/settings").json()["settings"]["webhook_url"].endswith("T0KEN")
+    shown = admin.get("/api/settings").json()["settings"]
+    assert shown["webhook_url"] == "https://hooks.example/…" and shown["webhook_set"] is True  # never the token
     assert "webhook_url" not in viewer.get("/api/settings").json()["settings"]
 
 
