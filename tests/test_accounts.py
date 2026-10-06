@@ -365,7 +365,7 @@ def test_key_actions_are_audited(app, svc):
     admin = signed_in(app, "admin", client=LOCAL, base_url=LOCAL_URL, purpose="Parking enforcement")
     svc.store.add_event(plate="AB123", display="AB-123", source="photo", first_seen=1000.0)
     eid = svc.store.search()[0][0]["id"]
-    admin.get("/api/events")                                               # browsing: not a search
+    admin.get("/api/events")                                               # browsing: logged as "browse"
     admin.get("/api/events", params={"q": "AB1"})
     admin.get("/api/events", params={"q": "AB1"})                          # the same again: debounced
     admin.get("/api/events", params={"q": "AB12"})
@@ -386,13 +386,13 @@ def test_key_actions_are_audited(app, svc):
     admin.delete("/api/data")
     got = list(reversed(rows(svc)))
     assert [r["action"] for r in got] == [
-        "search", "search", "plate_view", "event_view", "event_edit", "watchlist_add", "watchlist_change",
+        "browse", "search", "search", "plate_view", "event_view", "event_edit", "watchlist_add", "watchlist_change",
         "watchlist_delete", "alert_ack", "settings_change", "camera_add", "camera_edit", "camera_remove",
         "list_import", "webhook_test", "event_delete", "delete_all"]
-    assert [r["query"] for r in got[:2]] == ["AB1", "AB12"]
+    assert [r["query"] for r in got[1:3]] == ["AB1", "AB12"]
     assert all(r["username"] == "admin" and r["role"] == "admin" and r["purpose"] == "Parking enforcement"
                for r in got)
-    settings_row = got[9]
+    settings_row = got[10]
     assert json.loads(settings_row["detail"]) == {"keys": ["retention_days", "webhook_url"]}
     text = json.dumps([dict(r) for r in got])
     assert "S3CRET" not in text and "pw@gate" not in text and "pw2" not in text   # never a secret
@@ -465,3 +465,32 @@ def test_debounce_is_per_person_and_ends_after_ten_seconds(svc):
     assert log.write("search", "kim", query="AB", debounce=True, now=105.0)
     assert log.write("search", "sam", query="AB", debounce=True, now=100.0 + audit.DEBOUNCE_S)
     assert log.write("event_edit", "sam", query="AB", now=111.0) and log.write("event_edit", "sam", query="AB", now=111.0)
+
+
+def test_browsing_history_is_audited_once_per_page_per_ten_minutes(app, svc, monkeypatch):
+    from platescan import audit
+    now = [10_000.0]
+    monkeypatch.setattr(audit, "clock", lambda: now[0])
+    viewer = signed_in(app, "viewer", client=LOCAL, base_url=LOCAL_URL)
+    for _ in range(3):                                                     # a polling Overview
+        viewer.get("/api/events", params={"limit": 20})
+    viewer.get("/api/events", params={"limit": 20, "offset": 20})          # the next page: a new row
+    viewer.get("/api/events", params={"limit": 8, "camera_id": 3})        # a camera's recent reads
+    viewer.get("/api/events", params={"limit": 8, "camera_id": 3})
+    got = list(reversed(rows(svc, "browse")))
+    assert [json.loads(r["detail"]) for r in got] == [
+        {"offset": 0, "limit": 20, "camera_id": None}, {"offset": 20, "limit": 20, "camera_id": None},
+        {"offset": 0, "limit": 8, "camera_id": 3}]
+    assert all(r["username"] == "viewer" for r in got)
+    now[0] += 599
+    viewer.get("/api/events", params={"limit": 20})
+    assert len(rows(svc, "browse")) == 3
+    now[0] += 2                                                            # 10 minutes on: logged again
+    viewer.get("/api/events", params={"limit": 20})
+    assert len(rows(svc, "browse")) == 4
+    assert admin_label(app) == "Browsed history"
+
+
+def admin_label(app):
+    admin = signed_in(app, "admin", client=LOCAL, base_url=LOCAL_URL)
+    return admin.get("/api/audit").json()["actions"]["browse"]

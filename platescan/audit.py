@@ -28,6 +28,7 @@ ACTIONS = {
     "purpose_change": "Changed reason for access",
     "password_change": "Changed own password",
     "search": "Searched plates",
+    "browse": "Browsed history",
     "plate_view": "Viewed a plate",
     "event_view": "Viewed a read",
     "event_edit": "Corrected or noted a read",
@@ -78,24 +79,26 @@ class AuditLog:
         self._lock = threading.Lock()
 
     def write(self, action: str, username: str, role: str = "", ip: str = "", target="", query="",
-              purpose: str = "", detail=None, debounce: bool = False, now: float | None = None) -> int | None:
+              purpose: str = "", detail=None, debounce: bool | float = False, now: float | None = None) -> int | None:
         """Append one row; its id, or None when debounced. `target`, `query` and `detail` may be
-        text or anything JSON can hold (stored as canonical JSON)."""
+        text or anything JSON can hold (stored as canonical JSON). `debounce`: True for one row
+        per DEBOUNCE_S, or a number of seconds."""
         now = clock() if now is None else now
         row = {"at": float(now), "username": _text(username, 100), "role": _text(role, 20), "ip": _text(ip, 64),
                "action": action, "target": _text(target, 500), "query": _text(query, 2000),
                "purpose": _text(purpose, 300), "detail": _text(detail, 4000)}
         if debounce:
+            window = DEBOUNCE_S if debounce is True else float(debounce)
             key = (row["username"], action, row["target"], row["query"], row["detail"])
             with self._lock:
-                last = self._recent.get(key)
-                if last is not None and now - last < DEBOUNCE_S:
+                until = self._recent.get(key)  # when this key's quiet period ends
+                if until is not None and now < until:
                     return None
                 if len(self._recent) >= MAX_RECENT:
-                    self._recent = {k: t for k, t in self._recent.items() if now - t < DEBOUNCE_S}
+                    self._recent = {k: t for k, t in self._recent.items() if now < t}
                     if len(self._recent) >= MAX_RECENT:
                         self._recent.clear()
-                self._recent[key] = now
+                self._recent[key] = now + window
         return self.store.append_audit(row, row_hash)
 
     def verify(self) -> dict:
@@ -126,7 +129,7 @@ def shown(row: dict) -> dict:
     return out
 
 
-def record(request, action: str, target="", query="", detail=None, debounce: bool = False,
+def record(request, action: str, target="", query="", detail=None, debounce: bool | float = False,
            username: str | None = None, role: str | None = None) -> int | None:
     """Audit an action made through the web app by the signed-in user (request.state.user), with
     their address and reason for access. `username` names someone else, as a failed sign-in does."""

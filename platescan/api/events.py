@@ -26,6 +26,7 @@ EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "countr
 # range -> (bucket hours, buckets): the last 24 hours by hour, 7 days by quarter day, 30 by day
 RANGES = {"24h": (1, 24), "7d": (6, 28), "30d": (24, 30)}
 MAX_OFFSET = 10**9
+BROWSE_DEBOUNCE_S = 600.0  # a polling view: one "browse" row per user, view and page per 10 minutes
 
 
 def _filters(request: Request) -> dict:
@@ -56,16 +57,22 @@ def _audit_export(request: Request, kind: str, reason: str, f: dict | None, rows
 @router.get("/api/events")
 def list_events(request: Request, limit: int = 50, offset: int = 0):
     """A plate search. Searching is what the audit log is for: who looked for which plates, and
-    why. Paging through the same search (or a search box refreshing) is one row per 10 s."""
+    why. Paging through the same search (or a search box refreshing) is one row per 10 s.
+
+    Opening the history unfiltered, or a camera's own recent reads, is browsing: logged too
+    (as "browse"), or anyone could page through all history unrecorded. The Overview and Cameras
+    views poll it, so the same user, view and page is one row per BROWSE_DEBOUNCE_S; every new
+    page is a new row."""
     f = _filters(request)
-    items, total = services(request).store.search(**f, limit=min(500, max(1, limit)),
-                                                  offset=min(MAX_OFFSET, max(0, offset)))
+    limit, offset = min(500, max(1, limit)), min(MAX_OFFSET, max(0, offset))
+    items, total = services(request).store.search(**f, limit=limit, offset=offset)
     searched = _searched(f)
-    # Opening the history unfiltered, or a camera's own recent reads (the Cameras view polls
-    # them), is browsing, not looking for someone: everything else is logged.
     if f["q"] or set(searched) - {"camera_id"}:
         record(request, "search", query=f["q"], detail={"filters": searched, "results": total} if searched
                else {"results": total}, debounce=True)
+    else:  # no result count in the detail: it would change as reads arrive and defeat the debounce
+        record(request, "browse", detail={"offset": offset, "limit": limit, "camera_id": f.get("camera_id")},
+               debounce=BROWSE_DEBOUNCE_S)
     return {"items": items, "total": total}
 
 
