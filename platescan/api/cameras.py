@@ -13,15 +13,13 @@ import uuid
 import weakref
 
 from fastapi import APIRouter, HTTPException, Request
-from urllib.parse import urlsplit
-
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from ..audit import record
 from ..cameras import probe_source
-from ..redact import is_masked_echo, mask_source, mask_text
+from ..redact import UnclearUrl, is_masked_echo, mask_source, mask_text, parse_url
 from ..security import from_this_mac
 from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
 
@@ -171,20 +169,20 @@ def _forbidden_host(host: str) -> bool:
 def _check_source(request: Request, source: str) -> None:
     """Who may point a camera where, from the web (the CLI and --camera write the store
     directly). A network address: rtsp(s) or http(s) only, never a host _forbidden_host
-    refuses (link-local, 0.0.0.0, ...). Blocking (it may look the host up): run it in a thread. A file path or a device index: only from a
-    browser on this Mac, so someone on the network can't read the Mac's files or devices."""
+    refuses (link-local, 0.0.0.0, ...), read one unambiguous way (redact.parse_url). A file
+    path or a device index: only from a browser on this Mac, so someone on the network can't
+    read the Mac's files or devices. Blocking (it may look the host up): run it in a thread."""
     if "://" not in source:
         if not from_this_mac(request):
             raise HTTPException(403, LOCAL_ONLY)
         return
     try:
-        u = urlsplit(source)
-        host = u.hostname or ""
-    except ValueError:
-        raise HTTPException(400, BAD_HOST)
+        u = parse_url(source)  # the reading masking uses too; anything ambiguous is refused
+    except UnclearUrl as e:
+        raise HTTPException(400, str(e))
     if u.scheme.lower() not in URL_SCHEMES:
         raise HTTPException(400, BAD_SCHEME)
-    if not host or _forbidden_host(host):
+    if _forbidden_host(u.host):
         raise HTTPException(400, BAD_HOST)
 
 

@@ -97,3 +97,37 @@ def test_names_are_refused_by_what_they_resolve_to(app, probed, monkeypatch):
     # a name that doesn't resolve (a network not reachable yet) can still be saved
     assert c.post("/api/cameras", json={"name": "Later", "source": "rtsp://not-yet.example/live",
                                         "enabled": False}).status_code == 200
+
+
+@pytest.mark.parametrize("source,says", [
+    ("http://evil\\@169.254.169.254/", "backslashes"),
+    ("http://cam.local/a b", "spaces"),
+    ("http://cam.local/\tx", "spaces"),
+    ("rtsp://cam.local/live\r\nX: y", "spaces"),
+    ("rtsp://cam.local/\x00", "spaces"),
+    ("rtsp://a@b@169.254.169.254/", "%40"),
+    ("rtsp://user:p@ss@cam.local/", "%40"),
+    ("http://[::1]junk/", "plain host"),
+    ("http://[::1]:80x/", "plain host"),
+    ("http://cam%2elocal/", "%-encoded"),
+    ("http://169.254.169.254%00.cam.local/", "%-encoded"),
+    ("http://cam_1.local/", "plain host"),
+    ("http://cam.local:99999/", "plain host"),
+    ("http:///path", "plain host"),
+])
+def test_ambiguous_urls_are_refused_not_interpreted(app, probed, source, says):
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    r = c.post("/api/cameras", json={"name": "X", "source": source, "enabled": False})
+    assert r.status_code == 400 and says in r.json()["detail"], (source, r.json())
+    assert c.post("/api/cameras/probe", json={"source": source}).status_code == 400
+    assert probed == []
+
+
+def test_an_encoded_at_in_a_password_is_fine(app, probed):
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    src = "rtsp://user:p%40ss@cam.local:554/stream"
+    r = c.post("/api/cameras", json={"name": "Gate", "source": src, "enabled": False})
+    assert r.status_code == 200 and r.json()["source"] == "rtsp://user:•••@cam.local:554/stream"
+    assert app.state.services.store.get_camera(r.json()["id"])["source"] == src
+    for ok in ("http://192.168.1.20:8080/video", "rtsp://[fd00::7]:554/live", "https://cam.example./x?y=1"):
+        assert c.post("/api/cameras", json={"name": "C", "source": ok, "enabled": False}).status_code == 200, ok
