@@ -212,9 +212,9 @@ export function mount(root, params = {}) {
   // ---- administrator notices: things only an administrator can fix, above everything --
   // Fetched once on load (not polled); the page is rebuilt around them, so they stay put.
   const notices = h('div', { class: 'ov-notices', hidden: true });
-  const notice = { disk: null };
+  const notice = { blocked: null, disk: null };
   function renderNotices() {
-    const items = [notice.disk].filter(Boolean);
+    const items = [notice.blocked, notice.disk].filter(Boolean);
     notices.hidden = !items.length;
     notices.replaceChildren(...items);
   }
@@ -224,6 +224,14 @@ export function mount(root, params = {}) {
   }
   async function loadNotices() {
     if (!isAdmin()) return;
+    get('/api/compliance', null, opts).then(c => {
+      if (disposed || !c || !c.blocked) return;
+      const where = c.jurisdiction ? c.jurisdiction.label : 'this jurisdiction';
+      notice.blocked = noticeBox(`Cameras are off: private plate readers are not allowed in ${where}.`,
+        'Photo scans still work. An administrator can confirm legal advice that this use is allowed.',
+        h('a', { href: '/settings#s-compliance' }, 'Open Compliance settings'));
+      renderNotices();
+    }).catch(() => { /* a nicety; Settings and Cameras say the same */ });
     try {
       const r = await get('/api/settings', null, opts);
       const st = r && r.storage;
