@@ -33,6 +33,8 @@ ACTIONS = {
     "event_view": "Viewed a read",
     "event_edit": "Corrected or noted a read",
     "event_delete": "Deleted a read",
+    "hold_on": "Put a read on legal hold",
+    "hold_off": "Took a read off legal hold",
     "export": "Exported reads",
     "watchlist_add": "Added a watchlist rule",
     "watchlist_change": "Changed a watchlist rule",

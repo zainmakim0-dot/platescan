@@ -310,7 +310,7 @@ class Store:
         return self._event(rows[0] if rows else None)
 
     def _where(self, q="", lookalike=False, since=None, until=None, source=None, camera_id=None,
-               listed=None, alerts_only=False, plate=None) -> tuple[str, list]:
+               listed=None, alerts_only=False, plate=None, hold=None) -> tuple[str, list]:
         w, a = [], []
         if plate:
             w.append("plate=?"); a.append(plate)
@@ -330,11 +330,15 @@ class Store:
             w.append("record_id IS NULL")
         if alerts_only:
             w.append("EXISTS (SELECT 1 FROM alerts a WHERE a.event_id=events.id)")
+        if hold is True:
+            w.append("hold=1")
+        elif hold is False:
+            w.append("hold=0")
         return (" WHERE " + " AND ".join(w)) if w else "", a
 
     def search(self, q: str = "", lookalike: bool = False, since=None, until=None, source=None,
-               camera_id=None, listed=None, alerts_only=False, limit: int = 50, offset: int = 0):
-        where, args = self._where(q, lookalike, since, until, source, camera_id, listed, alerts_only)
+               camera_id=None, listed=None, alerts_only=False, hold=None, limit: int = 50, offset: int = 0):
+        where, args = self._where(q, lookalike, since, until, source, camera_id, listed, alerts_only, hold=hold)
         total = self._q(f"SELECT COUNT(*) FROM events{where}", args)[0][0]
         rows = self._q(f"{EVENT_SELECT}{where} ORDER BY first_seen DESC, events.id DESC LIMIT ? OFFSET ?",
                        (*args, int(limit), int(offset)))

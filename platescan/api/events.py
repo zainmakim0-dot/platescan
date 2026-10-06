@@ -17,7 +17,9 @@ from ..alerts import pattern_matches
 from ..audit import record
 from ..normalize import clean_plate
 from ..store import csv_cell
-from .deps import ADMIN, OPERATOR, VIEWER, bool_q, export_reason, json_body, services
+from ..accounts import role_at_least
+from .deps import (ADMIN, NEEDS, OPERATOR, VIEWER, bool_field, bool_q, clean_reason, current_user, export_reason,
+                   json_body, services)
 
 router = APIRouter(dependencies=[VIEWER])
 EXPORT_COLS = ["id", "plate", "display", "read", "confidence", "region", "country", "source", "camera_id",
@@ -32,7 +34,8 @@ BROWSE_DEBOUNCE_S = 600.0  # a polling view: one "browse" row per user, view and
 def _filters(request: Request) -> dict:
     q = request.query_params
     f = {"q": q.get("q", ""), "lookalike": bool(bool_q(q.get("lookalike"))), "source": q.get("source") or None,
-         "listed": bool_q(q.get("listed")), "alerts_only": bool(bool_q(q.get("alerts_only")))}
+         "listed": bool_q(q.get("listed")), "alerts_only": bool(bool_q(q.get("alerts_only"))),
+         "hold": True if bool_q(q.get("hold")) else None}
     try:
         for k in ("since", "until"):
             if q.get(k):
@@ -125,11 +128,24 @@ def get_event(request: Request, event_id: int):
 
 @router.patch("/api/events/{event_id}", dependencies=[OPERATOR])
 async def patch_event(request: Request, event_id: int):
+    """A correction or note (operator), and/or a legal hold (admin, with a reason): a held read
+    is kept by retention, the storage cap and a data-subject deletion until the hold is lifted."""
     svc = services(request)
     body = await json_body(request)
     if body.get("plate") is not None and not isinstance(body["plate"], str):
         raise HTTPException(400, "plate must be text.")
+    hold = bool_field(body, "hold") if "hold" in body else None
+    if hold is not None:
+        if not role_at_least(current_user(request).get("role"), "admin"):
+            raise HTTPException(403, NEEDS["admin"])
+        reason = clean_reason(body.get("reason"), "putting this read on hold" if hold else "lifting this hold")
     before = await run_in_threadpool(svc.store.get_event, event_id)
+    if before is None:
+        raise HTTPException(404, "No such event.")
+    if hold is not None and hold != before["hold"]:
+        await run_in_threadpool(svc.store.set_hold, event_id, hold)
+        record(request, "hold_on" if hold else "hold_off", target=f"event {event_id}", query=before["plate"],
+               detail={"reason": reason})
     out = await run_in_threadpool(_patch_event, svc, event_id, body)
     changed = {}
     if out["plate"] != before["plate"]:

@@ -52,12 +52,22 @@ def require(role: str):
 VIEWER, OPERATOR, ADMIN = (Depends(require(r)) for r in ("viewer", "operator", "admin"))
 
 
+def clean_reason(v, doing: str = "doing this") -> str:
+    """A reason for the audit log: text of 1 to MAX_REASON characters, whitespace collapsed;
+    400 otherwise, saying what it is for."""
+    reason = " ".join(v.split()) if isinstance(v, str) else ""
+    if not reason or len(reason) > MAX_REASON:
+        raise HTTPException(400, f"Say why you are {doing}, in up to {MAX_REASON} characters.")
+    return reason
+
+
 def export_reason(request: Request) -> str:
     """The `reason` query parameter every export must give (it goes in the audit log)."""
-    reason = " ".join((request.query_params.get("reason") or "").split())
-    if not reason or len(reason) > MAX_REASON:
-        raise HTTPException(400, f"Say why you are exporting this, in up to {MAX_REASON} characters.")
-    return reason
+    return clean_reason(request.query_params.get("reason") or "", "exporting this")
+
+
+def query_reason(request: Request, doing: str) -> str:
+    return clean_reason(request.query_params.get("reason") or "", doing)
 
 
 async def read_limited(upload: UploadFile, limit: int) -> bytes:
