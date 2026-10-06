@@ -842,3 +842,35 @@ def test_a_frame_that_keeps_failing_backs_off_and_logs_its_traceback_once(names_
     assert len(failed) == 6 and failed[0].exc_info and not any(r.exc_info for r in failed[1:])
     assert [r.getMessage() for r in failed[1:3]] == ["frame failed on Gate (2 in a row): model exploded",
                                                     "frame failed on Gate (3 in a row): model exploded"]
+
+
+def test_open_problem_never_follows_a_redirect():
+    import http.server
+    import threading
+
+    from platescan import watcher
+
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path == "/cam":
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/cam"
+        assert watcher.open_problem(url, checked=True) == watcher.REDIRECTED
+        assert hits == ["/cam"]                                     # /elsewhere never requested
+    finally:
+        srv.shutdown()

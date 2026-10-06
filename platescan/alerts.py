@@ -7,6 +7,7 @@ unsure of), because a missed stolen car costs more than a second look at a near-
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import json
 import logging
 import re
@@ -17,6 +18,7 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 
+from . import camhosts
 from .formats import lookalike_class
 from .normalize import clean_plate
 from .outbox import KEEP_DEAD_S, WebhookOutbox
@@ -68,11 +70,62 @@ def _redact(text: str, url: str) -> str:
 
 
 def valid_webhook(url: str) -> bool:
+    """An http(s) address whose host, as written, is allowed (no DNS lookup: this runs per alert).
+
+    Loopback and LAN hosts are allowed on purpose: a home-automation or alarm server on this Mac
+    or the local network is a normal webhook target. What isn't: link-local (169.254.169.254 is
+    the cloud metadata service), unspecified (0.0.0.0), multicast and reserved addresses, the same
+    rule as camera hosts (camhosts). Names are checked against what they resolve to by
+    webhook_host_problem, when saving and before every delivery."""
     try:
         u = urlparse(url or "")
+        host = u.hostname
     except ValueError:
         return False
-    return u.scheme in ("http", "https") and bool(u.netloc)
+    if u.scheme not in ("http", "https") or not u.netloc or not host:
+        return False
+    bare = host.split("%")[0]
+    try:
+        return not _forbidden_ip(bare)
+    except ValueError:
+        pass
+    # 2852039166, 0xA9FEA9FE...: numbers the socket libraries read as an address
+    return not (camhosts._NUMERIC_HOST.fullmatch(bare) and any(ch.isdigit() for ch in bare))
+
+
+def _forbidden_ip(text: str) -> bool:
+    """ValueError when `text` is not an address. Loopback is allowed ([::1] counts as reserved)."""
+    ip = ipaddress.ip_address(text.split("%")[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_loopback and camhosts._bad_address(ip)
+
+
+def webhook_host_problem(url: str) -> bool:
+    """True when the webhook's host is, or resolves to, a forbidden address (valid_webhook's
+    rule). A name that doesn't resolve is not a problem here: delivery then fails as "Couldn't
+    connect". Limit: httpx resolves the name again itself, so a DNS answer that changes in that
+    moment (rebinding) is not caught; redirects are never followed (httpx's default, kept)."""
+    try:
+        host = urlparse(url or "").hostname
+    except ValueError:
+        return True
+    if not host:
+        return True
+    if not valid_webhook(url):
+        return True
+    try:
+        ipaddress.ip_address(host.split("%")[0])
+        return False  # a literal address, already checked
+    except ValueError:
+        pass
+    for a in camhosts.resolve(host) or []:
+        try:
+            if _forbidden_ip(a):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 _CONTROL = re.compile(r"[\x00-\x1f]")
@@ -111,7 +164,7 @@ class WebhookNotifier:
 
     def send_sync(self, title: str, body: str, payload: dict) -> tuple[bool, str]:
         url = self.settings().get("webhook_url", "")
-        if not valid_webhook(url):
+        if not valid_webhook(url) or webhook_host_problem(url):
             return False, "webhook URL must start with http:// or https://"
         try:
             r = self._client.post(url, content=json.dumps({"title": title, "body": body, **payload}, default=str),
@@ -130,6 +183,8 @@ class WebhookNotifier:
             return False, "No webhook address is set."
         if not valid_webhook(url):
             return False, "The webhook address must start with http:// or https://."
+        if webhook_host_problem(url):
+            return False, "Couldn't connect."  # the same words as any failure: nothing about the network
         try:
             r = self._client.post(url, content=content, headers={"Content-Type": "application/json"})
         except httpx.TimeoutException:

@@ -15,6 +15,7 @@ import logging
 import math
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
@@ -48,6 +49,17 @@ WEB_PAGE = ("That address is a web page, not a video stream. Use the camera's st
             "it often ends in /video or .mjpg, or starts with rtsp://.")
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib then raises HTTPError with the 3xx code: open_problem reports it
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_RefuseRedirects)
+REDIRECTED = "the camera redirected elsewhere"
+# Limit: OpenCV's FFmpeg backend opens http(s) streams itself and follows redirects; OpenCV
+# offers no way to turn that off. connect_problem checks the host before every open.
+
+
 def open_problem(source: str, timeout: float = 2.0, checked: bool = False) -> str:
     """Why a camera source didn't open, in words: an http(s) address that answers with a web
     page gets WEB_PAGE (people paste the page they watch the camera on), anything else the plain
@@ -58,9 +70,15 @@ def open_problem(source: str, timeout: float = 2.0, checked: bool = False) -> st
     if isinstance(source, str) and source.lower().startswith(("http://", "https://")):
         try:
             req = urllib.request.Request(source, headers={"Accept": "*/*", "User-Agent": "platescan"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _NO_REDIRECTS.open(req, timeout=timeout) as r:
+                if 300 <= r.status < 400:
+                    # never followed: the checked host could send us anywhere (a metadata service)
+                    return REDIRECTED
                 if "text/html" in r.headers.get("Content-Type", "").lower():
                     return WEB_PAGE
+        except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400:
+                return REDIRECTED
         except Exception:  # unreachable, refused, bad certificate...: the plain message says enough
             pass
     return f"cannot open {mask_source(source)!r}"

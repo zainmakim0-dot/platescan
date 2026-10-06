@@ -283,3 +283,42 @@ def test_a_row_queued_just_before_the_address_changes_is_not_sent_to_the_new_one
     s["webhook_url"] = "https://new.example/hook"                # no clear ran at all
     svc.outbox.run_once()
     assert posted == [] and svc.outbox.status()["pending"] == 0
+
+
+# -- where a webhook may point ------------------------------------------------------------
+
+def test_webhook_addresses_follow_the_camera_host_rules():
+    from platescan.alerts import valid_webhook
+    for ok in ("https://hooks.example/x", "http://127.0.0.1:8123/api/webhook/x", "http://192.168.1.20/hook",
+               "http://[::1]:9000/h", "http://homeassistant.local/x"):
+        assert valid_webhook(ok), ok
+    for bad in ("http://169.254.169.254/latest/meta-data", "http://0.0.0.0/x", "http://[fe80::1]/x",
+                "http://224.0.0.1/x", "http://2852039166/x", "http://0xA9FEA9FE/x", "ftp://hooks.example/x",
+                "http://[::ffff:169.254.169.254]/x"):
+        assert not valid_webhook(bad), bad
+
+
+def test_a_webhook_name_resolving_to_link_local_is_refused_and_never_posted(tmp_path, monkeypatch):
+    import socket
+
+    import pytest
+
+    from platescan.services import validate_settings
+    monkeypatch.setattr("platescan.camhosts.getaddrinfo",
+                        lambda host, *a, **kw: [(socket.AF_INET, 0, 0, "", ("169.254.169.254", 0))]
+                        if host == "metadata.evil" else [(socket.AF_INET, 0, 0, "", ("10.0.0.5", 0))])
+    with pytest.raises(ValueError, match="isn't allowed"):
+        validate_settings({"webhook_url": "http://metadata.evil/latest"})
+    with pytest.raises(ValueError):
+        validate_settings({"webhook_url": "http://169.254.169.254/latest"})
+    assert validate_settings({"webhook_url": "http://alarm.lan/hook"})          # LAN: fine
+    # stored anyway (by the CLI, or the name changed what it resolves to): never posted
+    st = Store(tmp_path / "a.db")
+    s = dict(DEFAULT_SETTINGS, webhook_url="http://metadata.evil/latest")
+    w = WebhookNotifier(lambda: s)
+    calls = []
+    w._client = httpx.Client(transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(200)))
+    assert w.deliver("{}") == (False, "Couldn't connect.") and calls == []
+    s["webhook_url"] = "http://alarm.lan/hook"
+    assert w.deliver("{}")[0] is True and len(calls) == 1
+    st.close()

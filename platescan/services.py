@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .accounts import Accounts
-from .alerts import AlertService, MacNotifier, valid_webhook
+from .alerts import AlertService, MacNotifier, valid_webhook, webhook_host_problem
 from .audit import AuditLog
 from .bus import Bus
 from .cameras import CameraManager, LiveSessions
@@ -121,7 +121,10 @@ def validate_settings(patch: dict) -> dict:
     if "webhook_url" in p:
         wu = p["webhook_url"]
         if not isinstance(wu, str) or (wu and not valid_webhook(wu)):
-            raise ValueError("The webhook address must start with http:// or https://.")
+            raise ValueError("The webhook address must start with http:// or https:// and can't be a "
+                             "link-local, multicast or unspecified address.")
+        if wu and webhook_host_problem(wu):
+            raise ValueError("This webhook address isn't allowed.")
     if "webhook_events" in p and p["webhook_events"] not in ("alerts", "all"):
         raise ValueError("Send the webhook only alerts or every read.")
     if "access_code" in p:  # retired in schema v3: accounts replaced the shared code
