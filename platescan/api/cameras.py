@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import shutil
@@ -11,6 +12,8 @@ import uuid
 import weakref
 
 from fastapi import APIRouter, HTTPException, Request
+from urllib.parse import urlsplit
+
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from starlette.datastructures import UploadFile
@@ -18,6 +21,7 @@ from starlette.datastructures import UploadFile
 from ..audit import record
 from ..cameras import probe_source
 from ..redact import is_masked_echo, mask_source, mask_text
+from ..security import from_this_mac
 from .deps import ADMIN, MAX_VIDEO, OPERATOR, VIEWER, bool_field, json_body, services, str_field
 
 router = APIRouter(dependencies=[VIEWER])
@@ -97,6 +101,44 @@ def _stored(source):
         return source
 
 
+URL_SCHEMES = ("rtsp", "rtsps", "http", "https")
+BAD_SCHEME = "A camera address must start with rtsp://, rtsps://, http:// or https://."
+BAD_HOST = "That camera address can't be used: it needs a host, and not 0.0.0.0 or a link-local address."
+LOCAL_ONLY = ("A video file or a USB camera can only be set from a browser on the Mac running platescan. "
+              "From here, use the camera's network address (rtsp:// or http://).")
+GENERIC_OPEN_ERROR = "couldn't open that camera"
+
+
+def _forbidden_ip(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host.split("%")[0])  # an IPv6 zone (fe80::1%en0) is link-local anyway
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_link_local or ip.is_unspecified
+
+
+def _check_source(request: Request, source: str) -> None:
+    """Who may point a camera where, from the web (the CLI and --camera write the store
+    directly). A network address: rtsp(s) or http(s) only, never a link-local host (cloud
+    metadata services live there) or 0.0.0.0. A file path or a device index: only from a
+    browser on this Mac, so someone on the network can't read the Mac's files or devices."""
+    if "://" not in source:
+        if not from_this_mac(request):
+            raise HTTPException(403, LOCAL_ONLY)
+        return
+    try:
+        u = urlsplit(source)
+        host = u.hostname or ""
+    except ValueError:
+        raise HTTPException(400, BAD_HOST)
+    if u.scheme.lower() not in URL_SCHEMES:
+        raise HTTPException(400, BAD_SCHEME)
+    if not host or _forbidden_ip(host):
+        raise HTTPException(400, BAD_HOST)
+
+
 def _camera_detail(fields: dict) -> dict:
     """What a camera change records: every field but the source's value, which can hold a
     password (rtsp://user:pass@...); only that it changed."""
@@ -110,6 +152,7 @@ async def add_camera(request: Request):
     name, source = str_field(body, "name", "", max_len=60), _source(body, "")
     if not name or not source:
         raise HTTPException(400, "A camera needs a name and a source.")
+    _check_source(request, source)
     loop, enabled = bool_field(body, "loop", False), bool_field(body, "enabled", True)
     config = _clean_config(body.get("config"))
     cam = await run_in_threadpool(svc.cameras.add, name, source, loop, enabled, config)
@@ -136,12 +179,14 @@ async def patch_camera(request: Request, camera_id: int):
             raise HTTPException(400, "A camera needs a name.")
     if "source" in body:
         stored = await run_in_threadpool(svc.store.get_camera, camera_id)
-        if stored is not None and is_masked_echo(body["source"], stored["source"]):
-            pass  # the masked source came back unchanged: keep the stored one
+        sent = body["source"]
+        if stored is not None and (is_masked_echo(sent, stored["source"]) or sent == stored["source"]):
+            pass  # what a response showed came back unchanged: keep the stored source
         else:
             fields["source"] = _source(body)
             if not fields["source"]:
                 raise HTTPException(400, "A camera needs a source.")
+            _check_source(request, fields["source"])
     for k in ("enabled", "loop"):
         if k in body:
             fields[k] = bool_field(body, k)
@@ -174,11 +219,17 @@ async def probe(request: Request):
     if not source:
         raise HTTPException(400, "Enter a camera index, a stream URL, or a video file path.")
     cid = body.get("camera_id")
+    stored = None
     if isinstance(cid, int) and not isinstance(cid, bool):
         stored = await run_in_threadpool(svc.store.get_camera, cid)
-        if stored is not None and is_masked_echo(source, stored["source"]):
-            source = stored["source"]
+    if stored is not None and (is_masked_echo(source, stored["source"]) or source == stored["source"]):
+        source = stored["source"]  # testing a camera already set up
+    else:
+        _check_source(request, source)
     out = await run_in_threadpool(probe_source, source)
+    if out.get("error") and not from_this_mac(request):
+        # from elsewhere, one plain message: the detail could tell whether a path exists here
+        return {**out, "error": GENERIC_OPEN_ERROR}
     return {**out, "error": mask_text(out.get("error"), source)}
 
 

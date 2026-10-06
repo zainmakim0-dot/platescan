@@ -7,7 +7,7 @@ from platescan.server import create_app
 from platescan.services import Paths, Services
 
 from .conftest import signed_in
-from .test_api import LOCAL, R
+from .test_api import LOCAL, THIS_MAC, R
 
 SECRET = "rtsp://admin:s3cret@10.0.0.7:554/live/ch1"
 MASKED = "rtsp://admin:•••@10.0.0.7:554/live/ch1"
@@ -23,7 +23,7 @@ def svc(tmp_path):
 
 @pytest.fixture
 def admin(svc, tmp_path):
-    with signed_in(create_app(svc, static_dir=tmp_path / "nostatic"), base_url=LOCAL) as c:
+    with signed_in(create_app(svc, static_dir=tmp_path / "nostatic"), base_url=LOCAL, client=THIS_MAC) as c:
         yield c
 
 

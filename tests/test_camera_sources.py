@@ -1,0 +1,70 @@
+"""Where a camera may point, set from the web (spec §6)."""
+import pytest
+
+from platescan.api import cameras as camapi
+from platescan.server import create_app
+from platescan.services import Paths, Services
+
+from .conftest import signed_in
+from .test_api import LOCAL, THIS_MAC, R
+
+ELSEWHERE = ("192.168.1.20", 50000)  # a browser on another device
+
+
+@pytest.fixture
+def app(tmp_path):
+    s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
+                 start_threads=False)
+    yield create_app(s, static_dir=tmp_path / "nostatic")
+    s.stop()
+
+
+@pytest.fixture
+def probed(monkeypatch):
+    calls = []
+
+    def fake(source):
+        calls.append(source)
+        return {"ok": False, "width": 0, "height": 0, "error": f"cannot open {source!r}"}
+
+    monkeypatch.setattr(camapi, "probe_source", fake)
+    return calls
+
+
+@pytest.mark.parametrize("source", ["ftp://cam/x", "file:///etc/passwd", "rtsp:///nohost",
+                                    "http://169.254.169.254/latest/meta-data", "rtsp://[fe80::1]/live",
+                                    "http://0.0.0.0:8080/", "http://[::ffff:169.254.169.254]/"])
+def test_bad_addresses_are_refused_everywhere(app, probed, source):
+    c = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    assert c.post("/api/cameras", json={"name": "X", "source": source, "enabled": False}).status_code == 400
+    cid = app.state.services.store.add_camera("Gate", "rtsp://cam.local/live", enabled=False)
+    assert c.patch(f"/api/cameras/{cid}", json={"source": source}).status_code == 400
+    assert c.post("/api/cameras/probe", json={"source": source}).status_code == 400
+    assert probed == []
+
+
+def test_files_and_devices_only_from_this_mac(app, probed, tmp_path):
+    video = tmp_path / "lot.mp4"
+    video.write_bytes(b"x")
+    there = signed_in(app, base_url=LOCAL, client=ELSEWHERE)
+    here = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    for source in (str(video), "0", "/etc/passwd"):
+        r = there.post("/api/cameras", json={"name": "X", "source": source, "enabled": False})
+        assert r.status_code == 403 and "Mac running platescan" in r.json()["detail"]
+        assert there.post("/api/cameras/probe", json={"source": source}).status_code == 403
+    cam = here.post("/api/cameras", json={"name": "Lot", "source": str(video), "enabled": False}).json()
+    assert cam["source"] == str(video)
+    assert there.patch(f"/api/cameras/{cam['id']}", json={"source": "1"}).status_code == 403
+    # a remote edit that leaves the stored file as it is, is fine
+    assert there.patch(f"/api/cameras/{cam['id']}", json={"source": str(video), "name": "Lot 2"}).status_code == 200
+    # network addresses are fine from anywhere
+    assert there.post("/api/cameras", json={"name": "Gate", "source": "rtsp://cam.local/live",
+                                            "enabled": False}).status_code == 200
+
+
+def test_probe_errors_are_generic_from_elsewhere(app, probed):
+    there = signed_in(app, base_url=LOCAL, client=ELSEWHERE)
+    here = signed_in(app, base_url=LOCAL, client=THIS_MAC)
+    assert there.post("/api/cameras/probe", json={"source": "rtsp://cam.local/x"}).json()["error"] == \
+        "couldn't open that camera"
+    assert "cam.local" in here.post("/api/cameras/probe", json={"source": "rtsp://cam.local/x"}).json()["error"]

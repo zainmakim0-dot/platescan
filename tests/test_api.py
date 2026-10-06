@@ -20,6 +20,7 @@ from .conftest import signed_in
 # A browser on this Mac addresses the app by a loopback name; TestClient's default Host is
 # refused like any other name (the DNS-rebinding guard, see tests/test_security.py).
 LOCAL = "http://localhost"
+THIS_MAC = ("127.0.0.1", 50000)  # a loopback peer: a browser tab on this Mac (files and USB cameras allowed)
 
 
 class R:
@@ -44,7 +45,7 @@ def app_svc(tmp_path):
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                  start_threads=False)
     app = create_app(s, static_dir=static)
-    with signed_in(app, base_url=LOCAL) as c:
+    with signed_in(app, base_url=LOCAL, client=THIS_MAC) as c:
         yield c, s
     s.stop()
 
