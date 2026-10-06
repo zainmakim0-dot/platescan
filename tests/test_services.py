@@ -140,8 +140,8 @@ def test_start_stop_idempotent(tmp_path):
     s = Services(Paths(tmp_path), photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[],
                 start_threads=True)
     s.start()
-    s.start()  # must not spawn a second pair of loop threads
-    assert len(s._threads) == 2
+    s.start()  # must not spawn a second set of loop threads
+    assert len(s._threads) == 3  # janitor, live sessions, camera health
     s.stop()
     s.stop()  # must not raise
 

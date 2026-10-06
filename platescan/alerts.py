@@ -218,6 +218,17 @@ class AlertService:
                     log.exception("notifier %s failed", type(n).__name__)
         return created
 
+    def system(self, kind: str, title: str, body: str, payload: dict) -> None:
+        """A system event (a camera offline or back online): the app's live stream, the Mac
+        notifiers and the webhook outbox, like an alert, but nothing is stored as an alert."""
+        self._publish(kind.replace("_", "."), {"title": title, "body": body, **payload})
+        for n in [*self.notifiers, self.webhook]:
+            try:
+                if n.enabled():
+                    n.send(title, body, payload)
+            except Exception:
+                log.exception("notifier %s failed", type(n).__name__)
+
     def event(self, event: dict, kind: str) -> None:
         self._publish(f"event.{kind}", {"event": event})
         try:

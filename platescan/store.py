@@ -120,6 +120,7 @@ DEFAULT_SETTINGS: dict = {
     "sharing_statement": "",
     "signage_confirmed": False,
     "blocked_override": False,     # an administrator attests to legal advice that use is lawful here
+    "heartbeat_minutes": 0,        # post {"type": "heartbeat"} to the webhook this often; 0 = off
 }
 ALERT_NOTICE = "Unverified machine read — compare the photo with the plate before acting."  # = alerts.NOTICE
 # Keys earlier versions stored that mean nothing now; the v3 migration deletes them.

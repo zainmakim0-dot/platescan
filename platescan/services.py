@@ -17,6 +17,7 @@ from .audit import AuditLog
 from .bus import Bus
 from .cameras import CameraManager, LiveSessions
 from .formats import REGIONS
+from .health import CHECK_EVERY_S as HEALTH_EVERY_S, CameraHealth
 from .pipeline import Recognizer
 from .registry import CsvRegistry
 from .storage import FREE_FLOOR_BYTES, GB, DiskGuard, enforce_cap
@@ -157,6 +158,11 @@ def validate_settings(patch: dict) -> dict:
         from .compliance import JURISDICTIONS
         if p["jurisdiction"] not in ("", *JURISDICTIONS):
             raise ValueError("Choose where the cameras are from the list.")
+    if "heartbeat_minutes" in p:
+        v = p["heartbeat_minutes"]
+        if not _is_intlike(v) or not (0 <= int(v) <= 1440):
+            raise ValueError("Send a heartbeat every 1 to 1440 minutes, or 0 for never.")
+        p["heartbeat_minutes"] = int(v)
     for k, label in BOOL_KEYS.items():
         if k in p and not isinstance(p[k], bool):
             raise ValueError(f"{label} must be on or off.")
@@ -195,6 +201,7 @@ class Services:
         self._registry_lock = threading.Lock()
         self.cameras = CameraManager(self.store, self.make_frame_recognizer, self.alerts, self.settings)
         self.live = LiveSessions(self.make_frame_recognizer, self.store, self.alerts, self.settings)
+        self.health = CameraHealth(self.cameras, self.alerts, self.settings)
         self.jobs = VideoJobs(self.store, self.make_frame_recognizer, self.alerts, self.settings, self.paths.uploads)
         self.vehicle_lookup = None
         # Why vehicle lookups stopped (the provider refused the key or plan), for Settings.
@@ -270,7 +277,8 @@ class Services:
                 self.vehicles.warm()  # its first run downloads 115 MB: now, in the background
             self.cameras.start_all()
             self.alerts.outbox.start()
-            for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire)):
+            for every, fn in ((3600.0, self.janitor_once), (30.0, self.live.expire),
+                              (HEALTH_EVERY_S, self.health.check)):
                 t = threading.Thread(target=self._loop, args=(every, fn), daemon=True)
                 t.start()
                 self._threads.append(t)
