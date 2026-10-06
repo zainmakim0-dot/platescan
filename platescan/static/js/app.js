@@ -7,7 +7,7 @@ import {
   plateHref, readChip, sentence, timeAgo, toast, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
-import { changePassword, loadMe } from './session.js';
+import { accountPanel, avatar, changePassword, loadMe, onMe, openAccount } from './session.js';
 
 const $ = sel => document.querySelector(sel);
 const viewEl = $('#view');
@@ -729,6 +729,25 @@ sheetEl.addEventListener('click', e => {
   if (e.target === sheetEl || (e.target instanceof Element && e.target.closest('[data-close]'))) closeSheet();
 });
 matchMedia('(min-width: 900px)').addEventListener('change', e => { if (e.matches) closeSheet(); });
+
+// ---- account (sidebar footer, phone More sheet) ---------------------------------------
+
+const accountBtn = $('#account-btn');
+const sheetAccount = $('#sheet-account');
+accountBtn.addEventListener('click', openAccount);
+
+function renderAccount(me) {
+  accountBtn.hidden = !me;
+  sheetAccount.hidden = !me;
+  if (!me) return;
+  const role = me.role_name || me.role;
+  accountBtn.setAttribute('aria-label', `Account: ${me.username}, ${role}`);
+  accountBtn.replaceChildren(avatar(me),
+    h('span', { class: 'account-name' }, h('strong', null, me.username), h('span', null, role)),
+    icon('chevron-right'));
+  sheetAccount.replaceChildren(accountPanel({ before: fn => { closeSheet(); fn(); } }));
+}
+onMe(renderAccount);
 
 // ---- start ---------------------------------------------------------------------------
 

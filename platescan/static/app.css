@@ -587,6 +587,91 @@ body {
 .sheet-nav a[aria-current="page"] { background: var(--selected); font-weight: 500; }
 .sheet-nav a:focus-visible { outline-offset: -2px; }
 .sheet .conn { padding: 0 4px; }
+
+/* ---- the account: the sidebar's footer button, its dialog, the More sheet's section ----
+   A Contacts-style monogram, the name over the role, then a grouped list: the reason for
+   access with Change, Change password, Sign out (in red, as a destructive row). */
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #A1A1A6, #6E6E73);
+  color: #fff;
+  font: 600 13px/1 var(--font);
+  letter-spacing: 0;
+}
+.avatar.lg { width: 44px; height: 44px; font-size: 19px; }
+.account-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.account-btn:hover { background: var(--fill); border-radius: var(--r-sm); }
+.account-btn:focus-visible { outline-offset: -2px; border-radius: var(--r-sm); }
+.account-btn > .icon { width: 16px; height: 16px; margin-left: auto; color: var(--text-2); }
+.account-name { display: grid; min-width: 0; line-height: 1.25; }
+.account-name strong { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.account-name span { color: var(--text-2); font-size: 12px; letter-spacing: 0; }
+.account-panel { display: grid; gap: 14px; }
+.account-id { display: flex; align-items: center; gap: 12px; padding: 0 4px; }
+.account-id .account-name strong { font-size: 17px; font-weight: 600; }
+.account-id .account-name span { font-size: 13px; }
+.account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--elevated-2);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.account-list li { position: relative; }
+.account-list li + li::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; left: 16px;
+  border-top: 1px solid var(--hairline);
+}
+.account-reason { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 8px 6px 16px; }
+.account-reason > div { display: grid; flex: 1; min-width: 0; }
+.account-label { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+.account-value { overflow-wrap: anywhere; }
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.account-row .icon { width: 20px; height: 20px; }
+.account-row:hover { background: var(--fill); }
+.account-row:focus-visible { outline-offset: -2px; }
+.account-row.danger { color: var(--red-text); }
+.dialog.account-dialog { width: min(440px, calc(100vw - 32px)); }
+#sheet-account .account-panel { padding-top: 4px; }
+
 .alert-banner dl.pairs dt, .alert-more { color: var(--text-2); }
 
 /* ---- the plate chip ----

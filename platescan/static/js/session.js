@@ -3,7 +3,7 @@
 // access, sign out. The server enforces every role; the app uses these only so it never
 // offers an action that would be refused.
 import { get, markSignedIn, onMustChange, send, signOut } from './api.js';
-import { dialog, h, toast, uid } from './ui.js';
+import { dialog, h, icon, toast, uid } from './ui.js';
 
 const RANK = { viewer: 0, operator: 1, admin: 2 };
 export const MIN_PASSWORD = 12;
@@ -158,5 +158,45 @@ export function changePurpose() {
         },
       },
     ],
+  });
+}
+
+// ---- the account panel (sidebar dialog, phone More sheet) ----------------------------
+
+/** A round badge with the first letter of the username. */
+export function avatar(me, size = '') {
+  const name = String((me && me.username) || '?').trim();
+  return h('span', { class: ['avatar', size], 'aria-hidden': 'true' }, name.charAt(0).toUpperCase() || '?');
+}
+
+/** Who is signed in, the reason for access with Change, Change password and Sign out.
+ *  `before(fn)` runs first on every action, so the panel's dialog or sheet can close. */
+export function accountPanel({ before = fn => fn() } = {}) {
+  const me = session.me;
+  if (!me) return null;
+  const reasonId = uid('reason');
+  const action = (name, label, fn, cls) => h('li', null,
+    h('button', { type: 'button', class: ['account-row', cls], onClick: () => before(fn) }, icon(name), h('span', null, label)));
+  return h('div', { class: 'account-panel' },
+    h('div', { class: 'account-id' }, avatar(me, 'lg'),
+      h('div', { class: 'account-name' }, h('strong', null, me.username), h('span', null, me.role_name || me.role))),
+    h('ul', { class: 'account-list' },
+      h('li', { class: 'account-reason' },
+        h('div', null,
+          h('span', { class: 'account-label', id: reasonId }, 'Reason for access'),
+          h('span', { class: 'account-value' }, me.purpose || 'None given')),
+        h('button', { type: 'button', class: 'btn sm plain', 'aria-describedby': reasonId, onClick: () => before(changePurpose) }, 'Change')),
+      action('key', 'Change password', () => changePassword()),
+      action('sign-out', 'Sign out', signOut, 'danger')));
+}
+
+/** The Account dialog, from the sidebar's account button. */
+export function openAccount() {
+  if (!session.me) return;
+  let d = null;
+  d = dialog({
+    title: 'Account',
+    className: 'account-dialog',
+    body: accountPanel({ before: fn => { d.close(); fn(); } }),
   });
 }
