@@ -162,9 +162,14 @@ BLOCKED_MESSAGE = ("Cameras are off: private plate readers are not allowed in {l
                    "Settings.")
 
 
-def blocked_message(settings: dict) -> str:
+BLOCKED_VIDEO_MESSAGE = ("Video files can't be read: private plate readers are not allowed in {label}, and "
+                         "recorded footage is camera footage. Photo scans still work. An administrator who has "
+                         "legal advice that this use is lawful can turn on the override in Settings.")
+
+
+def blocked_message(settings: dict, video: bool = False) -> str:
     r = JURISDICTIONS.get(settings.get("jurisdiction") or "") or {"label": "your jurisdiction"}
-    return BLOCKED_MESSAGE.format(label=r["label"])
+    return (BLOCKED_VIDEO_MESSAGE if video else BLOCKED_MESSAGE).format(label=r["label"])
 
 
 def privacy_missing(settings: dict) -> list[str]:

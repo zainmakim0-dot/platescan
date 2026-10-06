@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import time
 
-from fastapi import APIRouter, File, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
+
+from ..compliance import blocked_message, is_blocked
 
 from .deps import MAX_IMAGE, OPERATOR, decode_image, read_limited, services
 
@@ -59,5 +61,11 @@ async def scan_compat(request: Request, image: UploadFile = File(...)):
 @router.post("/api/live/{session}")
 async def live(request: Request, session: str, image: UploadFile = File(...)):
     svc = services(request)
+    # The browser/phone live camera is a camera watching a scene, like the cameras page's, so a
+    # jurisdiction that bans private plate readers stops it too (same 409 and message). Photo
+    # scans above stay allowed: someone choosing to read one plate in a picture is not a reader.
+    settings = svc.settings()
+    if is_blocked(settings):
+        raise HTTPException(409, blocked_message(settings))
     data = await read_limited(image, MAX_IMAGE)
     return await run_in_threadpool(lambda: svc.live.frame(session[:64], decode_image(data)))

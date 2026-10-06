@@ -79,3 +79,19 @@ def test_the_override_needs_a_reason_and_is_audited(svc):
                                               "blocked_override_reason": "Advice withdrawn"}).status_code == 200
     assert svc.cameras.watcher(cam) is None
     assert svc.store.audit_rows(limit=5, action="override_off")[1] == 1
+
+
+def test_live_camera_and_video_uploads_are_refused_in_a_blocked_jurisdiction(svc):
+    svc.update_settings({"jurisdiction": "US-VT"})
+    admin = signed_in(svc.test_app, base_url=LOCAL, client=THIS_MAC)
+    r = admin.post("/api/live/tab1", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    assert r.status_code == 409 and "Vermont" in r.json()["detail"] and "Cameras are off" in r.json()["detail"]
+    r = admin.post("/api/videos", files={"video": ("clip.mp4", b"\x00" * 100, "video/mp4")})
+    assert r.status_code == 409 and "Video files can't be read" in r.json()["detail"]
+    assert "Vermont" in r.json()["detail"]
+    assert not any(svc.paths.uploads.iterdir()) if svc.paths.uploads.exists() else True
+    # photo scans still work
+    assert admin.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).status_code == 200
+    # with the override, the live camera works again
+    svc.update_settings({"blocked_override": True})
+    assert admin.post("/api/live/tab1", files={"image": ("a.jpg", jpg(), "image/jpeg")}).status_code == 200

@@ -346,6 +346,11 @@ async def upload_video(request: Request):
     """multipart/form-data with the file in "video". The form is read here, after the queue
     check, so a refused upload is never spooled to disk."""
     svc = services(request)
+    # A video is recorded camera footage: reading it is what a banned plate reader does, only
+    # later. Where private readers are banned (and no override), refuse it like the cameras.
+    settings = await run_in_threadpool(svc.settings)
+    if is_blocked(settings):
+        raise HTTPException(409, blocked_message(settings, video=True))
     await run_in_threadpool(_reserve_video_slot, svc)
     try:
         try:
