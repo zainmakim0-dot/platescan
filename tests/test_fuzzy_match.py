@@ -32,6 +32,23 @@ def test_confident_read_one_off_is_not_snapped(reg):
     assert reg.match("AXJL555", unsure).record.plate == "AXJL-595"
 
 
+def test_a_sure_character_is_never_changed_because_another_one_was_unsure(reg):
+    # A camera read from the demo lot: the last 5 was certain, the L was not. The plate on the
+    # car is AXJL-555; snapping it to AXJL-595 on the list changed the one character that was sure.
+    chars = [1.0, 0.9967, 0.7504, 0.9991, 1.0, 1.0, 0.9822]
+    assert reg.match("AXJL555", chars) is None
+    weak_l = [0.999, 0.999, 0.999, 0.6, 0.999, 0.999, 0.999]
+    assert reg.match("AXJL555", weak_l) is None
+
+
+def test_two_wrong_characters_need_both_to_be_unsure(reg):
+    # MOHR133 -> MXHR-133 is one substitution; AXJL-595 from AAJL555 is two (pos 1 and 5).
+    one_weak = [0.999, 0.6, 0.999, 0.999, 0.999, 0.999, 0.999]
+    assert reg.match("AAJL555", one_weak) is None
+    both_weak = [0.999, 0.6, 0.999, 0.999, 0.999, 0.6, 0.999]
+    assert reg.match("AAJL555", both_weak).record.plate == "AXJL-595"
+
+
 def test_missing_and_extra_character_snap(reg):
     assert reg.match("DSM012").record.plate == "DSMM-012"
     assert reg.match("LLHW82").record.plate == "LLHW-824"

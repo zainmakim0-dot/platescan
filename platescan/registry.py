@@ -191,10 +191,10 @@ class CsvRegistry:
     def _unique(self, cands: set[str]) -> str | None:
         return next(iter(cands)) if len(cands) == 1 else None
 
-    # A substitution is only snapped when the scanner was not sure of the character it
-    # replaces (or of the read overall). A confident read that is one character away from
-    # a plate on file is more likely a different plate than a misread.
-    SNAP_BELOW = 0.97
+    # A substitution is only snapped when the scanner was not sure of every character it
+    # replaces. A confident read that is a character away from a plate on file is more likely
+    # a different plate than a misread: AXJL-555 on a car must not become AXJL-595 on the list
+    # because the reader was unsure of the L.
     CHAR_SNAP_BELOW = 0.95
 
     def match(self, text: str, chars: "Sequence[float] | None" = None,
@@ -212,18 +212,21 @@ class CsvRegistry:
             return Match(self._by_key[fixed], "corrected", read, sum(a != b for a, b in zip(read, fixed)))
         for cand_read in dict.fromkeys((read, fixed)):
             hit = self._near(cand_read, max_distance)
-            if hit and self._snap_allowed(read, hit, chars):
+            if hit and self._snap_allowed(read, fixed, hit, chars):
                 return Match(self._by_key[hit], "near", read, _edit_distance(read, hit))
         return None
 
-    def _snap_allowed(self, read: str, hit: str, chars) -> bool:
+    def _snap_allowed(self, read: str, fixed: str, hit: str, chars) -> bool:
+        """Whether a near match may replace the read. Every character it changes must be one
+        the scanner was unsure of, or one it read as impossible for the plate's shape (a
+        letter where a digit belongs, which format repair had to change): those are damaged,
+        the others are evidence of a different plate."""
         if len(read) != len(hit):
             return True  # a missing/extra character is a read error by construction
         if not chars or len(chars) != len(read):
             return True  # no per-character evidence: fall back to the unique match
-        if min(chars) < self.SNAP_BELOW:
-            return True
-        return any(read[i] != hit[i] and chars[i] < self.CHAR_SNAP_BELOW for i in range(len(read)))
+        return all(chars[i] < self.CHAR_SNAP_BELOW or read[i] != fixed[i]
+                   for i in range(len(read)) if read[i] != hit[i])
 
     def _near(self, read: str, max_distance: int) -> str | None:
         n = len(read)
