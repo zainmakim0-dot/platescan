@@ -28,8 +28,8 @@ router = APIRouter()
 
 DOC_CSS = """
 body{display:block;padding:40px 16px 56px}
-main.doc{width:min(720px,100%);margin:0 auto;display:block;text-align:left}
-main.doc .brand{justify-items:start;grid-auto-flow:column;align-items:center;gap:10px;margin-bottom:20px}
+main.doc{width:min(720px,100%);margin:0 auto;display:block;text-align:left;justify-items:normal}
+main.doc .brand{display:flex;align-items:center;gap:10px;margin-bottom:20px}
 main.doc .brand img{width:32px;height:32px}
 main.doc h1{margin:0 0 6px}
 main.doc h2{margin:28px 0 8px;font-size:19px;font-weight:600;letter-spacing:-.01em;color:var(--text)}
@@ -41,8 +41,8 @@ main.doc .meta,main.doc .note{color:var(--text-2)}
 main.doc .note{margin-top:32px;font-size:13px}
 main.doc a{color:var(--accent)}
 .sign{margin:24px 0;padding:28px;border:3px solid var(--text);border-radius:12px;break-inside:avoid;page-break-inside:avoid}
-.sign h2{margin:0 0 12px;font-size:26px;font-weight:800;line-height:1.15;text-transform:uppercase}
-.sign p{font-size:17px}
+main.doc .sign h2{margin:0 0 12px;font-size:26px;font-weight:800;line-height:1.15;text-transform:uppercase}
+main.doc .sign p{font-size:17px}
 .sign hr{margin:20px 0;border:0;border-top:1px solid var(--control-line)}
 @media print{:root{color-scheme:light;--bg:#fff;--surface:#fff;--text:#000;--text-2:#333;--accent:#000}
 body{padding:0;background:#fff;color:#000}main.doc{width:100%;animation:none}.brand img{display:none}
