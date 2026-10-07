@@ -1061,3 +1061,52 @@ def test_browser_page_errors_are_html_and_the_api_keeps_json(app_svc):
     r = c.get("/api/nothing", headers=page)
     assert r.status_code == 404 and r.json() == {"detail": "Not Found"}               # the API: always JSON
     assert viewer.get("/api/users", headers=page).headers["content-type"].startswith("application/json")
+
+
+def test_a_refused_lookup_key_is_still_reported_as_configured_by_compliance_and_privacy(app_svc):
+    """The provider refusing the key stops lookups this session, but the key is still set (and
+    lookups resume on restart): the checklist and the privacy page must not say no plate is sent."""
+    c, s = app_svc
+
+    class Refusing:
+        display_name = "CarsXE"
+
+        def lookup(self, plate, state=None):
+            raise PermissionError("CarsXE: refused")
+
+    s.vehicle_lookup = Refusing()
+    c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    assert s.vehicle_lookup is None
+    s.update_settings({"operator_name": "Lot Co", "operator_contact": "privacy@lot.example",
+                       "purposes": ["Security"]})
+    text = c.get("/privacy").text
+    assert "CarsXE" in text
+    r = c.get("/api/compliance").json()
+    assert "Plates are sent to CarsXE" in json.dumps(r)
+
+
+def test_dev_server_sends_no_plate_to_a_lookup_service_unless_asked(tmp_path, monkeypatch):
+    import importlib.util
+    import sys as _sys
+    from pathlib import Path as _P
+    import platescan.server as server_mod
+    import platescan.services as services_mod
+    spec = importlib.util.spec_from_file_location("dev_server", _P(__file__).resolve().parent.parent / "scripts" / "dev_server.py")
+    dev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dev)
+    made = []
+
+    def fake_services(paths):
+        s = Services(paths, photo_reader=R(), frame_reader_factory=R, vehicles=None, notifiers=[], start_threads=False)
+        s.vehicle_lookup = object()  # what a repo apikey.txt would give
+        made.append(s)
+        return s
+    monkeypatch.setattr(services_mod, "default_services", fake_services)
+    monkeypatch.setattr(server_mod, "serve", lambda *a, **k: None)
+    monkeypatch.setattr(server_mod, "create_app", lambda *a, **k: None)
+    for argv, kept in ((["--port", "1", "--data", str(tmp_path / "a")], False),
+                       (["--port", "1", "--data", str(tmp_path / "b"), "--vehicle-lookup"], True)):
+        monkeypatch.setattr(_sys, "argv", ["dev_server.py", *argv])
+        dev.main()
+        assert (made[-1].vehicle_lookup is not None) is kept
+        made[-1].stop()

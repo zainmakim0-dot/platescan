@@ -202,7 +202,7 @@ def _item(key, label, state, detail, fix=""):
 def status(svc, lan: bool = False, https: bool = False, filevault=filevault_on) -> list[dict]:
     """The compliance checklist: [{key, label, state: ok|warn|fail, detail, fix}]."""
     from .redact import webhook_shown
-    from .vehicle import provider_name
+    from .vehicle import configured_provider
 
     s = svc.settings()
     code = s.get("jurisdiction") or ""
@@ -310,7 +310,7 @@ def status(svc, lan: bool = False, https: bool = False, filevault=filevault_on) 
         items.append(_item("webhook", "Data leaving this Mac (webhook)", "ok", "No webhook: reads stay on "
                            "this Mac.", ""))
 
-    provider = provider_name(getattr(svc, "vehicle_lookup", None))
+    provider = configured_provider(svc)
     if provider:
         items.append(_item("vehicle_lookup", "Vehicle lookups", "warn", f"Plates are sent to {provider} to "
                            "look up make and model.", "Make sure your policy's sharing statement covers this."))

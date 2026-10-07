@@ -37,6 +37,7 @@ def _scan(svc, img, save: bool) -> dict:
                 p["lookup"] = info.to_dict() if info else None
             except PermissionError as e:
                 lookup_error = svc.vehicle_lookup_error = str(e)  # Settings shows it from now on
+                svc.vehicle_lookup_refused = svc.vehicle_lookup
                 svc.vehicle_lookup = None  # the key or plan is refused: stop asking this session
                 break
     h, w = img.shape[:2]

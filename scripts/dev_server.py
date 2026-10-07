@@ -34,6 +34,9 @@ def main() -> None:
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--seed", action="store_true", help="scan the sample photos into history once")
     ap.add_argument("--setup", action="store_true", help="make no account, to see the first-run setup page")
+    ap.add_argument("--vehicle-lookup", action="store_true",
+                    help="use the vehicle lookup key in the environment or apikey.txt (off by default: "
+                         "scans would send plates to the provider)")
     args = ap.parse_args()
 
     data = Path(args.data).resolve()
@@ -44,6 +47,8 @@ def main() -> None:
         shutil.copy(ROOT / "data" / "plates.csv", data / "plates.csv")
 
     svc = default_services(Paths(data))
+    if not args.vehicle_lookup:
+        svc.vehicle_lookup = None  # a repo apikey.txt must not send scratch plates to Auto.dev
     source = camera_source(args.camera) if args.camera else None
     if source and not any(c["source"] in (source, args.camera) for c in svc.store.list_cameras()):
         svc.store.add_camera(Path(args.camera).stem or "Camera", source, loop=args.loop)

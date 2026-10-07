@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse
 from . import compliance
 from .api.deps import ADMIN
 from .signin import LOGIN_CSS
-from .vehicle import provider_name
+from .vehicle import configured_provider
 
 router = APIRouter()
 
@@ -107,7 +107,7 @@ and this page publishes itself.</p>""")
     audit_days = int(s.get("audit_retention_days") or 0)
     rule = compliance.JURISDICTIONS.get(s.get("jurisdiction") or "")
     hook = s.get("webhook_url")
-    provider = provider_name(getattr(svc, "vehicle_lookup", None))
+    provider = configured_provider(svc)
     fv = filevault()
     who = f"{_e(name)}" + (f' (<a href="{_e(site)}">{_e(urlsplit(site).hostname or site)}</a>)' if site else "")
     reach = _e(contact) if contact else "the site's staff"

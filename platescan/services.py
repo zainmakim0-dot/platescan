@@ -209,6 +209,9 @@ class Services:
         self.vehicle_lookup = None
         # Why vehicle lookups stopped (the provider refused the key or plan), for Settings.
         self.vehicle_lookup_error: str | None = None
+        # The lookup that was configured, kept after a refusal stops it: the key is still set,
+        # so the compliance checklist and the privacy page must still name the provider.
+        self.vehicle_lookup_refused = None
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._start_threads = start_threads

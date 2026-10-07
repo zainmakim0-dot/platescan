@@ -183,6 +183,12 @@ def provider_name(lookup) -> str | None:
     return getattr(lookup, "display_name", None) or type(lookup).__name__
 
 
+def configured_provider(svc) -> str | None:
+    """The lookup provider this server is set up with, whether or not it is answering: a key
+    the provider refused is still configured, and lookups resume with the next start."""
+    return provider_name(getattr(svc, "vehicle_lookup", None) or getattr(svc, "vehicle_lookup_refused", None))
+
+
 def default_vehicle_lookup() -> VehicleLookup | None:
     """Pick a provider from the environment / key files. None means the feature is off.
 
