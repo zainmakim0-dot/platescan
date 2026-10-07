@@ -1110,3 +1110,20 @@ def test_dev_server_sends_no_plate_to_a_lookup_service_unless_asked(tmp_path, mo
         dev.main()
         assert (made[-1].vehicle_lookup is not None) is kept
         made[-1].stop()
+
+
+def test_alerts_for_a_plate_are_audited_as_a_lookup_of_each_plate(app_svc):
+    c, s = app_svc
+
+    def rows(action):
+        return [r for r in s.store.audit_rows(limit=100)[0] if r["action"] == action]
+    c.get("/api/alerts")
+    c.get("/api/alerts")
+    assert len(rows("alerts_view")) == 1                                   # the plain list: debounced
+    c.get("/api/alerts", params={"plate": "AXJL595"})
+    c.get("/api/alerts", params={"plate": "BBBB222"})
+    c.get("/api/alerts", params={"plate": "BBBB222"})                       # a repeat within 10 s merges
+    looked = rows("plate_view")
+    assert sorted(r["target"] for r in looked) == ["AXJL595", "BBBB222"]
+    assert all(r["query"] == r["target"] and json.loads(r["detail"])["source"] == "alerts" for r in looked)
+    assert len(rows("alerts_view")) == 1

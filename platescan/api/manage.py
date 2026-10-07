@@ -124,8 +124,13 @@ def alerts(request: Request, open: bool = False, limit: int = 100, plate: str = 
         key, lost = plate_key(plate)
         if lost or not key or len(key) > 10:
             raise HTTPException(400, "plate is 1 to 10 letters A\u2013Z or digits.")
-    record(request, "alerts_view", detail={"open": open, **({"plate": key} if key else {})},
-           debounce=VIEW_DEBOUNCE_S)
+    if key:
+        # a plate's alerts are a plate lookup: one row per plate (repeats within 10 s merge),
+        # like the plate page, never folded into the 10-minute alerts_view row
+        record(request, "plate_view", target=key, query=key, detail={"source": "alerts", "open": open},
+               debounce=True)
+    else:
+        record(request, "alerts_view", detail={"open": open}, debounce=VIEW_DEBOUNCE_S)
     return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)), plate=key)
 
 
