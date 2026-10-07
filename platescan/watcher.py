@@ -172,7 +172,20 @@ class Track:
     def confirmed(self) -> bool:
         return self.result is not None
 
+    def restart(self, now: float) -> None:
+        """Forget everything seen so far, as if the plate had just come into view: its event
+        was deleted, and nothing from before the deletion (reads, photo, frames, dwell,
+        direction) may go into a new one. It confirms again from fresh reads."""
+        self.result, self.event_id = None, None
+        self.reads, self.carried, self.carried_text = [], 0, ""
+        self.best, self.best_frame = None, None
+        self.history, self.frames = [], 0
+        self.first_seen = self.last_seen = now
+        self.attempts = self.misses = 0
+
     def vote(self) -> PlateRead:
+        if not self.reads:  # just restarted: nothing read since
+            return PlateRead("", 0.0, self.box)
         return vote_text(self.reads[-25:])
 
     def agreement(self) -> tuple[str, int]:

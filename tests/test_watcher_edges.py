@@ -122,3 +122,35 @@ def test_visit_keeps_its_direction_when_a_track_cannot_tell(tmp_path):
     vr._plates[eid] = "AXJL595"
     vr.update(tr, 2.0)
     assert st.get_event(eid)["direction"] == "left-to-right"
+
+
+def test_a_deleted_visit_is_not_resurrected_from_frames_before_the_deletion(tmp_path):
+    import cv2
+    st, rec, vr = _env(tmp_path, [rd()])
+    w = _watcher(rec, vr, min_frames=2, sync_every=1.0)
+    before = np.full((360, 640, 3), 40, np.uint8)
+    after = np.full((360, 640, 3), 200, np.uint8)
+    for i in range(6):  # the car is in view and confirmed
+        w.process_frame(before, now=1000.0 + i)
+    [old] = vr.created
+    deleted_at = 1005.5
+    st.delete_plate("AXJL595")  # a data-subject delete of this very plate
+    for i in range(6, 14):  # the car stays in view
+        w.process_frame(after, now=1000.0 + i)
+    new = [e for e in vr.created if e != old]
+    assert len(new) == 1
+    e = st.get_event(new[0])
+    assert e["first_seen"] >= deleted_at and e["frames"] <= 8
+    frame = cv2.imread(str(st.media_dir / e["frame_path"]))
+    assert abs(float(frame.mean()) - 200) < 10  # its photo was taken after the deletion
+    assert st.get_event(old) is None
+
+
+def test_track_restart_forgets_everything():
+    t = Track(1, (0, 0, 10, 5), 1.0, 9.0, reads=[rd()], frames=40, result=object(), event_id=3,
+              best=rd(), best_frame=np.zeros((2, 2, 3), np.uint8))
+    t.observe(5.0, (0, 0, 10, 5))
+    t.restart(20.0)
+    assert (t.result, t.event_id, t.reads, t.best, t.best_frame, t.history, t.frames) == \
+        (None, None, [], None, None, [], 0)
+    assert t.first_seen == t.last_seen == 20.0 and not t.confirmed

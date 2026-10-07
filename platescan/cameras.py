@@ -20,9 +20,10 @@ class VisitRecorder:
     """Watcher callbacks -> events. One event per visit: a plate that comes back to the same
     camera within `revisit_gap_s` of its last sighting extends the earlier event.
 
-    A visit's event is only ever updated as that event (id, plate, source and camera): when it
-    has been deleted (one sighting, a plate's history, Delete all), the track lets go of it and
-    it stays deleted. The car's next visit starts a new event."""
+    A visit's event is only ever updated as that event (id, plate, source and camera). When it
+    has been deleted (one sighting, a plate's history, Delete all), the track starts over
+    (Track.restart): nothing seen before the deletion goes into a new event; a plate still in
+    view confirms again from reads taken after it."""
 
     def __init__(self, store, recognizer, alerts, settings, source: str = "camera", camera_id=None,
                  job_id=None, time_base: float | None = None) -> None:
@@ -43,6 +44,13 @@ class VisitRecorder:
     def _t(self, now: float) -> float:
         return self.time_base + now if self.time_base is not None else self.wall(now)
 
+    def _restart(self, track, now) -> None:
+        restart = getattr(track, "restart", None)
+        if restart is not None:
+            restart(now)
+        else:
+            track.event_id = None
+
     def _check(self, ev: dict, result) -> None:
         self.alerts.check(ev, result.read.chars, [c["plate"] for c in result.candidates])
 
@@ -55,6 +63,10 @@ class VisitRecorder:
             # covered) or a clip sampled sparsely comes back as the same visit
             eid = self._job_visits.get(result.key)
             prev = self.store.get_event(eid) if eid is not None else None
+            if eid is not None and prev is None:  # its event was deleted: start over
+                self._job_visits.pop(result.key, None)
+                self._restart(track, now)
+                return None
         else:
             prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
         if prev is not None:
@@ -69,7 +81,10 @@ class VisitRecorder:
                     # a watchlist rule added since the first sighting fires now (once per rule)
                     self._check(ev, result)
                     return prev["id"]
-            # deleted in the meantime: this sighting is a new visit
+            # deleted in the meantime (perhaps this very plate, on request): nothing read
+            # before the deletion may make a new event; the track starts over
+            self._restart(track, now)
+            return None
         video_ts = track.first_seen if self.time_base is not None else None
         [eid] = self.recognizer.save(self.store, [result], frame, self.source, when=first,
                                      camera_id=self.camera_id, job_id=self.job_id, video_ts=video_ts)
@@ -80,17 +95,18 @@ class VisitRecorder:
         self.store.update_visit(eid, result.key, self.source, self.camera_id, last_seen=when, frames=track.frames,
                                 direction=track.direction(frame.shape[1]))
         ev = self.store.get_event(eid)
-        if ev is None:  # deleted before it could be announced
+        if ev is None:  # deleted before it could be announced: start over
             self._plates.pop(eid, None)
+            self._restart(track, now)
             return None
         self.created.append(eid)
         self.alerts.event(ev, "new")
         self._check(ev, result)
         return eid
 
-    def _extend(self, track) -> bool:
-        """Write the track's latest sighting into its event; False (and the track lets go of
-        the event) when the event is gone."""
+    def _extend(self, track, now) -> bool:
+        """Write the track's latest sighting into its event; False (and the track starts over)
+        when the event is gone."""
         eid = track.event_id
         plate = self._plates.get(eid) or (track.result.key if track.result is not None else None)
         base = self._base.get(track.id, 0)
@@ -100,8 +116,8 @@ class VisitRecorder:
             fields["direction"] = direction
         ok = plate is not None and self.store.update_visit(eid, plate, self.source, self.camera_id, **fields)
         if not ok:
-            track.event_id = None
             self._plates.pop(eid, None)
+            self._restart(track, now)
         return ok
 
     def update(self, track, now) -> None:
@@ -109,13 +125,13 @@ class VisitRecorder:
         # (on_leave fires forget_after seconds later, and stop() fires on wall-clock time).
         if track.event_id is None:
             return
-        self._extend(track)
+        self._extend(track, now)
 
     def leave(self, track, now) -> None:
         if track.event_id is None:
             return
         eid = track.event_id
-        ok = self._extend(track)
+        ok = self._extend(track, now)
         self._base.pop(track.id, None)
         if ok:
             ev = self.store.get_event(eid)

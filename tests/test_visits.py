@@ -60,11 +60,11 @@ def test_track_lets_go_of_a_deleted_event_and_never_touches_a_new_one(tmp_path):
     assert st.search()[1] == 1
 
 
-def test_revisit_into_a_deleted_event_starts_a_new_one(tmp_path):
+def test_revisit_into_a_just_deleted_event_does_not_recreate_it(tmp_path):
     st, rec, alerts, vr = _env(tmp_path)
     first = _visit(vr, rec, 1, 1000.0)
     real = st.update_visit
-    # the earlier visit is deleted between finding it and extending it
+    # the earlier visit is deleted (say, on request) between finding it and extending it
     def racing(eid, *a, **kw):
         if eid == first.event_id:
             st.delete_event(eid)
@@ -72,8 +72,7 @@ def test_revisit_into_a_deleted_event_starts_a_new_one(tmp_path):
     st.update_visit = racing
     again = _visit(vr, rec, 2, 1300.0)
     st.update_visit = real
-    assert again.event_id not in (None, first.event_id)
-    assert st.get_event(again.event_id)["plate"] == "ABCD123"
+    assert again.event_id is None and st.search()[1] == 0
 
 
 def test_confirm_survives_its_new_event_being_deleted(tmp_path):
