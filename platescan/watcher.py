@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -661,6 +662,11 @@ class Watcher:
         if self.on_confirm:
             try:
                 t.event_id = self.on_confirm(t, t.result, evidence, now)
+            except sqlite3.OperationalError as e:
+                # the database is locked past its timeout, or the disk is full: the visit is
+                # not dropped, the track stays pending and confirms again on its next read
+                log.warning("could not save %s on %s yet (%s); trying again", t.result.key, self.name, e)
+                t.result, t.event_id, t.best_frame = None, None, evidence
             except Exception:
                 log.exception("on_confirm failed")
 

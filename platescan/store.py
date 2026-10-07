@@ -1,12 +1,14 @@
 """Everything platescan remembers: plate events with their images, cameras, the watchlist,
 alerts, video jobs, settings, user accounts with their sign-in sessions, and the audit log. One SQLite file (WAL) plus a media folder of JPEGs.
 
-One connection guarded by a lock: writes are tiny and infrequent (a few per second at most),
-so this is simpler than a pool and safe across the camera threads.
+Writes go through one connection guarded by a lock: they are tiny and infrequent (a few per
+second at most). Reads (searches, stats, exports) run on their own read-only connections without
+that lock, so a slow search never holds up a camera's write; WAL lets them read the last committed
+state while the writer works. A thread that holds the write lock (inside a transaction, or a
+check-then-change step) reads on the writer, so it sees its own uncommitted changes.
 """
 from __future__ import annotations
 
-import bisect
 import hashlib
 import json
 import logging
@@ -16,6 +18,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -216,6 +219,52 @@ class Store:
         # must go in _migrate, not in SCHEMA, or opening a v1 database fails before migrating.
         self._db.executescript(SCHEMA)
         self._migrate()
+        # Read-only connections for reads, kept in a small pool. None for an in-memory database
+        # (a second connection would see another, empty database): reads then use the writer.
+        memory = str(path) == ":memory:" or str(path).startswith("file:")
+        self._read_uri = None if memory else self.path.resolve().as_uri() + "?mode=ro"
+        self._readers: list[sqlite3.Connection] = []
+        self._readers_lock = threading.Lock()
+        self._closed = False
+
+    READ_POOL = 8
+
+    def _open_reader(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self._read_uri, uri=True, check_same_thread=False, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        con.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        con.execute("PRAGMA secure_delete=ON")  # never deletes, but reports the file's setting
+        return con
+
+    @contextmanager
+    def _reading(self, snapshot: bool = False):
+        """A connection to read on. snapshot=True: one read transaction, so several queries
+        (a count and its page) see the same committed state."""
+        if self._read_uri is None or self._lock._is_owned():
+            with self._lock:
+                yield self._db
+            return
+        with self._readers_lock:
+            con = self._readers.pop() if self._readers else None
+        if con is None:
+            con = self._open_reader()
+        try:
+            if snapshot:
+                con.execute("BEGIN")
+            yield con
+        finally:
+            try:
+                if con.in_transaction:
+                    con.execute("ROLLBACK")
+                keep = False
+                with self._readers_lock:
+                    if not self._closed and len(self._readers) < self.READ_POOL:
+                        self._readers.append(con)
+                        keep = True
+                if not keep:
+                    con.close()
+            except sqlite3.Error:
+                con.close()
 
     def _migrate(self) -> None:
         """Bring a v1 database to v2. Idempotent: each step checks the schema itself, and the
@@ -308,12 +357,19 @@ class Store:
         db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('events', ?)", (top,))
 
     def close(self) -> None:
+        with self._readers_lock:
+            self._closed = True
+            readers, self._readers = self._readers, []
+        for con in readers:
+            con.close()
         with self._lock:
             self._db.close()
 
-    def _q(self, sql: str, args=()) -> list[sqlite3.Row]:
-        with self._lock:
-            return self._db.execute(sql, args).fetchall()
+    def _q(self, sql: str, args=(), con: sqlite3.Connection | None = None) -> list[sqlite3.Row]:
+        if con is not None:
+            return con.execute(sql, args).fetchall()
+        with self._reading() as con:
+            return con.execute(sql, args).fetchall()
 
     def _x(self, sql: str, args=()) -> sqlite3.Cursor:
         with self._lock:
@@ -424,9 +480,10 @@ class Store:
     def search(self, q: str = "", lookalike: bool = False, since=None, until=None, source=None,
                camera_id=None, listed=None, alerts_only=False, hold=None, limit: int = 50, offset: int = 0):
         where, args = self._where(q, lookalike, since, until, source, camera_id, listed, alerts_only, hold=hold)
-        total = self._q(f"SELECT COUNT(*) FROM events{where}", args)[0][0]
-        rows = self._q(f"{EVENT_SELECT}{where} ORDER BY first_seen DESC, events.id DESC LIMIT ? OFFSET ?",
-                       (*args, int(limit), int(offset)))
+        with self._reading(snapshot=True) as con:
+            total = self._q(f"SELECT COUNT(*) FROM events{where}", args, con)[0][0]
+            rows = self._q(f"{EVENT_SELECT}{where} ORDER BY first_seen DESC, events.id DESC LIMIT ? OFFSET ?",
+                           (*args, int(limit), int(offset)), con)
         return [self._event(r) for r in rows], total
 
     EXPORT_PAGE = 1000
@@ -434,22 +491,25 @@ class Store:
     def export_snapshot(self, **filters) -> tuple[int, int]:
         """(newest event id now, how many events match up to it): what iter_events will give."""
         where, args = self._where(**filters)
-        top = self._q("SELECT COALESCE(MAX(id), 0) FROM events")[0][0]
-        cond = f"{where}{' AND' if where else ' WHERE'} events.id<=?"
-        return top, self._q(f"SELECT COUNT(*) FROM events{cond}", (*args, top))[0][0]
+        with self._reading(snapshot=True) as con:
+            top = self._q("SELECT COALESCE(MAX(id), 0) FROM events", (), con)[0][0]
+            cond = f"{where}{' AND' if where else ' WHERE'} events.id<=?"
+            return top, self._q(f"SELECT COUNT(*) FROM events{cond}", (*args, top), con)[0][0]
 
     def iter_events(self, upto_id: int, page: int | None = None, **filters):
         """Every matching event with id <= upto_id, newest first like search(), read a page at a
         time (keyset, so events added or deleted meanwhile never shift or repeat a row)."""
         page = page or self.EXPORT_PAGE
         where, args = self._where(**filters)
-        base = f"{where}{' AND' if where else ' WHERE'} events.id<=?"
+        # +events.id keeps SQLite off a rowid range (and a temp sort of everything in it); the
+        # row-value keyset is a range on ev_first, whose entries are (first_seen, id) in order.
+        base = f"{where}{' AND' if where else ' WHERE'} +events.id<=?"
         after: tuple | None = None
         while True:
             cond, a = base, [*args, upto_id]
             if after is not None:
-                cond += " AND (first_seen<? OR (first_seen=? AND events.id<?))"
-                a += [after[0], after[0], after[1]]
+                cond += " AND (first_seen, events.id) < (?, ?)"
+                a += [after[0], after[1]]
             rows = self._q(f"{EVENT_SELECT}{cond} ORDER BY first_seen DESC, events.id DESC LIMIT ?", (*a, page))
             for r in rows:
                 yield self._event(r)
@@ -492,19 +552,39 @@ class Store:
             width = (until - since) / max(1, buckets)
             edges = [since + i * width for i in range(max(1, buckets))] + [until]
         where, args = self._where(since=since, until=until)
-        one = lambda sql, a=args: self._q(sql, a)[0][0]
-        total = one(f"SELECT COUNT(*) FROM events{where}")
-        unique = one(f"SELECT COUNT(DISTINCT plate) FROM events{where}")
-        listed = one(f"SELECT COUNT(*) FROM events{where}{' AND' if where else ' WHERE'} record_id IS NOT NULL")
-        series = [{"t": t, "n": 0} for t in edges[:-1]]
-        for (t,) in self._q(f"SELECT first_seen FROM events{where}", args):
-            i = min(len(series) - 1, max(0, bisect.bisect_right(edges, t) - 1))
-            series[i]["n"] += 1
-        by_source = {r[0]: r[1] for r in self._q(f"SELECT source, COUNT(*) FROM events{where} GROUP BY source ORDER BY source", args)}
-        top = [{"plate": r[0], "display": r[1], "n": r[2]} for r in self._q(
-            f"SELECT plate, MAX(display), COUNT(*) AS n FROM events{where} GROUP BY plate ORDER BY n DESC, plate LIMIT 5", args)]
-        alerts = one("SELECT COUNT(*) FROM alerts WHERE created_at>=? AND created_at<?", (since, until))
-        open_alerts = one("SELECT COUNT(*) FROM alerts WHERE acked=0", ())
+        # Everything is counted in SQL on one read snapshot: per-bucket counts are index range
+        # counts on first_seen, not every first_seen pulled into Python.
+        bounds = list(zip(edges[:-1], edges[1:]))
+        with self._reading(snapshot=True) as con:
+            one = lambda sql, a=args: self._q(sql, a, con)[0]
+            # one pass over the period's rows (a table lookup each) for every per-plate figure
+            total = unique = listed = 0
+            by_source, top = {}, []
+            for kind, key, n, extra, l in self._q(
+                    f"""WITH g AS (SELECT plate, source, COUNT(*) AS n, COUNT(record_id) AS l, MAX(display) AS d
+                                   FROM events{where} GROUP BY plate, source)
+                        SELECT 'all', NULL, SUM(n), COUNT(DISTINCT plate), SUM(l) FROM g
+                        UNION ALL SELECT 'source', source, SUM(n), NULL, NULL FROM g GROUP BY source
+                        UNION ALL SELECT * FROM (SELECT 'top', plate, SUM(n) AS m, MAX(d), NULL FROM g
+                                                 GROUP BY plate ORDER BY m DESC, plate LIMIT 5)""", args, con):
+                if kind == "all":
+                    total, unique, listed = n or 0, extra or 0, l or 0
+                elif kind == "source":
+                    by_source[key] = n
+                else:
+                    top.append({"plate": key, "display": extra, "n": n})
+            by_source = dict(sorted(by_source.items()))
+            series = [{"t": t, "n": 0} for t in edges[:-1]]
+            for start in range(0, len(bounds), 300):  # SQLite's limit on bound parameters
+                chunk = bounds[start:start + 300]
+                values = ", ".join("(?, ?, ?)" for _ in chunk)
+                flat = [x for i, (lo, hi) in enumerate(chunk, start) for x in (i, lo, hi)]
+                for i, n in self._q(f"WITH b(i, lo, hi) AS (VALUES {values}) SELECT b.i, "
+                                    "(SELECT COUNT(*) FROM events WHERE first_seen>=b.lo AND first_seen<b.hi) "
+                                    "FROM b", flat, con):
+                    series[i]["n"] = n
+            alerts = one("SELECT COUNT(*) FROM alerts WHERE created_at>=? AND created_at<?", (since, until))[0]
+            open_alerts = one("SELECT COUNT(*) FROM alerts WHERE acked=0", ())[0]
         return {"since": since, "until": until, "total": total, "unique": unique, "listed": listed,
                 "alerts": alerts, "open_alerts": open_alerts, "series": series, "by_source": by_source, "top": top}
 

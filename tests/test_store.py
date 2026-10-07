@@ -332,7 +332,7 @@ def test_event_reads_are_one_query_each(st, monkeypatch):
         st.add_alert(i, None, "unlisted")
     calls = []
     real = st._q
-    monkeypatch.setattr(st, "_q", lambda sql, args=(): calls.append(sql) or real(sql, args))
+    monkeypatch.setattr(st, "_q", lambda sql, args=(), con=None: calls.append(sql) or real(sql, args, con))
     rows, total = st.search(limit=50)
     assert total == 20 and all(r["alert_count"] == 1 for r in rows)
     assert len(calls) == 2                                # the count and the page, not one per event
@@ -427,3 +427,90 @@ def test_a_v1_database_goes_all_the_way_to_v6(tmp_path):
     st = Store(path)
     assert st._q("PRAGMA user_version")[0][0] == 6 and st.user_count() == 0
     st.close()
+
+
+def test_a_slow_read_never_holds_up_a_camera_write(tmp_path, monkeypatch):
+    """Reads run on their own connections: a search stuck mid-fetch (a slow GLOB scan over a
+    big history) must not make a camera's add_event wait for it."""
+    import sqlite3
+    import threading
+    import time
+    from platescan import store as store_mod
+
+    gate, inside = threading.Event(), threading.Event()
+    reader_thread = []
+
+    class SlowRow(sqlite3.Row):
+        def __new__(cls, cursor, row):
+            if threading.current_thread() in reader_thread:
+                inside.set()
+                gate.wait(5)
+            return super().__new__(cls, cursor, row)
+
+    monkeypatch.setattr(store_mod.sqlite3, "Row", SlowRow)
+    st = Store(tmp_path / "p.db", tmp_path / "media")
+    ev(st, "AXJL595")
+    th = threading.Thread(target=lambda: st.search(q="AXJL"))
+    reader_thread.append(th)
+    th.start()
+    assert inside.wait(5)
+    t0 = time.monotonic()
+    done = threading.Event()
+    w = threading.Thread(target=lambda: (ev(st, "BBBB222", t=2000.0), done.set()))
+    w.start()
+    finished = done.wait(2)
+    gate.set()
+    th.join(5)
+    w.join(5)
+    assert finished, "the write waited for the read"
+    assert time.monotonic() - t0 < 2
+
+
+def test_reads_see_committed_writes_and_a_locked_writer_sees_its_own(st):
+    a = ev(st, "AXJL595")
+    assert st.get_event(a)["plate"] == "AXJL595"          # committed: the read connection sees it
+    st.update_event(a, note="seen")
+    assert st.get_event(a)["note"] == "seen"
+    with st._lock:                                          # inside a write transaction...
+        st._db.execute("BEGIN IMMEDIATE")
+        try:
+            st._db.execute("UPDATE events SET note='pending' WHERE id=?", (a,))
+            assert st.get_event(a)["note"] == "pending"    # ...the writer's own change is visible
+        finally:
+            st._db.execute("ROLLBACK")
+    assert st.get_event(a)["note"] == "seen"
+
+
+def test_stats_counts_in_sql_match_python_bucketing(st):
+    import bisect
+    import random
+    rnd = random.Random(3)
+    times = [1000.0 + rnd.random() * 1000 for _ in range(300)]
+    for i, t in enumerate(times):
+        ev(st, f"AB{i % 37:03d}CD", t=t)
+    edges = [1000.0, 1100.0, 1350.0, 1351.0, 1700.0, 2000.0]
+    s = st.stats(edges=edges)
+    want = [0] * (len(edges) - 1)
+    for t in times:
+        want[bisect.bisect_right(edges, t) - 1] += 1
+    assert [b["n"] for b in s["series"]] == want and s["total"] == 300 and s["unique"] == 37
+
+
+def test_export_pages_walk_the_first_seen_index_without_a_temp_sort(st, monkeypatch):
+    for n in range(30):
+        ev(st, f"AB{n:03d}CD", t=1000.0 + n // 3)            # ties on first_seen too
+    sqls = []
+    real = st._q
+    monkeypatch.setattr(st, "_q", lambda sql, args=(), *c: sqls.append((sql, args)) or real(sql, args, *c))
+    top, total = st.export_snapshot()
+    got = [e["id"] for e in st.iter_events(top, page=7)]
+    want = [e["id"] for e in st.search(limit=100)[0]]
+    assert got == want and total == 30
+    pages = [(q, a) for q, a in sqls if "LIMIT ?" in q and "ORDER BY first_seen DESC" in q and "OFFSET" not in q]
+    assert len(pages) >= 2
+    for i, (q, a) in enumerate(pages):
+        a = (*a[:-1], 1000)                                  # plan a full-size page
+        plan = " ".join(r[3] for r in st._db.execute("EXPLAIN QUERY PLAN " + q, a))
+        assert "TEMP B-TREE" not in plan and "ev_first" in plan, plan
+        if i:                                                # later pages: a range, not a scan from the top
+            assert "SEARCH events USING INDEX ev_first" in plan, plan

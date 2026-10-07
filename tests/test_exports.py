@@ -25,7 +25,7 @@ def test_exports_stream_every_row_in_pages(svc, tmp_path, monkeypatch):
     monkeypatch.setattr(Store, "EXPORT_PAGE", 7)
     pages = []
     real_q = svc.store._q
-    monkeypatch.setattr(svc.store, "_q", lambda sql, args=(): pages.append(sql) or real_q(sql, args))
+    monkeypatch.setattr(svc.store, "_q", lambda sql, args=(), con=None: pages.append(sql) or real_q(sql, args, con))
     # 40 reads, some sharing a first_seen (the page boundary must neither repeat nor skip one)
     for i in range(40):
         svc.store.add_event(plate=f"AB{i:03d}", display=f"AB-{i:03d}", source="photo", first_seen=1000.0 + i // 3)

@@ -874,3 +874,20 @@ def test_open_problem_never_follows_a_redirect():
         assert hits == ["/cam"]                                     # /elsewhere never requested
     finally:
         srv.shutdown()
+
+
+def test_a_visit_whose_save_hits_a_locked_database_is_kept_pending_and_saved_on_the_next_read():
+    import sqlite3
+    calls = []
+
+    def confirm(t, res, f, now):
+        calls.append(now)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return 9
+
+    w = watcher([[r("ABC1234")]] * 6, min_frames=3, on_confirm=confirm)
+    for i in range(6):
+        w.process_frame(frame(), now=float(i))
+    assert len(calls) == 2
+    assert w.state()["in_view"][0]["event_id"] == 9
