@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import html
 import logging
 import logging.handlers
 import os
@@ -17,13 +18,15 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.exception_handlers import http_exception_handler
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, engine, policy
 from .api import auditlog, cameras, compliance, events, manage, media, scan, stream, users
 from .redact import mask_source
 from .security import LanHosts, LanHostOnly, LoopbackHostOnly, allowed_host
-from .signin import AuthMiddleware, install_signin_routes
+from .signin import AuthMiddleware, install_signin_routes, page
 
 STATIC = Path(__file__).parent / "static"
 SPA_ROUTES = ["/", "/scan", "/live", "/cameras", "/plates", "/watchlist", "/settings", "/audit"]
@@ -222,6 +225,36 @@ class RevalidatedStatic(StaticFiles):
         return response
 
 
+ERROR_TITLES = {400: "That didn't work", 403: "Not allowed", 404: "Page not found", 405: "Not available here",
+                409: "Not right now", 413: "Too large"}
+
+
+def wants_page(request) -> bool:
+    """A browser asking for a page (not the API, not a script): errors come back as HTML."""
+    path = request.url.path
+    if path.startswith("/api/") or path == "/api" or path.startswith(("/static/", "/media/")):
+        return False
+    return "text/html" in request.headers.get("accept", "")
+
+
+async def error_page_or_json(request, exc: StarletteHTTPException):
+    """Server pages (/signage, /privacy, an unknown address) show a plain page to a browser;
+    the API and scripts keep FastAPI's JSON {"detail": ...}."""
+    if not wants_page(request):
+        return await http_exception_handler(request, exc)
+    code = exc.status_code
+    title = ERROR_TITLES.get(code, "Something went wrong")
+    detail = exc.detail if isinstance(exc.detail, str) else ""
+    if code == 404 and detail in ("", "Not Found"):
+        detail = "There is no page at this address."
+    body = (f"<h1>{html.escape(title)}</h1><p>{html.escape(detail)}</p>"
+            '<p><a href="/">Back to platescan</a></p>')
+    resp = page(title, body, status_code=code)
+    for k, v in (getattr(exc, "headers", None) or {}).items():
+        resp.headers.setdefault(k, v)
+    return resp
+
+
 def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bool = False,
                https: bool = False, allow_hosts=()) -> FastAPI:
     """Everyone signs in, in either mode (signin.py). `lan`: other devices can connect, so only
@@ -249,6 +282,7 @@ def create_app(services, static_dir: Path = STATIC, start: bool = False, lan: bo
     app = FastAPI(title="platescan", version=__version__, lifespan=lifespan)
     app.state.services = services
     app.state.lan, app.state.https = lan, https
+    app.add_exception_handler(StarletteHTTPException, error_page_or_json)
     # Set when the server starts shutting down (Server below): open SSE and MJPEG streams
     # watch it and end, instead of waiting out the graceful-shutdown timeout and being cancelled.
     app.state.stopping = threading.Event()

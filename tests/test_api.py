@@ -1046,3 +1046,18 @@ def test_list_import_refuses_duplicate_plates_with_their_lines(app_svc):
     d = r.json()["detail"]
     assert "ABC123 on lines 2, 4, 5" in d and "XYZ789 on lines 3, 6" in d and "QQQ111" not in d
     assert c.get("/api/list").json()["count"] == before                      # the old list stays
+
+
+def test_browser_page_errors_are_html_and_the_api_keeps_json(app_svc):
+    c, s = app_svc
+    viewer = signed_in(c.app, "viewer", base_url=c.base_url)
+    page = {"Accept": "text/html,application/xhtml+xml"}
+    r = viewer.get("/signage", headers=page)
+    assert r.status_code == 403 and r.headers["content-type"].startswith("text/html") and "Not allowed" in r.text
+    r = c.get("/no/such/page", headers=page)
+    assert r.status_code == 404 and r.headers["content-type"].startswith("text/html")
+    assert "There is no page at this address." in r.text and '{"detail"' not in r.text
+    assert c.get("/no/such/page").json() == {"detail": "Not Found"}                  # a script: JSON
+    r = c.get("/api/nothing", headers=page)
+    assert r.status_code == 404 and r.json() == {"detail": "Not Found"}               # the API: always JSON
+    assert viewer.get("/api/users", headers=page).headers["content-type"].startswith("application/json")
