@@ -47,7 +47,9 @@ def test_export_holds_every_sighting_alerts_and_images(svc, tmp_path):
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
     z = zipfile.ZipFile(io.BytesIO(r.content))
     names = set(z.namelist())
-    assert {"README.txt", "sightings.json", f"images/{a}-frame.jpg", f"images/{a}-crop.jpg"} <= names
+    assert {"README.txt", "sightings.json", f"images/{a}-crop.jpg"} <= names
+    assert not any(n.endswith("-frame.jpg") for n in names)                    # other people's plates
+    assert "frame" not in json.dumps(json.loads(z.read("sightings.json"))["sightings"][0]["images"])
     assert not any(n.startswith(f"images/{b}-") for n in names)
     doc = json.loads(z.read("sightings.json"))
     assert doc["plate"] == "ABC123" and doc["count"] == 2 and len(doc["sightings"]) == 2
@@ -89,3 +91,21 @@ def test_delete_keeps_held_sightings(svc):
     assert st._q("SELECT COUNT(*) FROM alerts")[0][0] == 0
     row = st.audit_rows(limit=5, action="subject_delete")[0][0]
     assert json.loads(row["detail"]) == {"reason": "Deletion request #9", "deleted": 2, "held_back": 1}
+
+
+def test_requests_find_sightings_read_as_the_plate_but_corrected_or_snapped_away(svc):
+    """A sighting first read as AXJL555 and corrected to "123", or read AXJL-555 and snapped to a
+    listed plate, is still that car's: both the access export and the deletion take it."""
+    st = svc.store
+    fixed = st.add_event(plate="123", display="123", read="AXJL555", source="camera", first_seen=1000.0,
+                         corrected=True, original="AXJL555")
+    snapped = st.add_event(plate="AXJL565", display="AXJL-565", read="AXJL-555", source="camera", first_seen=1100.0)
+    mine = st.add_event(plate="AXJL555", display="AXJL-555", read="AXJL555", source="camera", first_seen=1200.0)
+    other = st.add_event(plate="AXJL565", display="AXJL-565", read="AXJL565", source="camera", first_seen=1300.0)
+    admin = signed_in(svc.test_app, base_url=LOCAL)
+    r = admin.get("/api/plates/AXJL555/export.zip", params={"reason": "Access request"})
+    doc = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("sightings.json"))
+    assert {e["id"] for e in doc["sightings"]} == {fixed, snapped, mine} and doc["count"] == 3
+    assert admin.delete("/api/plates/AXJL555", params={"reason": "Deletion request"}).json() == {
+        "deleted": 3, "held_back": 0}
+    assert st.get_event(other) and not any(st.get_event(i) for i in (fixed, snapped, mine))

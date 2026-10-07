@@ -395,7 +395,7 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `GET /api/events.csv`, `GET /api/events.jsonl` | the same filters, as a download |
 | `GET`, `PATCH`, `DELETE /api/events/{id}` | one sighting; PATCH takes `plate` (a correction) and `note`, and from an administrator `hold` with a `reason`; DELETE of a held sighting is 409 |
 | `GET /api/plates/{plate}` | everything about one plate, even one never seen |
-| `GET /api/plates/{plate}/export.zip?reason=…` | an access request: every sighting of that exact plate as JSON, with its photos and a README (administrators) |
+| `GET /api/plates/{plate}/export.zip?reason=…` | an access request: every sighting of that plate (read as it, or corrected to or away from it) as JSON, with the plate crops (not the whole pictures, which show other people's plates) and a README (administrators) |
 | `DELETE /api/plates/{plate}?reason=…` | a deletion request: every sighting not on hold, with its alerts and photos; returns `{deleted, held_back}` (administrators) |
 | `GET /api/stats?range=24h\|7d\|30d` | counts and the reads-over-time series |
 | `GET /api/export/corrections.zip` | your corrected crops with a `labels.csv`, for training an OCR |

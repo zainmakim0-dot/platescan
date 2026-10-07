@@ -253,14 +253,15 @@ def plate(request: Request, plate: str):
 SUBJECT_README = """platescan: everything recorded about plate {plate}
 
 Made {made} by {operator} at the request of the person this plate belongs to
-(an access request). It holds every sighting of this exact plate still kept on this Mac.
+(an access request). It holds every sighting of this plate still kept on this Mac: read as it, or read as
+something else and corrected to it, or corrected away from it.
 
   sightings.json   one entry per sighting: when and where it was read, what the machine read
                    (read, confidence, chars), any correction a person made (corrected,
                    original, note), whether it is on legal hold, and every alert it raised
                    (the rule, the reason, and how a person answered it)
-  images/          the photos: <sighting id>-frame.jpg is the whole picture,
-                   <sighting id>-crop.jpg the plate cut out of it
+  images/          <sighting id>-crop.jpg: the plate cut out of each photo. The whole
+                   pictures are not included: they show other people's cars and plates.
 
 Sightings: {count}. Sightings removed by the retention period ({retention}) are gone and
 cannot be included. Readings are machine reads and may be wrong: compare each photo with
@@ -277,7 +278,7 @@ def plate_export(request: Request, plate: str):
     reason = query_reason(request, "exporting everything about this plate")
     svc = services(request)
     store = svc.store
-    upto, total = store.export_snapshot(plate=key)
+    upto, total = store.export_snapshot(subject=key)
     record(request, "subject_export", target=key, query=key, detail={"reason": reason, "rows": total})
     settings = svc.settings()
     made = datetime.now(timezone.utc).astimezone()
@@ -297,10 +298,10 @@ def plate_export(request: Request, plate: str):
                                                                      "alert_count")}
                         e["alerts"] = alerts.get(e["id"], [])
                         files = {}
-                        for kind in ("frame", "crop"):
-                            rel = e.pop(f"{kind}_path", None)
-                            if rel and (store.media_dir / rel).is_file():
-                                files[kind] = f"images/{e['id']}-{kind}.jpg"
+                        e.pop("frame_path", None)  # the whole picture shows other people's plates
+                        rel = e.pop("crop_path", None)
+                        if rel and (store.media_dir / rel).is_file():
+                            files["crop"] = f"images/{e['id']}-crop.jpg"
                         e["images"] = files
                         out.write((b"" if first else b",\n") + json.dumps(e, default=str).encode())
                         first = False
@@ -308,18 +309,17 @@ def plate_export(request: Request, plate: str):
                     return first
 
                 first = True
-                for e in store.iter_events(upto, plate=key):
+                for e in store.iter_events(upto, subject=key):
                     page.append(e)
                     if len(page) >= 200:
                         first = flush(first)
                 first = flush(first)
                 out.write(b"\n]}\n")
             # the photos, in a second pass (a zip takes one open entry at a time)
-            for e in store.iter_events(upto, plate=key):
-                for kind in ("frame", "crop"):
-                    src = store.media_dir / e[f"{kind}_path"] if e.get(f"{kind}_path") else None
-                    if src is not None and src.is_file():
-                        z.write(src, f"images/{e['id']}-{kind}.jpg")
+            for e in store.iter_events(upto, subject=key):
+                src = store.media_dir / e["crop_path"] if e.get("crop_path") else None
+                if src is not None and src.is_file():
+                    z.write(src, f"images/{e['id']}-crop.jpg")
             z.writestr("README.txt", SUBJECT_README.format(
                 plate=key, made=made.strftime("%Y-%m-%d %H:%M %Z"), operator=settings.get("operator_name") or "this site",
                 count=total, retention=f"{settings.get('retention_days')} days" if settings.get("retention_days")
@@ -333,8 +333,8 @@ def plate_export(request: Request, plate: str):
 
 @router.delete("/api/plates/{plate}", dependencies=[ADMIN])
 def plate_delete(request: Request, plate: str):
-    """A deletion request: every sighting of this exact plate not on legal hold goes, with its
-    alerts and photos. Held sightings stay and are counted."""
+    """A deletion request: every sighting of this plate (read as it, or corrected to or away
+    from it) not on legal hold goes, with its alerts and photos. Held sightings stay and are counted."""
     key = _plate_key(plate)
     reason = query_reason(request, "deleting everything about this plate")
     svc = services(request)

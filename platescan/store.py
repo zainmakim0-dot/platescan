@@ -197,6 +197,17 @@ def plate_glob(q: str, lookalike: bool = False) -> str:
     return "".join(out)
 
 
+# A data subject's sightings: the plate shown, what it was before a person corrected it, or what
+# the camera read (a read of AXJL555 corrected to "123", or snapped to a listed plate, is still
+# that car's sighting). plate_key() in SQL normalises the stored raw read.
+SUBJECT_COND = "(plate=? OR original=? OR (read IS NOT NULL AND plate_key(read)=?))"
+
+
+def _add_functions(con: sqlite3.Connection) -> None:
+    con.create_function("plate_key", 1, lambda t: plate_key(t)[0] if isinstance(t, str) else None,
+                        deterministic=True)
+
+
 class Store:
     def __init__(self, path: str | Path, media_dir: str | Path | None = None) -> None:
         self.path = Path(path)
@@ -214,6 +225,7 @@ class Store:
         # Deleted rows (plates, sessions, audit rows past retention) are overwritten with zeros,
         # not left readable in free pages of the file.
         self._db.execute("PRAGMA secure_delete=ON")
+        _add_functions(self._db)
         # SCHEMA runs first, on v1 databases too (its CREATE ... IF NOT EXISTS leave old tables
         # as they are), then _migrate. So an index or anything else that names a v2 column
         # must go in _migrate, not in SCHEMA, or opening a v1 database fails before migrating.
@@ -234,6 +246,7 @@ class Store:
         con.row_factory = sqlite3.Row
         con.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         con.execute("PRAGMA secure_delete=ON")  # never deletes, but reports the file's setting
+        _add_functions(con)
         return con
 
     @contextmanager
@@ -449,9 +462,11 @@ class Store:
         return self._event(rows[0] if rows else None)
 
     def _where(self, q="", lookalike=False, since=None, until=None, source=None, camera_id=None,
-               listed=None, alerts_only=False, plate=None, hold=None) -> tuple[str, list]:
+               listed=None, alerts_only=False, plate=None, hold=None, subject=None) -> tuple[str, list]:
         w, a = [], []
-        if plate:
+        if subject:
+            w.append(SUBJECT_COND); a += [subject] * 3
+        elif plate:
             w.append("plate=?"); a.append(plate)
         elif q:
             # the plate shown, or the reading the camera produced when the list snapped it
@@ -660,16 +675,17 @@ class Store:
         return len(gone), sum(sizes[r[0]] for r in gone)
 
     def delete_plate(self, plate: str, batch: int = 500) -> tuple[int, int]:
-        """Every unheld event of this exact plate goes, with its photos and alerts (a
-        data-subject deletion). Returns (deleted, held back)."""
+        """Every unheld event of this plate goes, with its photos and alerts (a data-subject
+        deletion): the plate shown, or what it was before a correction, or what the camera read
+        (SUBJECT_COND). Returns (deleted, held back)."""
         deleted = 0
         while True:
-            gone = self._delete_unheld("id IN (SELECT id FROM events WHERE plate=? AND hold=0 LIMIT ?)",
-                                       (plate, batch))
+            gone = self._delete_unheld(f"id IN (SELECT id FROM events WHERE {SUBJECT_COND} AND hold=0 LIMIT ?)",
+                                       (plate, plate, plate, batch))
             deleted += len(gone)
             if len(gone) < batch:
                 break
-        held = self._q("SELECT COUNT(*) FROM events WHERE plate=? AND hold=1", (plate,))[0][0]
+        held = self._q(f"SELECT COUNT(*) FROM events WHERE {SUBJECT_COND} AND hold=1", (plate,) * 3)[0][0]
         return deleted, held
 
     def alerts_for_events(self, event_ids: list[int]) -> dict[int, list[dict]]:
