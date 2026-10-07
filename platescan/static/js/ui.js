@@ -5,7 +5,7 @@
 
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
-import { download, get, send } from './api.js';
+import { get, send } from './api.js';
 import { reducedMotion } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -850,14 +850,16 @@ export function exportWithReason({ href, file, what, intro }) {
     fn: async reason => {
       const u = new URL(href, location.href);
       u.searchParams.set('reason', reason);
-      const { blob, name } = await download(u.pathname + u.search); // throws: shown in the dialog
-      const obj = URL.createObjectURL(blob);
-      const a = h('a', { href: obj, download: name || file || '', hidden: true });
+      // A preflight, not the file: an export can be far bigger than this tab's memory, so the
+      // browser saves it from an ordinary link. /api/me answers 401 once the session has ended
+      // (thrown here, shown in the dialog, and api.js goes to sign-in); the role that may
+      // download is already known here, since only it is offered the button.
+      await get('/api/me');
+      const a = h('a', { href: u.pathname + u.search, download: file || '', hidden: true });
       document.body.append(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(obj), 60_000);
-      toast(`Downloaded ${what}`, { kind: 'ok' });
+      toast(`Started the download of ${what}`, { kind: 'ok' });
     },
   });
 }

@@ -332,15 +332,17 @@ def test_alert_is_queued_before_its_camera_name_loads():
     assert body.index("alertQueue = [data, ...alertQueue]") < body.index("await cameraNameFor(")
 
 
-def test_exports_are_fetched_before_saying_downloaded():
-    # F12: "Downloading…" showed over a refused (401/403) download.
-    api = _src("api.js")
-    assert re.search(r"export async function download\(path", api)
+def test_exports_check_the_session_then_download_from_a_link_not_into_memory():
+    # F12: "Downloading…" showed over a refused (401/403) download. X1: fetching the whole
+    # export as a blob first could exhaust the tab's memory on a huge export; a preflight of
+    # /api/me catches an ended session, then an ordinary link downloads it.
     ui = _src("ui.js")
     body = ui[ui.index("export function exportWithReason("):]
     body = body[:body.index("\n}\n")]
-    assert "await download(" in body and "URL.createObjectURL(blob)" in body
-    assert body.index("await download(") < body.index("toast(")
+    assert "await get('/api/me')" in body
+    assert "await download(" not in body and "createObjectURL" not in body and "blob" not in body
+    assert body.index("await get('/api/me')") < body.index("a.click()") < body.index("toast(")
+    assert "href: u.pathname + u.search" in body
     assert "Downloading" not in body
 
 
