@@ -11,7 +11,7 @@ import { bus, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  OUTCOMES, REASONS, ackAlert, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
+  OUTCOMES, REASONS, ackAlert, add, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
   outcomeChoice, outcomeLine, timeAgo, toast, uid, verifyNotice, whereOf,
 } from '../ui.js';
 
@@ -206,7 +206,7 @@ export function mount(root) {
   function renderUnlistedNote() {
     unlistedNote.replaceChildren();
     if (listCount === 0) {
-      unlistedNote.append('Your plate list is empty, so every read would alert.',
+      add(unlistedNote, 'Your plate list is empty, so every read would alert.',
         admin ? [' ', h('a', { href: '/settings' }, 'Add a plate list in Settings'), '.'] : null);
     }
     unlistedNote.hidden = listCount !== 0;

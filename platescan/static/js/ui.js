@@ -64,6 +64,20 @@ export function h(tag, attrs, ...children) {
   return build(null, tag, attrs, children);
 }
 
+/** el.replaceChildren(...kids), but like h(): arrays are flattened and null/false skipped.
+ *  The native call would print "null" or join an array into text. Returns el. */
+export function fill(el, ...kids) {
+  el.replaceChildren();
+  appendKids(el, kids);
+  return el;
+}
+
+/** el.append(...kids) with h()'s rules for arrays and null/false. Returns el. */
+export function add(el, ...kids) {
+  appendKids(el, kids);
+  return el;
+}
+
 /** The SVG twin of h(), for charts and overlays: svg('rect', {x, y, width, height}). */
 export function svg(tag, attrs, ...children) {
   if (isChildish(attrs)) return build(SVG_NS, tag, null, [attrs, ...children]);

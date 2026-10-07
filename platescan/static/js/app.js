@@ -3,7 +3,7 @@
 // mount(root, params) -> cleanup.
 import { get } from './api.js';
 import {
-  OUTCOMES, ackAlert, alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fmtTime, h, icon, isMac, isPossible, modKey,
+  OUTCOMES, ackAlert, alertLabel, closeDialogs, debounce, emptyState, errMessage, failed, fill, fmtTime, h, icon, isMac, isPossible, modKey,
   onKey, outcomeChoice, pairs, plateHref, readChip, sentence, timeAgo, toast, verifyNotice, whereOf,
 } from './ui.js';
 import { pulse, reducedMotion, routeTransition } from './motion.js';
@@ -416,7 +416,7 @@ function renderBanner({ pulse: arriving = false } = {}) {
   const more = alertQueue.length - 1;
 
   bannerEl.classList.toggle('is-possible', possible); // orange: a lookalike read of a watched plate
-  bannerEl.replaceChildren(
+  fill(bannerEl,
     h('span', { class: 'alert-icon' }, icon('bell')),
     h('div', { class: 'alert-body' },
       h('div', { class: 'alert-head' },

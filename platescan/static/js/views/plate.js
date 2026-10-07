@@ -13,7 +13,7 @@ import { bus, navigate, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, askReason, exportWithReason, holdBadge, coalesce, dialog, emptyState, errMessage, failed, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
+  DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, askReason, exportWithReason, holdBadge, coalesce, dialog, emptyState, errMessage, failed, fill, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
   isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
   outcomeChoice, outcomeLine, verifyNotice, watchPlate, whereOf,
 } from '../ui.js';
@@ -607,7 +607,7 @@ export function mount(root, params) {
     const about = h('div', { class: 'panel pd-about' },
       listPanel(s), watchPanel(Array.isArray(s.watch) ? s.watch : []), vehiclePanel(s));
     const timeline = timelineNode(events);
-    view.replaceChildren(
+    fill(view,
       h('header', { class: 'pd-head' }, h('div', { class: 'pd-hero' }, chip, status), facts.node),
       about,
       timeline,
