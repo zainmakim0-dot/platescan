@@ -125,6 +125,22 @@ function toSearch(query) {
  *  URLSearchParams, a string ("range=7d" or "?range=7d") or an object (null, undefined and
  *  '' values are left out; an array repeats its key). The #fragment and history.state are
  *  kept. Returns false when the browser refused the change (Safari limits how often). */
+/** Like replaceQuery(), but adds a history entry, so Back returns to the query before:
+ *  for a step a person takes on purpose, like a page of results. Back remounts the view at
+ *  that address. Returns false when the browser refused the change. */
+export function pushQuery(query) {
+  const search = toSearch(query);
+  if (search !== location.search) {
+    try {
+      history.pushState(null, '', location.pathname + search);
+    } catch {
+      return false;
+    }
+  }
+  rendered = currentPage();
+  return true;
+}
+
 export function replaceQuery(query) {
   const search = toSearch(query);
   if (search !== location.search) {

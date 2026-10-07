@@ -73,7 +73,7 @@ export function complianceGroup(kit) {
       hint: 'Who runs these cameras. It is on the privacy page and the signs.' }),
     textRow({ key: 'operator_contact', label: 'Contact for requests', max: 200, placeholder: 'Like: privacy@maplecourt.example or 555-0142',
       hint: 'Where people ask what is kept about their plate, or ask for it to be deleted.' }),
-    textRow({ key: 'operator_website', label: 'Public policy website', max: 300, type: 'url', placeholder: 'https://example.com/plate-readers',
+    textRow({ key: 'operator_website', label: 'Public policy website', max: 200, type: 'url', placeholder: 'https://example.com/plate-readers',
       hint: 'Post your plate reader policy on your own public website and put its address here. The printed sign links to this address, so a sign needs it first.',
       check: websiteProblem }),
   ], { title: 'Who runs these cameras' });

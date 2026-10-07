@@ -288,3 +288,37 @@ def test_overview_alert_reloads_never_go_back_in_time():
     body = body[:body.index("\n  }\n")]
     assert "fresh('alerts')" in body and "mine !== alertsToken" in body
     assert "alerts: null" in src
+
+
+def test_audit_until_is_the_next_local_midnight():
+    # F8: dayStart + 86400 is an hour off on the days the clocks change.
+    src = _src("views/audit.js")
+    assert "+ 86400" not in src
+    assert "Number(m[3]) + 1)" in src and "const until = dayEnd(state.to);" in src
+
+
+def test_plates_empty_state_offers_only_what_the_role_can_do():
+    # F9: a viewer was offered Scan and Add camera.
+    src = _src("views/plates.js")
+    assert "canOperate() ? { label: 'Scan a photo'" in src
+    assert "isAdmin() ? { label: 'Add camera'" in src
+
+
+def test_compliance_text_limits_match_the_server():
+    # F11: the website field allowed 300 characters; the server takes 200.
+    services = (STATIC.parent / "services.py").read_text()
+    limits = dict(re.findall(r'"(operator_\w+|sharing_statement)": \("[^"]+", (\d+)\)', services))
+    assert limits, "TEXT_KEYS not found"
+    src = _src("views/settings-compliance.js")
+    for key, n in limits.items():
+        m = re.search(rf"key: '{key}',[^}}]*?max: (\d+)", src)
+        assert m and m.group(1) == n, (key, m and m.group(1), n)
+
+
+def test_plates_paging_adds_history_entries():
+    # F14: Back skipped every page of results.
+    app = _src("app.js")
+    assert re.search(r"export function pushQuery\(query\) \{[^}]*history\.pushState", app)
+    src = _src("views/plates.js")
+    body = src[src.index("function setPage(page)"):]
+    assert "writeUrl({ push: state.page !== was })" in body[:body.index("\n  }\n")]

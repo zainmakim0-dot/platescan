@@ -11,8 +11,8 @@
 // rows new to the list fade in. A row that arrives live fades in and tints once. The text is
 // in the DOM before any of it moves.
 import { get, url } from '../api.js';
-import { bus, navigate, replaceQuery, setTitle } from '../app.js';
-import { isAdmin } from '../session.js';
+import { bus, navigate, pushQuery, replaceQuery, setTitle } from '../app.js';
+import { canOperate, isAdmin } from '../session.js';
 import { countUp, flipIn, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
   alertBadge, coalesce, holdBadge, debounce, emptyState, errMessage, exportWithReason, fmtClock, fmtDuration, fmtTime, h, icon, isoTime, listBadge, pct,
@@ -293,8 +293,11 @@ export function mount(root, params) {
   reveal(view);
 
   // -- state changes --
-  function writeUrl() {
-    replaceQuery(toQuery(state));
+  // A filter rewrites the current entry; a page of results is a new one, so Back returns to
+  // the page before.
+  function writeUrl({ push = false } = {}) {
+    if (push) pushQuery(toQuery(state));
+    else replaceQuery(toQuery(state));
   }
 
   function syncControls() {
@@ -338,8 +341,9 @@ export function mount(root, params) {
   const typed = debounce(() => { writeUrl(); load({ typing: true }); }, 250);
 
   function setPage(page) {
+    const was = state.page;
     state = { ...state, page: Math.max(1, page) };
-    writeUrl();
+    writeUrl({ push: state.page !== was });
     load({ top: true });
   }
 
@@ -448,9 +452,10 @@ export function mount(root, params) {
         ? emptyState({
           icon: 'plates', title: 'Nothing read yet',
           body: 'Every plate a scan or a camera reads is kept here, searchable by plate or pattern.',
+          // Only what this account can do: an operator scans, an administrator adds cameras.
           action: [
-            { label: 'Scan a photo', href: '/scan', kind: 'primary', icon: 'scan' },
-            { label: 'Add camera', href: '/cameras', icon: 'camera' },
+            canOperate() ? { label: 'Scan a photo', href: '/scan', kind: 'primary', icon: 'scan' } : null,
+            isAdmin() ? { label: 'Add camera', href: '/cameras', icon: 'camera' } : null,
           ],
         })
         : emptyState({

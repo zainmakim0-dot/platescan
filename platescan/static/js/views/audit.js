@@ -21,6 +21,14 @@ function dayStart(value) {
   return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() / 1000;
 }
 
+/** "2026-10-05" -> Unix seconds at the next local midnight (the end of that day), or null.
+ *  Not a fixed 86400 seconds later: a day when the clocks change is 23 or 25 hours long. */
+function dayEnd(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime() / 1000;
+}
+
 function readState(q) {
   const page = Math.max(1, Math.floor(Number(q.get('page')) || 1));
   return {
@@ -117,9 +125,9 @@ export function mount(root, params) {
   function apiFilters() {
     const f = { user: state.user, action: state.action, q: state.q.trim() };
     const since = dayStart(state.from);
-    const until = dayStart(state.to);
+    const until = dayEnd(state.to);
     if (since !== null) f.since = since;
-    if (until !== null) f.until = until + 86400; // through the end of that day
+    if (until !== null) f.until = until; // through the end of that day
     return f;
   }
 
