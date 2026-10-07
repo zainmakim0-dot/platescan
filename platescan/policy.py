@@ -78,8 +78,12 @@ def _join(items: list[str], word: str = "and") -> str:
     return ", ".join(items[:-1]) + f" {word} " + items[-1]
 
 
-def _kept(days: int) -> str:
-    return f"{days} days" if days else "until they are deleted"
+def _kept(days: int, singular: bool = False) -> str:
+    """How long, after "kept": the subject is plural ("Records are kept ...") unless `singular`
+    ("Information is kept ...", "Data is kept ...")."""
+    if days:
+        return f"for {days} days"
+    return "until it is deleted" if singular else "until they are deleted"
 
 
 def _ul(items: list[str]) -> str:
@@ -150,7 +154,7 @@ and this page publishes itself.</p>""")
     if fv:
         security.append("The computer's disk is encrypted (FileVault).")
 
-    retention = [f"Reads, photos and alerts are deleted automatically after {_kept(days)}."
+    retention = [f"Reads, photos and alerts are deleted automatically after {days} days."
                  if days else "Reads, photos and alerts are kept until we delete them; we have not set an automatic "
                  "deletion period."]
     retention.append("A particular read may be kept longer only while it is needed for an ongoing investigation, "
@@ -246,13 +250,13 @@ et ne sont pas vendus. Vous pouvez demander l'accès à vos renseignements.</p>
 <p>Politique de confidentialité : {url} · Renseignements : {contact}</p></div>"""
     en_ca = f"""<div lang="en"><h2>Automated licence plate recognition in use</h2>
 <p>Cameras on this property automatically read and record licence plates and vehicle images for {why_en}.</p>
-<p>Operated by {name}. Information is kept {_kept(days)} and is not sold. You may request access to your
+<p>Operated by {name}. Information is kept {_kept(days, singular=True)} and is not sold. You may request access to your
 information.</p>
 <p>Privacy policy: {url} · Questions: {contact}</p></div>"""
     gdpr = f"""<section class="sign" lang="en"><h2>Automatic number plate recognition (ANPR) in operation</h2>
 <p>Images and number plates are recorded for {why_en}.</p>
 <p>Controller: {name}. Contact: {contact}.</p>
-<p>Lawful basis: legitimate interests. Data is kept {_kept(days)} and is not sold. You have the right to access
+<p>Lawful basis: legitimate interests. Data is kept {_kept(days, singular=True)} and is not sold. You have the right to access
 your data, and to object or ask for erasure.</p>
 <p>Full privacy notice: {url}</p></section>"""
     code = s.get("jurisdiction") or ""

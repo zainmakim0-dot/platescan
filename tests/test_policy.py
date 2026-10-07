@@ -104,3 +104,14 @@ def test_privacy_describes_deletion_accurately(svc):
     assert "Deleted information is overwritten" not in t                  # photos are unlinked, not overwritten
     assert "database records are overwritten" in t and "photo files are deleted from the disk" in t
     assert svc.store._q("PRAGMA secure_delete")[0][0] == 1                # what makes the first half true
+
+
+def test_sign_wording_with_no_retention_period_is_grammatical():
+    from platescan.policy import signs_html
+    for code in ("CA-ON", "CA-QC", "GB", "DE", ""):
+        t = signs_html({"jurisdiction": code, "retention_days": 0, "purposes": ["Security"]}, "https://x/privacy")
+        assert "Information is kept until they" not in t and "Data is kept until they" not in t, code
+    t = signs_html({"jurisdiction": "", "retention_days": 0}, "u")
+    assert "Information is kept until it is deleted" in t and "Data is kept until it is deleted" in t
+    assert "Records are kept until they are deleted" in t
+    assert "Records are kept for 30 days" in signs_html({"jurisdiction": "", "retention_days": 30}, "u")
