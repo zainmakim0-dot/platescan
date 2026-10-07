@@ -571,15 +571,22 @@ bus.on('alert', async data => {
   if (!data || typeof data !== 'object') return;
   if (!data.test) setAlertCount(openAlerts + 1);
   if (settings.notify_sound) chime();
-  await cameraNameFor(data.event); // a camera added since the page loaded: name it first
+  // Queued at once, so an answer to it from another tab (alerts.ack) that arrives while a
+  // camera name loads still finds it.
   alertQueue = [data, ...alertQueue].slice(0, 20);
   renderBanner({ pulse: true });
+  const ev = data.event;
+  const unnamed = ev && ev.camera_id != null && !cameraNames.has(ev.camera_id);
+  if (unnamed) await cameraNameFor(ev); // a camera added since the page loaded: name it too
+  if (unnamed && alertQueue[0] === data) renderBanner(); // still the one shown
   notifyBrowser(data);
 });
 bus.on('alerts.ack', data => {
   const id = data && data.id;
+  const ids = data && Array.isArray(data.ids) ? new Set(data.ids.map(Number)) : null;
   const before = alertQueue.length;
-  alertQueue = id === undefined || id === null ? alertQueue.filter(a => a.test) : alertQueue.filter(a => a.alert !== id);
+  alertQueue = ids ? alertQueue.filter(a => !ids.has(a.alert))
+    : id === undefined || id === null ? alertQueue.filter(a => a.test) : alertQueue.filter(a => a.alert !== id);
   if (alertQueue.length !== before) renderBanner();
   refreshAlertCount();
 });

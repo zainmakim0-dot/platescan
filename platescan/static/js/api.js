@@ -108,6 +108,19 @@ function qs(params) {
   return s ? `?${s}` : '';
 }
 
+/** download(path, {signal}) -> {blob, name}: a file the server sends, fetched whole, so a
+ *  refusal (signed out, not allowed, a bad filter) is an ApiError with the server's reason
+ *  instead of a broken download. `name` is the server's filename, or ''. */
+export async function download(path, { signal } = {}) {
+  const r = await request(path, { signal });
+  if (!r.ok) await handle(r, signal); // throws the server's reason
+  const cd = r.headers.get('content-disposition') || '';
+  const m = /filename\*=UTF-8''([^;]+)/i.exec(cd) || /filename="?([^";]+)"?/i.exec(cd);
+  let name = '';
+  try { name = m ? decodeURIComponent(m[1].trim()) : ''; } catch { name = m[1].trim(); }
+  return { blob: await r.blob(), name };
+}
+
 /** get(path, params, {signal}) -> the parsed JSON (or text). */
 export async function get(path, params, { signal } = {}) {
   return handle(await request(path + qs(params), { headers: { Accept: 'application/json' }, signal }), signal);

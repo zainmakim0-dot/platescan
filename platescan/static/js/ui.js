@@ -5,7 +5,7 @@
 
 // api.js imports toast() from here, so the two modules import each other. That is safe:
 // neither calls the other while it is being loaded, only later, from inside functions.
-import { get, send } from './api.js';
+import { download, get, send } from './api.js';
 import { reducedMotion } from './motion.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -824,24 +824,28 @@ export function askReason({
   });
 }
 
-/** Every export asks why first: the reason goes in the audit log with the export. Then the
- *  browser downloads `href` (which may carry filters) with ?reason=. `what` names the file
- *  for the title ("history as CSV"). */
+/** Every export asks why first: the reason goes in the audit log with the export. Then
+ *  `href` (which may carry filters) is fetched with ?reason= and saved: fetched first, so a
+ *  refusal shows its reason in the dialog instead of a "Downloading" toast over a failed
+ *  download. `what` names the file for the title ("history as CSV"). */
 export function exportWithReason({ href, file, what, intro }) {
   return askReason({
     title: `Download ${what}`,
     intro,
     question: 'Why are you downloading this?',
     hint: 'The audit log records every download with your name and this reason.',
-    action: { label: 'Download', icon: 'download' },
-    fn: reason => {
+    action: { label: 'Download', icon: 'download', failed: ['The download', 'start'] },
+    fn: async reason => {
       const u = new URL(href, location.href);
       u.searchParams.set('reason', reason);
-      const a = h('a', { href: u.pathname + u.search, download: file || '', hidden: true });
+      const { blob, name } = await download(u.pathname + u.search); // throws: shown in the dialog
+      const obj = URL.createObjectURL(blob);
+      const a = h('a', { href: obj, download: name || file || '', hidden: true });
       document.body.append(a);
       a.click();
       a.remove();
-      toast(`Downloading ${what}`, { kind: 'ok' });
+      setTimeout(() => URL.revokeObjectURL(obj), 60_000);
+      toast(`Downloaded ${what}`, { kind: 'ok' });
     },
   });
 }

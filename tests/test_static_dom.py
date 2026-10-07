@@ -322,3 +322,23 @@ def test_plates_paging_adds_history_entries():
     src = _src("views/plates.js")
     body = src[src.index("function setPage(page)"):]
     assert "writeUrl({ push: state.page !== was })" in body[:body.index("\n  }\n")]
+
+
+def test_alert_is_queued_before_its_camera_name_loads():
+    # F10: an answer from another tab while the camera name loaded was missed.
+    src = _src("app.js")
+    body = src[src.index("bus.on('alert', async data => {"):]
+    body = body[:body.index("\n});\n")]
+    assert body.index("alertQueue = [data, ...alertQueue]") < body.index("await cameraNameFor(")
+
+
+def test_exports_are_fetched_before_saying_downloaded():
+    # F12: "Downloading…" showed over a refused (401/403) download.
+    api = _src("api.js")
+    assert re.search(r"export async function download\(path", api)
+    ui = _src("ui.js")
+    body = ui[ui.index("export function exportWithReason("):]
+    body = body[:body.index("\n}\n")]
+    assert "await download(" in body and "URL.createObjectURL(blob)" in body
+    assert body.index("await download(") < body.index("toast(")
+    assert "Downloading" not in body
