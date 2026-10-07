@@ -186,6 +186,9 @@ def test_an_administrator_set_password_must_be_changed_before_anything_else(app,
     assert r.status_code == 403 and "new password" in r.json()["detail"]
     assert r.headers["X-Platescan-Error"] == "must-change"
     assert kim.get("/api/me").json()["must_change"] is True
+    r = kim.post("/api/me/password", json={"current": "temporary-pass-1", "new": "temporary-pass-1"})
+    assert r.status_code == 400 and "not the one you have now" in r.json()["detail"]
+    assert kim.get("/api/me").json()["must_change"] is True               # still the admin's password
     assert kim.post("/api/me/password", json={"current": "temporary-pass-1", "new": "kims-own-password"}).status_code == 200
     assert kim.get("/api/events").status_code == 200
 
@@ -500,3 +503,14 @@ def test_browsing_history_is_audited_once_per_page_per_ten_minutes(app, svc, mon
 def admin_label(app):
     admin = signed_in(app, "admin", client=LOCAL, base_url=LOCAL_URL)
     return admin.get("/api/audit").json()["actions"]["browse"]
+
+
+def test_a_password_of_spaces_is_refused_everywhere(svc):
+    blank, spaced = " " * 12, " a b c d e f g "  # 15 characters, 7 of them not spaces
+    for pw in (blank, spaced, "\t\n" * 8):
+        with pytest.raises(ValueError, match="not spaces"):
+            svc.accounts.add_user("sam", pw, "viewer")
+    svc.accounts.add_user("sam", "correct horse battery", "viewer")         # spaces inside are fine
+    with pytest.raises(ValueError, match="not spaces"):
+        svc.accounts.create_first_admin("root", blank) if svc.accounts.needs_setup() else svc.accounts.update_user(
+            svc.store.get_user(username="sam")["id"], password=blank)

@@ -30,6 +30,7 @@ SESSION_LIFE = 7 * 86400
 IDLE_TIMEOUT = 12 * 3600
 TOUCH_EVERY = 60.0  # seconds: a session's last_seen is written at most this often, not per request
 MIN_PASSWORD, MAX_PASSWORD = 12, 1024
+MIN_VISIBLE = 8  # of those, characters other than spaces
 MAX_USERNAME = 64
 MAX_PURPOSE = 200
 USERNAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]*")
@@ -91,6 +92,8 @@ def check_password_rules(password) -> str:
         raise ValueError(f"Use a password of at least {MIN_PASSWORD} characters.")
     if len(password) > MAX_PASSWORD:
         raise ValueError(f"Use a password of at most {MAX_PASSWORD} characters.")
+    if sum(not ch.isspace() for ch in password) < MIN_VISIBLE:  # twelve spaces is not a password
+        raise ValueError(f"Use a password with at least {MIN_VISIBLE} characters that are not spaces.")
     return password
 
 
@@ -286,7 +289,10 @@ class Accounts:
         if not verify_password(current if isinstance(current, str) else "", self.store.user_pw_hash(user["id"])):
             self.throttle.failed(user["username"])
             raise ValueError("Your current password is not right.")
-        pw = hash_password(check_password_rules(new))
+        check_password_rules(new)
+        if new == current:  # a forced change must not keep the temporary password an admin knows
+            raise ValueError("Choose a new password, not the one you have now.")
+        pw = hash_password(new)
         self.store.update_user(user["id"], pw_hash=pw, must_change=False)
         self.store.delete_user_sessions(user["id"], keep=user.get("session"))
 
