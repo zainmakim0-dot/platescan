@@ -1300,8 +1300,11 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 @keyframes dialog-in { from { transform: scale(.96); opacity: 0; } }
 .dialog-inner { display: grid; gap: 16px; padding: 18px 20px 20px 24px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-right: -8px; }
-.dialog-head h2 { font-size: 22px; font-weight: 600; }
+.dialog-head h2 { min-width: 0; font-size: 22px; font-weight: 600; }
 .dialog-body { display: grid; gap: 12px; }
+/* a long unbroken name (a camera, a pasted address) wraps instead of widening the dialog */
+.dialog-head h2, .dialog-body { overflow-wrap: anywhere; }
+.dialog-body > * { min-width: 0; }
 .dialog-body > p, .dialog .hint { color: var(--text-2); }
 .dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 /* why an action failed: its own line above the buttons */
@@ -1356,6 +1359,9 @@ dl.pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .search-results li:hover { background: var(--fill); }
 .search-results li[aria-selected="true"] { background: var(--accent-tint); }
 .search-results .search-meta { color: var(--text-2); font-size: 13px; letter-spacing: 0; }
+/* what was typed is echoed back: a long unbroken query wraps inside the panel */
+.search-status, .search-results li { overflow-wrap: anywhere; }
+.search-results li > * { min-width: 0; }
 .search-results .search-all { color: var(--accent-text); }
 .search-results .search-all .icon { color: var(--accent); }
 

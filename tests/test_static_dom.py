@@ -342,3 +342,10 @@ def test_exports_are_fetched_before_saying_downloaded():
     assert "await download(" in body and "URL.createObjectURL(blob)" in body
     assert body.index("await download(") < body.index("toast(")
     assert "Downloading" not in body
+
+
+def test_long_unbroken_text_wraps_in_dialogs_and_search():
+    # F13: a long camera name or query widened the dialog past its edge.
+    css = (STATIC / "app.css").read_text()
+    assert re.search(r"\.dialog-head h2, \.dialog-body \{ overflow-wrap: anywhere; \}", css)
+    assert re.search(r"\.search-status, \.search-results li \{ overflow-wrap: anywhere; \}", css)
