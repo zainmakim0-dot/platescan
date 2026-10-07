@@ -430,6 +430,8 @@ export function whereOf(ev, names) {
   const id = ev && ev.camera_id;
   if (id !== null && id !== undefined) {
     const name = typeof names === 'function' ? names(id) : names && names.get(id);
+    // A removed camera's sightings keep its name (events.camera_name): show it, marked removed.
+    if (!name && ev.camera_name) return ['Camera', `${ev.camera_name} (removed)`];
     return ['Camera', name || `Camera ${id}`];
   }
   const source = ev && ev.source;
