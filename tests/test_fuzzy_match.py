@@ -211,3 +211,10 @@ def test_near_snaps_only_to_the_unique_nearest_plate(reg):
 
 def clean(p):
     return p.replace("-", "")
+
+
+def test_missing_repeated_character_counts_the_whole_run_as_its_neighbours(reg):
+    # A low-res photo read DSMM-012 as DSM012: the second M was unsure (0.895), so the missing M
+    # beside it may be put back, whichever of the two Ms the alignment calls missing.
+    assert reg.match("DSM012", [0.455, 1.0, 0.982, 0.895, 0.973, 0.98]).record.plate == "DSMM-012"
+    assert reg.match("DSM012", [0.999, 0.999, 0.999, 0.999, 0.98, 0.98]) is None

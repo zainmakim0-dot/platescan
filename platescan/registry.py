@@ -307,8 +307,15 @@ class CsvRegistry:
             for op in extra:
                 if not self._unsure(chars, op[1]):
                     return False
-            for op in missing:
-                if not (self._unsure(chars, op[1] - 1) or self._unsure(chars, op[1])):
+            for _, i, j in missing:
+                # the gap may sit anywhere in a run of the missing character (DSM012 lacks
+                # either M of DSMM-012): its neighbours are every character of that run, plus one
+                lo, hi = i, i
+                while lo > 0 and cand[lo - 1] == hit[j]:
+                    lo -= 1
+                while hi < len(cand) and cand[hi] == hit[j]:
+                    hi += 1
+                if not any(self._unsure(chars, k) for k in range(lo - 1, hi + 1)):
                     return False
         return True
 
