@@ -349,3 +349,12 @@ def test_long_unbroken_text_wraps_in_dialogs_and_search():
     css = (STATIC / "app.css").read_text()
     assert re.search(r"\.dialog-head h2, \.dialog-body \{ overflow-wrap: anywhere; \}", css)
     assert re.search(r"\.search-status, \.search-results li \{ overflow-wrap: anywhere; \}", css)
+
+
+def test_add_camera_tests_the_source_before_saving():
+    # F15: the README says Add camera tests the connection first; it saved without.
+    src = _src("views/cameras.js")
+    body = src[src.index("const save = async () => {"):]
+    body = body[:body.index("\n    };\n")]
+    assert body.index("await probe()") < body.index("send('POST', '/api/cameras'")
+    assert "'Add anyway'" in body and "'Save anyway'" in body

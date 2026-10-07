@@ -1027,48 +1027,67 @@ export function mount(root) {
     // Test connection
     const probeOut = h('p', { class: 'cam-probe', role: 'status' });
     let probeCtl = 0;
+    let probedOk = null; // the source that last connected
+    let anyway = null; // the source that failed its test and the person chose to save anyway
+    /** Test the source in the field and show the result. Resolves to {ok, error} (error: the
+     *  sentence shown), or null when a newer test or an edit overtook it. */
+    async function probe() {
+      const source = sourceIn.value.trim();
+      const ticket = ++probeCtl;
+      probeBtn.disabled = true;
+      probeOut.dataset.state = 'busy';
+      probeOut.replaceChildren(h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i'))),
+        'Testing the connection…');
+      try {
+        // An unchanged source is the masked one the server showed: it tests the stored one.
+        const r = await send('POST', '/api/cameras/probe', editing ? { source, camera_id: cam.id } : { source });
+        if (ticket !== probeCtl || !probeOut.isConnected) return null;
+        let result;
+        if (r && r.ok) {
+          probeOut.dataset.state = 'ok';
+          probeOut.replaceChildren(h('span', { class: 'dot green' }), `Connected: ${r.width}×${r.height}`);
+          probedOk = source;
+          result = { ok: true };
+        } else {
+          const error = safeText(r && r.error ? failed('The source', 'open', r.error) : 'The source did not open.');
+          probeOut.dataset.state = 'error';
+          probeOut.replaceChildren(h('span', { class: 'dot red' }), error);
+          result = { ok: false, error };
+        }
+        if (moving()) probeOut.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: EASE.out });
+        return result;
+      } catch (err) {
+        if (ticket !== probeCtl || !probeOut.isConnected) return null;
+        const error = safeText(failed('The connection test', 'run', err));
+        probeOut.dataset.state = 'error';
+        probeOut.replaceChildren(h('span', { class: 'dot red' }), error);
+        return { ok: false, error };
+      } finally {
+        if (ticket === probeCtl) probeBtn.disabled = false;
+      }
+    }
     const probeBtn = btn({
       label: 'Test connection', kind: 'sm',
-      fn: async () => {
-        const source = sourceIn.value.trim();
-        if (!source) {
+      fn: () => {
+        if (!sourceIn.value.trim()) {
           sourceF.setError('Enter a camera number, a stream address, or a video file path to test.');
           sourceIn.focus();
           return;
         }
         sourceF.setError('');
-        const ticket = ++probeCtl;
-        probeBtn.disabled = true;
-        probeOut.dataset.state = 'busy';
-        probeOut.replaceChildren(h('span', { class: 'spinner spin', 'aria-hidden': 'true' }, Array.from({ length: 8 }, () => h('i'))),
-          'Testing the connection…');
-        try {
-          // An unchanged source is the masked one the server showed: it tests the stored one.
-          const r = await send('POST', '/api/cameras/probe', editing ? { source, camera_id: cam.id } : { source });
-          if (ticket !== probeCtl || !probeOut.isConnected) return;
-          if (r && r.ok) {
-            probeOut.dataset.state = 'ok';
-            probeOut.replaceChildren(h('span', { class: 'dot green' }), `Connected: ${r.width}×${r.height}`);
-          } else {
-            probeOut.dataset.state = 'error';
-            probeOut.replaceChildren(h('span', { class: 'dot red' }),
-              safeText(r && r.error ? failed('The source', 'open', r.error) : 'The source did not open.'));
-          }
-          if (moving()) probeOut.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: EASE.out });
-        } catch (err) {
-          if (ticket !== probeCtl || !probeOut.isConnected) return;
-          probeOut.dataset.state = 'error';
-          probeOut.replaceChildren(h('span', { class: 'dot red' }), safeText(failed('The connection test', 'run', err)));
-        } finally {
-          if (ticket === probeCtl) probeBtn.disabled = false;
-        }
+        probe();
       },
     });
+    const saveLabel = editing ? 'Save' : 'Add camera';
+    const saveBtn = () => probeOut.closest('dialog')?.querySelector('.dialog-foot .btn.primary');
+    const setSaveLabel = text => { const b = saveBtn(); if (b) b.replaceChildren(text); };
     sourceIn.addEventListener('input', () => {
       probeCtl += 1;
       probeBtn.disabled = false;
       probeOut.replaceChildren();
       delete probeOut.dataset.state;
+      probedOk = null;
+      if (anyway !== null) { anyway = null; setSaveLabel(saveLabel); formErr.hidden = true; }
     });
 
     const advancedOpen = (cfg.min_plate_px ?? 0) !== 0 || (cfg.max_fps ?? DEFAULT_FPS) !== DEFAULT_FPS;
@@ -1122,6 +1141,22 @@ export function mount(root) {
       // The server shows a source with its password masked (rtsp://user:•••@host/…). Unless it
       // was edited, leave it out, so the stored one stays.
       if (editing && source === String(cam.source || '').trim()) delete payload.source;
+      // A new source is tested before it is saved (it would only fail later, on the camera's
+      // card). When it does not connect, the error shows and the button offers to save anyway:
+      // a camera that is off right now can still be added.
+      if (payload.source !== undefined && source !== probedOk && source !== anyway) {
+        const t = await probe();
+        if (!t) return false; // overtaken by an edit
+        if (!t.ok) {
+          anyway = source;
+          formErr.textContent = editing
+            ? 'The camera did not connect with this source. Check it, or save it anyway.'
+            : 'The camera did not connect. Check the source, or add it anyway.';
+          formErr.hidden = false;
+          setSaveLabel(editing ? 'Save anyway' : 'Add anyway');
+          return false;
+        }
+      }
       try {
         if (editing) {
           await send('PATCH', `/api/cameras/${cam.id}`, payload);
@@ -1145,7 +1180,7 @@ export function mount(root) {
       body,
       actions: [
         { label: 'Cancel', kind: 'ghost' },
-        { label: editing ? 'Save' : 'Add camera', kind: 'primary', fn: save },
+        { label: saveLabel, kind: 'primary', fn: save },
       ],
       onClose: () => { probeCtl += 1; if (zone) zone.destroy(); },
     });
