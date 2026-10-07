@@ -19,7 +19,7 @@ from ..alerts import OUTCOMES, _pattern_key
 from ..audit import VIEW_DEBOUNCE_S, record
 from ..compliance import is_blocked
 from ..formats import region_choices
-from ..normalize import plate_key, plate_pattern
+from ..normalize import clean_plate, plate_key, plate_pattern
 from ..redact import is_webhook_echo, webhook_shown
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
@@ -319,6 +319,21 @@ def plate_list(request: Request):
     return _list_payload(services(request).registry)
 
 
+def _duplicate_plates(text: str) -> list[tuple[str, list[int]]]:
+    """[(plate key, the file's line numbers that hold it)] for plates listed more than once,
+    as the registry would see them (ABC-123, abc 123 and ABC123 are one plate)."""
+    lines: dict[str, list[int]] = {}
+    reader = csv.DictReader(io.StringIO(text))
+    try:
+        for row in reader:
+            key = clean_plate(row.get("plate") or "")
+            if key:
+                lines.setdefault(key, []).append(reader.line_num)
+    except csv.Error:
+        return []  # the registry's own load reports an unreadable file
+    return [(k, v) for k, v in lines.items() if len(v) > 1]
+
+
 def _replace_list(svc, data: bytes, request: Request | None = None) -> dict:
     try:
         text = data.decode("utf-8-sig")
@@ -334,6 +349,12 @@ def _replace_list(svc, data: bytes, request: Request | None = None) -> dict:
         raise HTTPException(400, "The CSV needs the columns id, plate, special_code.")
     if first is None:
         raise HTTPException(400, "The CSV has the right columns but no plates.")
+    dupes = _duplicate_plates(text)
+    if dupes:
+        shown = "; ".join(f"{key} on lines {', '.join(map(str, lines))}" for key, lines in dupes[:10])
+        more = f" (and {len(dupes) - 10} more)" if len(dupes) > 10 else ""
+        raise HTTPException(400, f"Each plate can be on the list once. These are listed more than once "
+                                 f"(spaces, dashes and letter case don't make a plate different): {shown}{more}.")
     target = svc.paths.plates_csv
     fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".csv")
     try:

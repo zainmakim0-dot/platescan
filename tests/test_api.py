@@ -1035,3 +1035,14 @@ def test_bulk_dismiss_takes_only_the_alerts_shown_and_alerts_filter_by_plate(app
                  {"outcome": "dismissed", "ids": [a2], "id": a2}):
         assert c.post("/api/alerts/ack", json=body).status_code == 400, body
     assert c.get("/api/alerts", params={"open": True}).json()[0]["id"] == a2
+
+
+def test_list_import_refuses_duplicate_plates_with_their_lines(app_svc):
+    c, s = app_svc
+    before = c.get("/api/list").json()["count"]
+    body = b"id,plate,special_code\n1,ABC-123,A\n2,XYZ789,B\n3,abc 123,C\n4,ABC123,D\n5,XYZ-789,E\n6,QQQ111,F\n"
+    r = c.post("/api/list", files={"file": ("p.csv", body, "text/csv")})
+    assert r.status_code == 400
+    d = r.json()["detail"]
+    assert "ABC123 on lines 2, 4, 5" in d and "XYZ789 on lines 3, 6" in d and "QQQ111" not in d
+    assert c.get("/api/list").json()["count"] == before                      # the old list stays
