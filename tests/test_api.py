@@ -957,3 +957,22 @@ def test_scan_refuses_huge_pictures_and_empty_uploads_before_decoding(app_svc):
         assert r.status_code == 413 and "megapixels" in r.json()["detail"], (path, r.text)
         r = c.post(path, files={"image": ("empty.jpg", b"", "image/jpeg")})
         assert r.status_code == 400 and "Could not decode image" in r.json()["detail"], (path, r.text)
+
+
+def test_search_without_letters_or_digits_is_refused_not_everything(app_svc):
+    c, s = app_svc
+    s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=time.time(), chars=[])
+    for q in ("%", "\U0001F697", "*", "  -  ", "ÄÖÜ"):
+        r = c.get("/api/events", params={"q": q})
+        assert r.status_code == 400 and r.json()["detail"] == "Search with letters and digits.", (q, r.text)
+    assert c.get("/api/events", params={"q": "ＡＸＪＬ"}).json()["total"] == 1   # full-width: NFKC
+    assert c.get("/api/events").json()["total"] == 1                            # no q: browsing
+
+
+def test_a_correction_that_would_lose_characters_is_refused(app_svc):
+    c, s = app_svc
+    eid = s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=time.time(), chars=[])
+    r = c.patch(f"/api/events/{eid}", json={"plate": "ÄÖÜ123"})
+    assert r.status_code == 400 and "letters A" in r.json()["detail"]
+    assert s.store.get_event(eid)["plate"] == "AXJL595"
+    assert c.patch(f"/api/events/{eid}", json={"plate": "ＡＸＪＬ５９６"}).json()["plate"] == "AXJL596"

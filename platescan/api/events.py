@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 from .. import formats
 from ..alerts import pattern_matches
 from ..audit import VIEW_DEBOUNCE_S, record
-from ..normalize import clean_plate
+from ..normalize import SEARCH_NEEDS, plate_key, searchable
 from ..store import csv_cell
 from ..accounts import role_at_least
 from .deps import (ADMIN, NEEDS, OPERATOR, VIEWER, bool_field, bool_q, clean_reason, current_user, export_reason,
@@ -38,6 +38,8 @@ BROWSE_DEBOUNCE_S = 600.0  # a polling view: one "browse" row per user, view and
 
 def _filters(request: Request) -> dict:
     q = request.query_params
+    if not searchable(q.get("q", "")):
+        raise HTTPException(400, SEARCH_NEEDS)
     f = {"q": q.get("q", ""), "lookalike": bool(bool_q(q.get("lookalike"))), "source": q.get("source") or None,
          "listed": bool_q(q.get("listed")), "alerts_only": bool(bool_q(q.get("alerts_only"))),
          "hold": True if bool_q(q.get("hold")) else None}
@@ -173,8 +175,15 @@ async def patch_event(request: Request, event_id: int):
     return out
 
 
+LETTERS_ONLY = "Use only letters A\u2013Z and digits."
+
+
 def _plate_key(plate: str) -> str:
-    key = clean_plate(plate)
+    """A typed plate -> its key. Refused when cleaning would drop a letter or digit (\u00c4, \u00df,
+    another script): "\u00c4\u00d6\u00dc123" must not quietly become 123."""
+    key, lost = plate_key(plate)
+    if lost:
+        raise HTTPException(400, LETTERS_ONLY)
     if not key or len(key) > 10:
         raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
     return key
@@ -224,9 +233,7 @@ def plate(request: Request, plate: str):
     """Everything about one plate. A plate never seen still answers 200 with `found: false`
     and the same keys, so a lookup (and "watch this plate") works before it ever turns up."""
     svc = services(request)
-    key = clean_plate(plate)
-    if not key or len(key) > 10:
-        raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
+    key = _plate_key(plate)
     summary = svc.store.plate_summary(key)
     rec = svc.registry.lookup_exact(key) if svc.registry is not None else None  # the plate asked for, as typed
     found = summary is not None
@@ -259,13 +266,6 @@ Sightings: {count}. Sightings removed by the retention period ({retention}) are 
 cannot be included. Readings are machine reads and may be wrong: compare each photo with
 the plate.
 """
-
-
-def _plate_key(plate: str) -> str:
-    key = clean_plate(plate)
-    if not key or len(key) > 10:
-        raise HTTPException(400, "A plate is 1 to 10 letters or digits.")
-    return key
 
 
 @router.get("/api/plates/{plate}/export.zip", dependencies=[ADMIN])

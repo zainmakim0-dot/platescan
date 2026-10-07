@@ -29,6 +29,18 @@ def plate_key(text: str, wildcards: bool = False) -> tuple[str, bool]:
     return "".join(out).upper(), lost
 
 
+SEARCH_NEEDS = "Search with letters and digits."
+
+
+def searchable(q: str) -> bool:
+    """A search that names a plate: blank (no plate filter), or with at least one letter or
+    digit left after normalising. Emoji, '%' or a lone '*' would otherwise match everything."""
+    if not (q or "").strip():
+        return True
+    key, _lost = plate_key(q, wildcards=True)
+    return any(ch.isalnum() for ch in key)
+
+
 def clean_plate(text: str) -> str:
     """Uppercase and keep only letters A-Z and digits (plate_key without the flag)."""
     return plate_key(text)[0]
