@@ -239,8 +239,10 @@ Where alerts go:
 
 - **In the app**, always: a banner on every open page, and a chime (**Settings → Sound**).
 - **macOS Notification Centre** on the Mac running platescan (on by default).
-- **Browser notifications** (off by default; the browser asks permission when you turn them
-  on).
+- **Browser notifications** (off by default). An administrator's **Settings → Allow browser
+  notifications** only allows them; then anyone signed in, whatever their role, turns on
+  **Notifications in this browser** for their own browser (the browser asks permission then).
+  Each browser and device chooses for itself.
 - **A webhook**: an HTTP POST of JSON to the address in Settings, for either only alerts or
   every read. **Send test alert** tries every channel that is on.
 
@@ -402,7 +404,7 @@ with every parameter. Scripts on this Mac (curl and the like) can call it direct
 | `GET /api/cameras/{id}/frame.jpg`, `GET /api/cameras/{id}/stream.mjpg` | the latest picture, or the MJPEG stream |
 | `GET`, `POST /api/videos`; `GET`, `DELETE /api/videos/{id}` | video jobs (form field `video`, up to 500 MB); DELETE cancels |
 | `GET`, `POST /api/watchlist`; `PATCH`, `DELETE /api/watchlist/{id}` | watch rules (`pattern`, `label`, `fuzzy`, `active`); POST with a pattern that has a rule returns that rule, turned back on |
-| `GET /api/alerts?open=true`, `POST /api/alerts/ack` | alerts; ack takes `{"id": n, "outcome": "confirmed" \| "misread" \| "dismissed"}`, or just the outcome for every open alert (400 without one) |
+| `GET /api/alerts?open=true&plate=KEY`, `POST /api/alerts/ack` | alerts (`plate` narrows them to one plate); ack takes `{"id": n, "outcome": "confirmed" \| "misread" \| "dismissed"}` for one alert, or `{"outcome": "dismissed", "ids": [...]}` to dismiss the open alerts among those ids (only dismissed; alerts not named stay open) |
 | `GET`, `PATCH /api/settings` | settings, storage used, the region list, and the vehicle lookup (`provider`, and `error` once the provider refuses the key) |
 | `GET`, `POST /api/list` | the plate list; POST replaces it with the CSV in form field `file` |
 | `POST /api/notify/test` | send a test alert |

@@ -819,27 +819,52 @@ class Store:
         return bool(self._q("SELECT 1 FROM alerts WHERE event_id=? AND watch_id IS ? LIMIT 1",
                             (event_id, watch_id)))
 
-    def list_alerts(self, unacked_only: bool = False, limit: int = 100) -> list[dict]:
+    def list_alerts(self, unacked_only: bool = False, limit: int = 100, plate: str | None = None) -> list[dict]:
+        """Newest first; `plate` (a plate key) narrows them to that plate's alerts."""
+        w, a = [], []
+        if unacked_only:
+            w.append("a.acked=0")
+        if plate:
+            w.append("e.plate=?"); a.append(plate)
         rows = self._q(f"""SELECT a.*, e.plate, e.display, e.crop_path, e.camera_id, e.source, e.first_seen,
                                   e.chars, e.read, e.corrected, e.match_kind, w.label, w.pattern
                            FROM alerts a JOIN events e ON e.id=a.event_id LEFT JOIN watchlist w ON w.id=a.watch_id
-                           {'WHERE a.acked=0' if unacked_only else ''}
-                           ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (limit,))
+                           {('WHERE ' + ' AND '.join(w)) if w else ''}
+                           ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (*a, limit))
         return [{**dict(r), "acked": bool(r["acked"]), "corrected": bool(r["corrected"]),
                  "chars": json.loads(r["chars"]) if r["chars"] else [],
                  "crop_url": f"/media/{r['crop_path']}" if r["crop_path"] else None,
                  "verified": r["outcome"] == "confirmed", "notice": ALERT_NOTICE} for r in rows]
 
-    def ack_alert(self, alert_id: int | None = None, outcome: str = "dismissed", by: str = "",
+    def ack_alert(self, alert_id: int, outcome: str = "dismissed", by: str = "",
                   at: float | None = None) -> int:
-        """Answer one alert (any, again if need be), or every open one: acked, with the outcome
-        ("confirmed" | "misread" | "dismissed"), who answered and when."""
+        """Answer one alert (any, again if need be): acked, with the outcome ("confirmed" |
+        "misread" | "dismissed"), who answered and when."""
         at = time.time() if at is None else at
-        if alert_id is None:
-            return self._x("UPDATE alerts SET acked=1, outcome=?, acked_by=?, acked_at=? WHERE acked=0",
-                           (outcome, by, at)).rowcount
         return self._x("UPDATE alerts SET acked=1, outcome=?, acked_by=?, acked_at=? WHERE id=?",
                        (outcome, by, at, alert_id)).rowcount
+
+    def dismiss_alerts(self, ids: list[int], by: str = "", at: float | None = None) -> list[int]:
+        """Dismiss these alerts, the ones still open among them (an alert already answered keeps
+        its answer). Returns the ids it dismissed. Alerts not named stay open, however new."""
+        at = time.time() if at is None else at
+        done: list[int] = []
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for start in range(0, len(ids), 500):
+                    chunk = list(ids[start:start + 500])
+                    marks = ",".join("?" * len(chunk))
+                    cond = f"acked=0 AND id IN ({marks})"
+                    done += [r[0] for r in self._db.execute(f"SELECT id FROM alerts WHERE {cond}", chunk)]
+                    self._db.execute(f"UPDATE alerts SET acked=1, outcome='dismissed', acked_by=?, acked_at=? "
+                                     f"WHERE {cond}", (by, at, *chunk))
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        return sorted(done)
 
     # -- cameras ---------------------------------------------------------------
     @staticmethod

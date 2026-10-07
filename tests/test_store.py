@@ -90,7 +90,7 @@ def test_watchlist_and_alerts(st):
     assert rows[0]["pattern"] == "AXJL*" and rows[0]["hits"] == 1 and rows[0]["last_hit"] == 1000.0
     al = st.list_alerts(unacked_only=True)
     assert al[0]["plate"] == "AXJL595" and al[0]["label"] == "Stolen" and al[0]["display"] == "AXJL-595"
-    assert st.ack_alert() == 1 and st.list_alerts(unacked_only=True) == []
+    assert st.dismiss_alerts([al[0]["id"]]) == [al[0]["id"]] and st.list_alerts(unacked_only=True) == []
     st.update_watch(w, active=False)
     assert st.list_watch()[0]["active"] is False
     assert st.delete_watch(w) and st.list_watch() == []

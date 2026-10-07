@@ -19,7 +19,7 @@ from ..alerts import OUTCOMES, _pattern_key
 from ..audit import VIEW_DEBOUNCE_S, record
 from ..compliance import is_blocked
 from ..formats import region_choices
-from ..normalize import plate_pattern
+from ..normalize import plate_key, plate_pattern
 from ..redact import is_webhook_echo, webhook_shown
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
@@ -114,36 +114,55 @@ def delete_watch(request: Request, watch_id: int):
     return {"ok": True}
 
 
+MAX_BULK = 1000
+
+
 @router.get("/api/alerts")
-def alerts(request: Request, open: bool = False, limit: int = 100):
-    record(request, "alerts_view", detail={"open": open}, debounce=VIEW_DEBOUNCE_S)
-    return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)))
+def alerts(request: Request, open: bool = False, limit: int = 100, plate: str = ""):
+    key = None
+    if plate:
+        key, lost = plate_key(plate)
+        if lost or not key or len(key) > 10:
+            raise HTTPException(400, "plate is 1 to 10 letters A\u2013Z or digits.")
+    record(request, "alerts_view", detail={"open": open, **({"plate": key} if key else {})},
+           debounce=VIEW_DEBOUNCE_S)
+    return services(request).store.list_alerts(unacked_only=open, limit=min(500, max(1, limit)), plate=key)
 
 
 @router.post("/api/alerts/ack", dependencies=[OPERATOR])
 async def ack(request: Request):
-    """{"id": n, "outcome": ...} answers one alert; without "id", every open alert, and then only
-    as "dismissed". The outcome
-    says what the person found when they compared the photo with the plate: "confirmed",
-    "misread" or "dismissed" (required)."""
+    """{"id": n, "outcome": ...} answers one alert. {"outcome": "dismissed", "ids": [...]}
+    dismisses the open alerts among those ids (the ones the person saw), and only "dismissed":
+    "confirmed" means someone compared that alert's photo with the plate. The outcome says what
+    the person found: "confirmed", "misread" or "dismissed" (required)."""
     svc = services(request)
     body = await json_body(request) if await request.body() else {}
-    alert_id = body.get("id")
+    alert_id, ids = body.get("id"), body.get("ids")
     if alert_id is not None and (isinstance(alert_id, bool) or not isinstance(alert_id, int)):
         raise HTTPException(400, "id must be an alert number.")
     outcome = body.get("outcome")
     if outcome not in OUTCOMES:
         raise HTTPException(400, "Say what you found: outcome must be confirmed (you compared the photo and it "
                                  "matches), misread, or dismissed.")
-    if alert_id is None and outcome != "dismissed":
-        # "confirmed" means someone compared this alert's photo with the plate: it can't be said
-        # of every open alert at once.
-        raise HTTPException(400, "Only dismiss alerts all at once. To mark one confirmed or misread, "
-                                 "compare its photo with the plate and answer that alert.")
+    if alert_id is None and ids is None:
+        raise HTTPException(400, "Say which alerts: id for one, or ids (the alerts shown) to dismiss several.")
+    if alert_id is not None and ids is not None:
+        raise HTTPException(400, "Send id or ids, not both.")
     user = request.state.user
+    if ids is not None:
+        if outcome != "dismissed":
+            raise HTTPException(400, "Only dismiss alerts all at once. To mark one confirmed or misread, "
+                                     "compare its photo with the plate and answer that alert.")
+        if (not isinstance(ids, list) or not ids or len(ids) > MAX_BULK
+                or any(isinstance(i, bool) or not isinstance(i, int) for i in ids)):
+            raise HTTPException(400, f"ids must be a list of 1 to {MAX_BULK} alert numbers.")
+        done = await run_in_threadpool(svc.store.dismiss_alerts, sorted(set(ids)), user.get("username", ""))
+        record(request, "alert_ack", target=f"{len(done)} alerts", detail={"acked": len(done), "outcome": outcome,
+                                                                          "ids": done})
+        svc.bus.publish("alerts.ack", {"id": None, "ids": done, "outcome": outcome})
+        return {"acked": len(done), "outcome": outcome, "ids": done}
     n = await run_in_threadpool(lambda: svc.store.ack_alert(alert_id, outcome, user.get("username", "")))
-    record(request, "alert_ack", target=f"alert {alert_id}" if alert_id is not None else "all alerts",
-           detail={"acked": n, "outcome": outcome})
+    record(request, "alert_ack", target=f"alert {alert_id}", detail={"acked": n, "outcome": outcome})
     svc.bus.publish("alerts.ack", {"id": alert_id, "outcome": outcome})
     return {"acked": n, "outcome": outcome}
 

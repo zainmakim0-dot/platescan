@@ -55,7 +55,9 @@ def test_all_open_alerts_can_only_be_dismissed_at_once(app_svc):  # noqa: F811
     s.store.add_watch("AXJL*", "Stolen")
     c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")})
     for outcome in ("confirmed", "misread"):
-        r = c.post("/api/alerts/ack", json={"outcome": outcome})
+        r = c.post("/api/alerts/ack", json={"outcome": outcome, "ids": [1]})
         assert r.status_code == 400 and "Only dismiss alerts all at once" in r.json()["detail"]
-    assert c.get("/api/alerts?open=true").json()[0]["outcome"] is None
-    assert c.post("/api/alerts/ack", json={"outcome": "dismissed"}).json() == {"acked": 1, "outcome": "dismissed"}
+    [al] = c.get("/api/alerts?open=true").json()
+    assert al["outcome"] is None
+    assert c.post("/api/alerts/ack", json={"outcome": "dismissed", "ids": [al["id"]]}).json() == {
+        "acked": 1, "outcome": "dismissed", "ids": [al["id"]]}

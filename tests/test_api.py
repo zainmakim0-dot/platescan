@@ -128,8 +128,8 @@ def test_watchlist_and_alert_flow(app_svc):
     assert w["id"] and c.get("/api/watchlist").json()[0]["pattern"] == "AXJL*"
     r = c.post("/api/scan?save=true", files={"image": ("a.jpg", jpg(), "image/jpeg")}).json()
     assert r["plates"][0]["alerts"][0]["label"] == "Stolen"
-    assert len(c.get("/api/alerts", params={"open": True}).json()) == 1
-    assert c.post("/api/alerts/ack", json={"outcome": "dismissed"}).json()["acked"] == 1
+    [al] = c.get("/api/alerts", params={"open": True}).json()
+    assert c.post("/api/alerts/ack", json={"outcome": "dismissed", "ids": [al["id"]]}).json()["acked"] == 1
     assert c.get("/api/alerts", params={"open": True}).json() == []
     assert c.patch(f"/api/watchlist/{w['id']}", json={"active": False}).json()["active"] is False
     assert c.delete(f"/api/watchlist/{w['id']}").json() == {"ok": True}
@@ -1010,3 +1010,28 @@ def test_image_decoding_fails_closed(app_svc, monkeypatch):
     monkeypatch.setattr(deps, "MAX_PIXELS", 100)                         # decoded size, checked after
     r = c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")})
     assert r.status_code == 413
+
+
+def test_bulk_dismiss_takes_only_the_alerts_shown_and_alerts_filter_by_plate(app_svc):
+    c, s = app_svc
+    w = s.store.add_watch("AXJL*", "Stolen")
+    t = time.time()
+    a1 = s.store.add_alert(s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=t, chars=[]), w, "watchlist")
+    a2 = s.store.add_alert(s.store.add_event(plate="AXJL596", display="AXJL-596", source="photo", first_seen=t, chars=[]), w, "watchlist")
+    a3 = s.store.add_alert(s.store.add_event(plate="AXJL595", display="AXJL-595", source="photo", first_seen=t, chars=[]), w, "watchlist")
+    s.store.ack_alert(a3, "confirmed", "someone")
+    assert {a["id"] for a in c.get("/api/alerts", params={"plate": "axjl-595"}).json()} == {a1, a3}
+    assert c.get("/api/alerts", params={"plate": "ÄXJL"}).status_code == 400
+    sent = []
+    s.bus.publish = lambda kind, data: sent.append((kind, data))
+    r = c.post("/api/alerts/ack", json={"outcome": "dismissed", "ids": [a1, a3]})
+    assert r.json() == {"acked": 1, "outcome": "dismissed", "ids": [a1]}      # a3 keeps its answer
+    assert sent == [("alerts.ack", {"id": None, "ids": [a1], "outcome": "dismissed"})]
+    assert [a["id"] for a in c.get("/api/alerts", params={"open": True}).json()] == [a2]   # not shown: still open
+    assert {a["id"]: a["outcome"] for a in c.get("/api/alerts", params={"plate": "AXJL595"}).json()} == {
+        a1: "dismissed", a3: "confirmed"}
+    for body in ({"outcome": "dismissed"}, {"outcome": "dismissed", "ids": []}, {"outcome": "dismissed", "ids": ["1"]},
+                 {"outcome": "dismissed", "ids": [True]}, {"outcome": "confirmed", "ids": [a2]},
+                 {"outcome": "dismissed", "ids": [a2], "id": a2}):
+        assert c.post("/api/alerts/ack", json=body).status_code == 400, body
+    assert c.get("/api/alerts", params={"open": True}).json()[0]["id"] == a2
