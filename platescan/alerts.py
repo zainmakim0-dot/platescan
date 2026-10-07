@@ -18,7 +18,7 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 
-from . import camhosts
+from . import camhosts, formats
 from .formats import lookalike_class
 from .normalize import clean_plate
 from .outbox import KEEP_DEAD_S, WebhookOutbox
@@ -240,29 +240,54 @@ class AlertService:
             except Exception as e:  # never break the caller over a UI push
                 log.warning("bus publish failed: %s", e)
 
-    def _rules(self, event: dict, chars, candidates) -> list[tuple[int | None, str, str]]:
-        plate = event["plate"]
+    def _readings(self, event: dict, chars) -> list[tuple[str, tuple]]:
+        """What the plate may be, each with its per-character confidences: the event's plate
+        (the plate list may have snapped the read onto a listed plate), the reading the camera
+        actually produced, and that reading repaired to a home-region shape. The camera's own
+        reading is always checked: a stolen car must not hide behind a listed neighbour."""
+        chars = tuple(chars or ())
+        out = {clean_plate(event["plate"]): chars}
+        raw = clean_plate(event.get("read") or "")
+        if raw:
+            out.setdefault(raw, chars)
+            try:
+                regions = self.settings().get("home_regions") or ()
+                fixed = formats.resolve(raw, chars if len(chars) == len(raw) else (), regions).key
+            except Exception:
+                fixed = raw
+            out.setdefault(fixed, chars)
+        return [(k, c if len(c) == len(k) else ()) for k, c in out.items() if k]
+
+    def _rules(self, event: dict, chars, candidates) -> list[tuple[int | None, str, str, str]]:
+        """(watch id, reason, label, the reading that matched) per rule that fires."""
+        readings = self._readings(event, chars)
+        plate = readings[0][0]
         hits = []
         for w in self.store.list_watch():
             if not w["active"]:
                 continue
-            if pattern_matches(w["pattern"], plate):
-                hits.append((w["id"], "watchlist", w["label"]))
-            elif (w["fuzzy"] and fuzzy_matches(w["pattern"], plate, chars)) or \
-                    any(pattern_matches(w["pattern"], c) for c in candidates):
-                hits.append((w["id"], "watchlist-possible", w["label"]))
+            exact = next((k for k, _ in readings if pattern_matches(w["pattern"], k)), None)
+            fuzzy = None if exact or not w["fuzzy"] else \
+                next((k for k, c in readings if fuzzy_matches(w["pattern"], k, c)), None)
+            cand = None if exact or fuzzy else next((c for c in candidates if pattern_matches(w["pattern"], c)), None)
+            if exact:
+                hits.append((w["id"], "watchlist", w["label"], exact))
+            elif fuzzy or cand:
+                hits.append((w["id"], "watchlist-possible", w["label"], fuzzy or clean_plate(cand)))
         if self.settings().get("alert_unlisted") and not event.get("record_id"):
-            hits.append((None, "unlisted", UNLISTED_LABEL))
+            hits.append((None, "unlisted", UNLISTED_LABEL, plate))
         return hits
 
-    def check(self, event: dict, chars=(), candidates=()) -> list[dict]:
+    def check(self, event: dict | None, chars=(), candidates=()) -> list[dict]:
         created = []
+        if not event:  # the event was deleted before its alerts were checked
+            return created
         try:
             rules = self._rules(event, chars, candidates)
         except Exception:
-            log.exception("alert rule evaluation failed for event %s", event.get("id"))
+            log.exception("alert rule evaluation failed for event %s", (event or {}).get("id"))
             return created
-        for watch_id, reason, label in rules:
+        for watch_id, reason, label, matched in rules:
             try:
                 with self._lock:
                     # The store is the source of truth for "already alerted": only mark a rule
@@ -275,11 +300,13 @@ class AlertService:
                 continue
             alert = {"id": alert_id, "event_id": event["id"], "watch_id": watch_id, "reason": reason,
                      "label": label, "plate": event["plate"], "display": event.get("display", event["plate"]),
-                     "verified": False, "notice": NOTICE}
+                     "matched": matched, "verified": False, "notice": NOTICE}
             created.append(alert)
             self._publish("alert", {"alert": alert_id, "event": event, "reason": reason, "label": label,
                                     "watch_id": watch_id, "verified": False, "notice": NOTICE})
             title = ("Possible match: " if reason == "watchlist-possible" else "Plate alert: ") + alert["display"]
+            if matched != clean_plate(event["plate"]):  # the camera's own reading is the one on the watchlist
+                title += f" (read as {matched})"
             body = f"{label or reason}. {NOTICE}"
             payload = {"alert": alert, "event": event, "watch_id": watch_id, "verified": False, "notice": NOTICE}
             for n in [*self.notifiers, self.webhook]:
@@ -301,11 +328,13 @@ class AlertService:
             except Exception:
                 log.exception("notifier %s failed", type(n).__name__)
 
-    def event(self, event: dict, kind: str) -> None:
+    def event(self, event: dict | None, kind: str) -> None:
+        if not event:  # deleted in the meantime: nothing to announce
+            return
         self._publish(f"event.{kind}", {"event": event})
         try:
             if self.settings().get("webhook_events") == "all" and self.webhook.enabled():
                 self.webhook.send(f"Plate {kind}: {event.get('display', event['plate'])}", event.get("source", ""),
                                   {"event": event, "kind": kind})
         except Exception:
-            log.exception("event webhook failed for event %s", event.get("id"))
+            log.exception("event webhook failed for event %s", (event or {}).get("id"))

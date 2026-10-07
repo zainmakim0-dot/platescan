@@ -353,7 +353,9 @@ class Store:
         if plate:
             w.append("plate=?"); a.append(plate)
         elif q:
-            w.append("plate GLOB ?"); a.append(plate_glob(q, lookalike))
+            # the plate shown, or the reading the camera produced when the list snapped it
+            g = plate_glob(q, lookalike)
+            w.append("(plate GLOB ? OR (read != plate AND read GLOB ?))"); a += [g, g]
         if since is not None:
             w.append("first_seen>=?"); a.append(since)
         if until is not None:
