@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from .formats import REGIONS, lookalike_class
+from .normalize import plate_key
 
 log = logging.getLogger("platescan")
 SCHEMA_VERSION = 6
@@ -178,7 +179,7 @@ def csv_cell(v):
 
 def plate_glob(q: str, lookalike: bool = False) -> str:
     """User pattern -> SQLite GLOB on the plate key. Plain text matches anywhere."""
-    key = re.sub(r"[^A-Z0-9*?]", "", (q or "").upper())
+    key = plate_key(q or "", wildcards=True)[0]  # the shared normaliser (normalize.plate_key)
     if not key:
         return "*"
     if "*" not in key and "?" not in key:

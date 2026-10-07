@@ -1,15 +1,37 @@
 """Clean up raw OCR output into a comparable plate string."""
-import re
 import unicodedata
 from collections.abc import Sequence
 
-_KEEP = re.compile(r"[^A-Z0-9]")
 MAX_PATTERN = 16  # a watchlist pattern longer than any plate (with room for wildcards) is a typo
 
 
+def plate_key(text: str, wildcards: bool = False) -> tuple[str, bool]:
+    """The one normaliser for plate text, used for reads, typed corrections, search keys and
+    watchlist patterns: (key, lost).
+
+    1. NFKC (a full-width ＡＢＣ１２３ from an input method is ABC123).
+    2. Keep only ASCII letters and digits (and * ? when `wildcards`), BEFORE upper-casing, so
+       upper() can never turn a non-ASCII letter into A-Z (ı -> I, ß -> SS).
+    3. Upper-case. Separators (spaces, dashes, dots, OCR's '_' padding) are dropped.
+
+    `lost` is True when a letter or digit outside A-Z/0-9 was dropped (an accented letter, ß,
+    ı, another script): the key then no longer says what was typed, and callers that take
+    typed text refuse it."""
+    text = text or ""
+    if not text.isascii():  # OCR output is ASCII: the hot path skips NFKC
+        text = unicodedata.normalize("NFKC", text)
+    out, lost = [], False
+    for ch in text:
+        if ch.isascii() and (ch.isalnum() or (wildcards and ch in "*?")):
+            out.append(ch)
+        elif ch.isalnum():
+            lost = True
+    return "".join(out).upper(), lost
+
+
 def clean_plate(text: str) -> str:
-    """Uppercase and keep only letters and digits. OCR pads with '_'; drop it."""
-    return _KEEP.sub("", text.upper())
+    """Uppercase and keep only letters A-Z and digits (plate_key without the flag)."""
+    return plate_key(text)[0]
 
 
 def confidence_score(conf: float | Sequence[float]) -> float:
@@ -32,14 +54,9 @@ def plate_pattern(raw: str) -> str:
     dashes and other separators dropped. ValueError, with a sentence to show, when it holds a
     letter outside A-Z (it could never match a read), no letter or digit at all, or is too long
     (never cut short silently)."""
-    text = unicodedata.normalize("NFKC", raw or "").upper()
-    out = []
-    for ch in text:
-        if ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "*?":
-            out.append(ch)
-        elif ch.isalnum():
-            raise ValueError("Use only letters A-Z, digits 0-9, * and ? in a plate pattern.")
-    pattern = "".join(out)
+    pattern, lost = plate_key(raw, wildcards=True)
+    if lost:
+        raise ValueError("Use only letters A-Z, digits 0-9, * and ? in a plate pattern.")
     if not pattern.strip("*?"):
         raise ValueError("Enter a plate or a pattern with at least one letter or digit.")
     if len(pattern) > MAX_PATTERN:

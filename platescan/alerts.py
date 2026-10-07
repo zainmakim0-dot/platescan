@@ -14,14 +14,13 @@ import re
 import subprocess
 import sys
 import threading
-import unicodedata
 from urllib.parse import urlparse, urlsplit
 
 import httpx
 
 from . import camhosts, formats
 from .formats import lookalike_class
-from .normalize import clean_plate
+from .normalize import clean_plate, plate_key
 from .outbox import KEEP_DEAD_S, WebhookOutbox
 from .store import ALERT_NOTICE, DEFAULT_SETTINGS
 
@@ -35,9 +34,9 @@ OUTCOMES = ("confirmed", "misread", "dismissed")
 
 
 def _pattern_key(pattern: str) -> str:
-    # NFKC: a rule stored before patterns were normalised (full-width ＡＢＣ) still matches
-    text = unicodedata.normalize("NFKC", pattern or "").upper()
-    return "".join(ch for ch in text if ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "*?")
+    # the shared normaliser: a rule stored before patterns were normalised (full-width ＡＢＣ)
+    # still matches, and a non-ASCII letter never becomes A-Z
+    return plate_key(pattern, wildcards=True)[0]
 
 
 def pattern_matches(pattern: str, plate: str) -> bool:
