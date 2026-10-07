@@ -29,7 +29,7 @@ from .formats import REGIONS, lookalike_class
 from .normalize import plate_key
 
 log = logging.getLogger("platescan")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 BUSY_TIMEOUT_MS = 5000
 AUDIT_RETRIES = 5
 
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS cameras (
   config TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS watchlist (
-  id INTEGER PRIMARY KEY, pattern TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
   fuzzy INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS alerts (
@@ -154,6 +154,9 @@ V4_COLS = (("events", "hold", "INTEGER NOT NULL DEFAULT 0"), ("alerts", "outcome
 # `dest` is a fingerprint of the webhook address a row was queued for (outbox.fingerprint): it
 # is only ever delivered to that address.
 V5_OUTBOX_COLS = (("event_id", "INTEGER"), ("plate", "TEXT"), ("dest", "TEXT"))
+# v7: what history needs once a rule or camera is gone. An alert keeps its rule's pattern and
+# label when the rule is deleted; a sighting keeps its camera's name when the camera is removed.
+V7_COLS = (("alerts", "rule_pattern", "TEXT"), ("alerts", "rule_label", "TEXT"), ("events", "camera_name", "TEXT"))
 CAMERAS_V2 = """CREATE TABLE cameras_v2 (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, source TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, loop INTEGER NOT NULL DEFAULT 0,
@@ -291,7 +294,10 @@ class Store:
         v5: outbox.event_id and plate (filled in from queued bodies), indexed by event.
         v6: events get AUTOINCREMENT ids, so a deleted event's id is never handed out again (a
         camera still tracking the old visit, an alert or a queued webhook would point at
-        another sighting)."""
+        another sighting).
+        v7: alerts.rule_pattern/rule_label and events.camera_name, filled when a rule or a
+        camera is deleted, so history still says which; the watchlist gets AUTOINCREMENT ids,
+        so a new rule never inherits a deleted rule's alerts."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
@@ -314,7 +320,7 @@ class Store:
                                      "UNION ALL SELECT MAX(camera_id) FROM events)").fetchone()[0] or 0
                     db.execute("DELETE FROM sqlite_sequence WHERE name='cameras'")
                     db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('cameras', ?)", (top,))
-                for table, col, kind in V4_COLS:
+                for table, col, kind in V4_COLS + V7_COLS:
                     if col not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
                 have = {r["name"] for r in db.execute("PRAGMA table_info(outbox)")}
@@ -331,6 +337,7 @@ class Store:
                                (hashlib.sha256((url if isinstance(url, str) else "").encode("utf-8")).hexdigest(),))
                 db.execute("CREATE INDEX IF NOT EXISTS ob_event ON outbox(event_id)")
                 self._migrate_events_autoincrement(db)
+                self._migrate_autoincrement(db, "watchlist", "SELECT MAX(watch_id) FROM alerts")
                 for key in RETIRED_SETTINGS:
                     db.execute("DELETE FROM settings WHERE key=?", (key,))
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -340,6 +347,34 @@ class Store:
                 if db.in_transaction:  # SQLite may already have rolled back (disk full, I/O error)
                     db.execute("ROLLBACK")
                 raise
+
+    @staticmethod
+    def _migrate_autoincrement(db, table: str, also_used: str) -> None:
+        """Rebuild `table` with an AUTOINCREMENT id (a no-op once it has one): same columns,
+        same rows; the sequence starts past every id still stored (`also_used` names the
+        highest id kept elsewhere). v7 does this to the watchlist, so a new rule never takes
+        a deleted rule's id (and its alerts)."""
+        sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+        if "AUTOINCREMENT" in sql.upper():
+            return
+        new, n = re.subn(r"\bid\s+INTEGER\s+PRIMARY\s+KEY\b", "id INTEGER PRIMARY KEY AUTOINCREMENT", sql,
+                         count=1, flags=re.IGNORECASE)
+        if not n:
+            raise sqlite3.DatabaseError(f"{table} table has an unexpected id column")
+        new = re.sub(rf"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?[\"`\[]?{table}[\"`\]]?",
+                     f"CREATE TABLE {table}_ai", new, count=1, flags=re.IGNORECASE)
+        indexes = [r[0] for r in db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (table,))]
+        db.execute(f"DROP TABLE IF EXISTS {table}_ai")
+        db.execute(new)
+        db.execute(f"INSERT INTO {table}_ai SELECT * FROM {table}")
+        db.execute(f"DROP TABLE {table}")
+        db.execute(f"ALTER TABLE {table}_ai RENAME TO {table}")
+        for ix in indexes:
+            db.execute(ix)
+        top = db.execute(f"SELECT MAX(m) FROM (SELECT MAX(id) AS m FROM {table} UNION ALL {also_used})").fetchone()[0] or 0
+        db.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
+        db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, top))
 
     @staticmethod
     def _migrate_events_autoincrement(db) -> None:
@@ -695,7 +730,8 @@ class Store:
             ids = event_ids[start:start + 500]
             marks = ",".join("?" * len(ids))
             for r in self._q(f"""SELECT a.id, a.event_id, a.watch_id, a.reason, a.created_at, a.acked, a.outcome,
-                                        a.acked_by, a.acked_at, w.pattern, w.label
+                                        a.acked_by, a.acked_at, COALESCE(w.pattern, a.rule_pattern) AS pattern,
+                                        COALESCE(w.label, a.rule_label) AS label
                                  FROM alerts a LEFT JOIN watchlist w ON w.id=a.watch_id
                                  WHERE a.event_id IN ({marks}) ORDER BY a.created_at, a.id""", ids):
                 out[r["event_id"]].append({**dict(r), "acked": bool(r["acked"])})
@@ -825,7 +861,20 @@ class Store:
             self._x(f"UPDATE watchlist SET {', '.join(f'{k}=?' for k in f)} WHERE id=?", (*f.values(), watch_id))
 
     def delete_watch(self, watch_id: int) -> bool:
-        return self._x("DELETE FROM watchlist WHERE id=?", (watch_id,)).rowcount > 0
+        """Delete a rule; its alerts keep its pattern and label (rule_pattern, rule_label)."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("UPDATE alerts SET rule_pattern=(SELECT pattern FROM watchlist WHERE id=?), "
+                                 "rule_label=(SELECT label FROM watchlist WHERE id=?) WHERE watch_id=?",
+                                 (watch_id, watch_id, watch_id))
+                n = self._db.execute("DELETE FROM watchlist WHERE id=?", (watch_id,)).rowcount
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        return n > 0
 
     def add_alert(self, event_id: int, watch_id: int | None, reason: str) -> int:
         return self._x("INSERT INTO alerts (event_id, watch_id, reason, created_at) VALUES (?,?,?,?)",
@@ -843,7 +892,8 @@ class Store:
         if plate:
             w.append("e.plate=?"); a.append(plate)
         rows = self._q(f"""SELECT a.*, e.plate, e.display, e.crop_path, e.camera_id, e.source, e.first_seen,
-                                  e.chars, e.read, e.corrected, e.match_kind, w.label, w.pattern
+                                  e.chars, e.read, e.corrected, e.match_kind,
+                                  COALESCE(w.label, a.rule_label) AS label, COALESCE(w.pattern, a.rule_pattern) AS pattern
                            FROM alerts a JOIN events e ON e.id=a.event_id LEFT JOIN watchlist w ON w.id=a.watch_id
                            {('WHERE ' + ' AND '.join(w)) if w else ''}
                            ORDER BY a.created_at DESC, a.id DESC LIMIT ?""", (*a, limit))
@@ -912,7 +962,19 @@ class Store:
             self._x(f"UPDATE cameras SET {', '.join(f'{k}=?' for k in f)} WHERE id=?", (*f.values(), camera_id))
 
     def delete_camera(self, camera_id: int) -> bool:
-        return self._x("DELETE FROM cameras WHERE id=?", (camera_id,)).rowcount > 0
+        """Remove a camera; its sightings keep its name (events.camera_name)."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("UPDATE events SET camera_name=(SELECT name FROM cameras WHERE id=?) "
+                                 "WHERE camera_id=? AND camera_name IS NULL", (camera_id, camera_id))
+                n = self._db.execute("DELETE FROM cameras WHERE id=?", (camera_id,)).rowcount
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        return n > 0
 
     # -- jobs ------------------------------------------------------------------
     def add_job(self, name: str) -> int:

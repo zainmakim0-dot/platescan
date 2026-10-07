@@ -278,7 +278,7 @@ def test_migration_to_v5(tmp_path, version):
     for _ in range(2):                                     # idempotent: the second open changes nothing
         st = Store(path)
         try:
-            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 6
+            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 7
             assert st.get_event(ev)["hold"] is False and st.get_event(ev)["alert_count"] == 1
             assert {"outcome", "acked_by", "acked_at"} <= {r["name"] for r in st._q("PRAGMA table_info(alerts)")}
             assert st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
@@ -406,7 +406,7 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     db.close()
     for _ in range(2):                                     # idempotent: a second open changes nothing
         st = Store(path)
-        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 6
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 7
         assert st.get_event(4)["hold"] is False and st._q("SELECT COUNT(*) FROM outbox")[0][0] == 0
         tables = {r[0] for r in st._q("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"users", "sessions", "audit", "meta"} <= tables
@@ -421,11 +421,11 @@ def test_migration_from_v2_adds_accounts_and_audit_and_drops_the_access_code(tmp
     st.close()
 
 
-def test_a_v1_database_goes_all_the_way_to_v6(tmp_path):
+def test_a_v1_database_goes_all_the_way_to_the_current_schema(tmp_path):
     path = tmp_path / "v1.db"
     _v1_db(path)
     st = Store(path)
-    assert st._q("PRAGMA user_version")[0][0] == 6 and st.user_count() == 0
+    assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 7 and st.user_count() == 0
     st.close()
 
 
@@ -514,3 +514,41 @@ def test_export_pages_walk_the_first_seen_index_without_a_temp_sort(st, monkeypa
         assert "TEMP B-TREE" not in plan and "ev_first" in plan, plan
         if i:                                                # later pages: a range, not a scan from the top
             assert "SEARCH events USING INDEX ev_first" in plan, plan
+
+
+def test_alerts_keep_a_deleted_rule_and_sightings_a_removed_camera(st):
+    w = st.add_watch("AXJL*", "Stolen")
+    cam = st.add_camera("North gate", "rtsp://cam")
+    i = st.add_event(plate="AXJL595", display="AXJL-595", source="camera", camera_id=cam, first_seen=1000.0)
+    a = st.add_alert(i, w, "On your watchlist")
+    assert st.delete_watch(w) and st.delete_camera(cam)
+    [al] = st.list_alerts()
+    assert al["id"] == a and al["label"] == "Stolen" and al["pattern"] == "AXJL*"
+    assert st.alerts_for_events([i])[i][0]["label"] == "Stolen"
+    assert st.get_event(i)["camera_name"] == "North gate"
+    w2 = st.add_watch("BBB*", "New rule")                                 # a live rule still wins
+    st.add_alert(i, w2, "x")
+    assert {x["label"] for x in st.list_alerts()} == {"Stolen", "New rule"}
+
+
+def test_v6_database_gains_the_v7_snapshot_columns(tmp_path):
+    import sqlite3
+    st = Store(tmp_path / "p.db", tmp_path / "media")
+    st.close()
+    db = sqlite3.connect(tmp_path / "p.db")
+    db.execute("ALTER TABLE alerts DROP COLUMN rule_pattern")
+    db.execute("ALTER TABLE events DROP COLUMN camera_name")
+    db.execute("CREATE TABLE w6 (id INTEGER PRIMARY KEY, pattern TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', "
+               "fuzzy INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL)")
+    db.execute("INSERT INTO w6 VALUES (1, 'AAA*', 'a', 1, 1, 0), (2, 'BBB*', 'b', 1, 1, 0)")
+    db.execute("DROP TABLE watchlist"); db.execute("ALTER TABLE w6 RENAME TO watchlist")
+    db.execute("INSERT INTO alerts (event_id, watch_id, reason, created_at) VALUES (1, 5, 'x', 0)")  # rule 5 deleted
+    db.execute("PRAGMA user_version=6")
+    db.commit(); db.close()
+    st = Store(tmp_path / "p.db", tmp_path / "media")
+    assert st._q("PRAGMA user_version")[0][0] == 7
+    assert "rule_pattern" in {r["name"] for r in st._q("PRAGMA table_info(alerts)")}
+    assert "camera_name" in {r["name"] for r in st._q("PRAGMA table_info(events)")}
+    assert [w["pattern"] for w in st.list_watch()] == ["BBB*", "AAA*"]
+    assert st.add_watch("CCC*") == 6                                       # past every id an alert names
+    Store(tmp_path / "p.db", tmp_path / "media")                           # idempotent

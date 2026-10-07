@@ -236,7 +236,7 @@ def test_a_v4_outbox_gets_event_columns_from_its_bodies(tmp_path):
     db.close()
     for _ in range(2):                                         # idempotent
         st = Store(path)
-        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 6
+        assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 7
         assert [tuple(r) for r in st._q("SELECT event_id, plate FROM outbox ORDER BY id")] == \
             [(7, "AXJL595"), (None, None)]
         # queued before v5 for the address set then: still that address's

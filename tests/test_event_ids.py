@@ -32,7 +32,7 @@ def _check_migrated(path, ev):
     for _ in range(2):  # idempotent
         st = Store(path)
         try:
-            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 6
+            assert st._q("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 7
             assert "AUTOINCREMENT" in st._q("SELECT sql FROM sqlite_master WHERE name='events'")[0][0].upper()
             assert st.get_event(ev)["plate"] == "AXJL595" and st.get_event(ev)["alert_count"] == 1
             names = {r[0] for r in st._q("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events'")}
