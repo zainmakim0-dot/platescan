@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 
 from .cameras import VisitRecorder
+from .compliance import blocked_message, is_blocked
 from .watcher import Watcher
 
 log = logging.getLogger("platescan")
@@ -66,10 +67,13 @@ def scan_video(path, recognizer, recorder, on_progress=None, cancelled=lambda: F
     if on_open is not None:
         on_open(fps, total)
     watcher_kwargs = {} if min_confidence is None else {"min_conf": min_confidence}
-    w = Watcher(str(path), recognizer, name=Path(path).name, gate=False, min_frames=3, forget_after=1.5,
+    step = sample_step(fps)
+    # A plate is forgotten after 1.5 s of clip time unseen, or three sampled frames when those
+    # are further apart (a 0.5 fps time-lapse): else every frame starts every plate over.
+    forget_after = max(1.5, 3.0 * step / fps)
+    w = Watcher(str(path), recognizer, name=Path(path).name, gate=False, min_frames=3, forget_after=forget_after,
                publish=False, on_confirm=recorder.confirm, on_update=recorder.update, on_leave=recorder.leave,
                **watcher_kwargs)
-    step = sample_step(fps)
     i, n_processed, last_progress, was_cancelled = 0, 0, 0.0, False
     try:
         while True:
@@ -203,9 +207,23 @@ class VideoJobs:
             if jid in self._done:
                 self._done[jid].set()
 
+    def _settings(self) -> dict:
+        return self.settings() if callable(self.settings) else self.settings
+
+    def _blocked(self) -> bool:
+        try:
+            return is_blocked(self._settings())
+        except Exception:
+            log.exception("could not check the jurisdiction for video jobs")
+            return False
+
     def _run(self, jid: int, path: Path) -> None:
         if jid in self._cancel:
             self.store.update_job(jid, status="cancelled", finished_at=time.time())
+            return
+        if self._blocked():  # queued before the ban, or the ban came on while it waited
+            self.store.update_job(jid, status="failed", error=blocked_message(self._settings(), video=True),
+                                  finished_at=time.time())
             return
         rec = self.make_recognizer()
         vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "video", None, job_id=jid,
@@ -223,10 +241,20 @@ class VideoJobs:
                 fields["progress"] = round(progress, 3)
             self.store.update_job(jid, status="running", **fields)
 
-        result = scan_video(path, rec, vr, on_progress=on_progress, on_open=on_open,
-                            cancelled=lambda: jid in self._cancel or self._stop.is_set())
+        ban = {"on": False}
+
+        def cancelled() -> bool:
+            if jid in self._cancel or self._stop.is_set():
+                return True
+            ban["on"] = self._blocked()  # the ban turned on mid-job: stop reading (a dict lookup)
+            return ban["on"]
+
+        result = scan_video(path, rec, vr, on_progress=on_progress, on_open=on_open, cancelled=cancelled)
         if result["cancelled"]:
-            if jid in self._cancel:
+            if ban["on"] and jid not in self._cancel:
+                self.store.update_job(jid, status="failed", error=blocked_message(self._settings(), video=True),
+                                      finished_at=time.time(), plates=len(vr.created))
+            elif jid in self._cancel:
                 self.store.update_job(jid, status="cancelled", finished_at=time.time(), plates=len(vr.created))
             else:  # platescan is shutting down; the upload goes with it
                 self.store.update_job(jid, status="failed", error=RESTART_ERROR, finished_at=time.time(),

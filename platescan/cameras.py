@@ -35,6 +35,7 @@ class VisitRecorder:
         # top of this instead of overwriting the event's total with just the current track's count.
         self._base: dict[int, int] = {}
         self._plates: dict[int, str] = {}  # event id -> its plate, for guarded updates
+        self._job_visits: dict[str, int] = {}  # video: plate -> its event in this job (one per vehicle)
         # Track times -> stored (wall-clock) times. A Watcher on its own clock (monotonic, so a
         # wall clock set back cannot freeze its tracks) sets this to its wall().
         self.wall = lambda t: t
@@ -49,10 +50,16 @@ class VisitRecorder:
         when = self._t(now)
         first = min(self._t(track.first_seen), when)
         gap = float(self.settings().get("revisit_gap_s", 600))
-        prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
-        if prev is not None and self.source != "video":
+        if self.source == "video":
+            # one event per vehicle per job: a car hidden for a while (passing traffic, the camera
+            # covered) or a clip sampled sparsely comes back as the same visit
+            eid = self._job_visits.get(result.key)
+            prev = self.store.get_event(eid) if eid is not None else None
+        else:
+            prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
+        if prev is not None:
             if self.store.update_visit(prev["id"], prev["plate"], self.source, self.camera_id,
-                                       last_seen=when, frames=prev["frames"] + track.frames):
+                                       last_seen=max(when, prev["last_seen"]), frames=prev["frames"] + track.frames):
                 ev = self.store.get_event(prev["id"])
                 if ev is not None:
                     self._base[track.id] = prev["frames"]
@@ -68,6 +75,8 @@ class VisitRecorder:
                                      camera_id=self.camera_id, job_id=self.job_id, video_ts=video_ts)
         self._base[track.id] = 0
         self._plates[eid] = result.key
+        if self.source == "video":
+            self._job_visits[result.key] = eid
         self.store.update_visit(eid, result.key, self.source, self.camera_id, last_seen=when, frames=track.frames,
                                 direction=track.direction(frame.shape[1]))
         ev = self.store.get_event(eid)
@@ -183,6 +192,9 @@ class CameraManager:
         # start sequence for one camera can never interleave with another such sequence for the
         # same camera_id and orphan a running Watcher that nothing in `_watchers` points to.
         self._lock = threading.RLock()
+        # Superseded watchers finishing in the background (a restart must not hold _lock while
+        # the old one stops, which can take seconds while its model builds).
+        self._stopping: list[threading.Thread] = []
 
     def _build(self, cam: dict) -> Watcher:
         cfg = cam.get("config") or {}
@@ -210,17 +222,39 @@ class CameraManager:
                 log.warning("camera %s not started: private plate readers are not allowed in the chosen "
                             "jurisdiction", cam["name"])
                 return
-            self._stop_locked(camera_id)
+            self._stop_locked(camera_id, wait=False)
             w = self._build(cam)
             self._watchers[camera_id] = w
             w.start()
 
-    def _stop_locked(self, camera_id: int) -> None:
+    def _stop_locked(self, camera_id: int, wait: bool = True) -> None:
         w = self._watchers.pop(camera_id, None)
-        if w is not None:
-            self._keep_still(camera_id, w)  # now, so stills don't blink out during a slow stop()
+        if w is None:
+            return
+        self._keep_still(camera_id, w)  # now, so stills don't blink out during a slow stop()
+        if wait:
             w.stop()
             self._keep_still(camera_id, w)
+            return
+        # replaced by a new watcher: the old one stops (and flushes its visits) in the background
+        t = threading.Thread(target=self._finish_stop, args=(camera_id, w), name="platescan-camera-stop", daemon=True)
+        self._stopping = [x for x in self._stopping if x.is_alive()] + [t]
+        t.start()
+
+    def _finish_stop(self, camera_id: int, w: Watcher) -> None:
+        try:
+            w.stop()
+        except Exception:
+            log.exception("stopping a replaced camera watcher failed")
+        with self._lock:
+            if camera_id not in self._watchers:
+                self._keep_still(camera_id, w)
+
+    def join_stopping(self, timeout: float = 6.0) -> None:
+        """Wait for replaced watchers still stopping in the background."""
+        end = time.monotonic() + timeout
+        for t in list(self._stopping):
+            t.join(max(0.0, end - time.monotonic()))
 
     def _keep_still(self, camera_id: int, w: Watcher) -> None:
         jpg = w.jpeg()
@@ -275,6 +309,7 @@ class CameraManager:
             t.start()
         for t in stoppers:
             t.join(6.0)
+        self.join_stopping()
 
     def add(self, name: str, source: str, loop: bool = False, enabled: bool = True, config=None) -> dict:
         cid = self.store.add_camera(name, source, loop=loop, enabled=enabled, config=config)

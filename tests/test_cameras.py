@@ -257,6 +257,7 @@ def test_camera_manager_start_is_race_safe(env, monkeypatch):
         t.start()
     for t in threads:
         t.join(5)
+    cm.join_stopping()  # replaced watchers stop in the background
 
     assert len(instances) == 5
     running = [w for w in instances if w.started and not w.stopped]
@@ -382,3 +383,35 @@ def test_live_frame_reports_revisits_as_updated_events(env):
     assert new == [] and [e["id"] for e in updated] == [ev["id"]]
     assert updated[0]["plate"] == "AXJL595" and updated[0]["last_seen"] >= 110.0
     assert st.search()[1] == 1
+
+
+def test_editing_a_camera_does_not_wait_for_the_old_watcher_to_stop(env, monkeypatch):
+    # R15: a watcher still building its model takes seconds to stop; an edit must not hold the
+    # manager's lock (and the request) for that long.
+    st, alerts, settings, make = env
+    instances = []
+
+    class SlowStop:
+        def __init__(self, *a, **kw):
+            self.stopped = False
+            instances.append(self)
+        def start(self):
+            return self
+        def stop(self):
+            time.sleep(1.0)
+            self.stopped = True
+        def jpeg(self):
+            return None
+        def state(self):
+            return {"running": not self.stopped}
+
+    monkeypatch.setattr(cameras_module, "Watcher", SlowStop)
+    cm = CameraManager(st, make, alerts, lambda: settings)
+    cam_id = st.add_camera("Gate", "x", loop=False, enabled=True, config=None)
+    cm.start(cam_id)
+    t0 = time.monotonic()
+    cm.update(cam_id, name="Gate 2")
+    assert time.monotonic() - t0 < 0.5
+    assert cm.watcher(cam_id) is instances[1]
+    cm.join_stopping()
+    assert instances[0].stopped and not instances[1].stopped
