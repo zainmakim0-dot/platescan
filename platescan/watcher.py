@@ -25,6 +25,7 @@ from statistics import median
 import cv2
 import numpy as np
 
+from . import formats
 from .engine import PlateRead, _iou, _overlap_of_smaller, vote_text
 from .normalize import clean_plate
 from .camhosts import connect_problem
@@ -43,6 +44,8 @@ SETTLE_EXTRA = 6           # more settle passes for a plate one agreeing read sh
 CARRY_S = 30.0             # an expired unconfirmed track's reads pass to a new track at its box this long
 LEAVING_SURE = 0.9         # a plate leaving unconfirmed still counts on one read this sure of a listed plate
 _CARRY_MAX = 32            # cap on remembered expired tracks
+MIN_PLATE_LEN = 4          # a read shorter than this is never a visit (a lone "E" is not a plate)
+EDGE_FRAC = 0.01           # a box this close to the frame's side is cut off by it
 _URL_OPEN_TIMEOUT_MS = 5000  # _open: cap how long a bad RTSP/HTTP reconnect can hang, when OpenCV honors it
 
 WEB_PAGE = ("That address is a web page, not a video stream. Use the camera's stream address instead: "
@@ -219,6 +222,17 @@ class Track:
         if old:
             ratio = math.sqrt(ratio)
         dx = (x1 - x0) / max(1, frame_w)
+        # a plate sliding out of (or in at) the frame's side shrinks because the edge cuts it,
+        # not because it drives away: its size says nothing. Sideways when it moved toward the
+        # edge it touches; otherwise unknown.
+        edge = EDGE_FRAC * frame_w + 2
+        if self.box[2] >= frame_w - edge or self.box[0] <= edge:
+            toward_right = self.box[2] >= frame_w - edge
+            if (dx > 0.005 and toward_right) or (dx < -0.005 and not toward_right):
+                return "left-to-right" if toward_right else "right-to-left"
+            if abs(dx) >= 0.08:
+                return "left-to-right" if dx > 0 else "right-to-left"
+            return "parked" if old else None
         if ratio >= 1.35:
             return "approaching"
         if ratio <= 0.75:
@@ -260,6 +274,9 @@ class Watcher:
         self.error: str | None = None
         self.connected = False
         self.size = (0, 0)
+        # Frames without a caller's time run on the monotonic clock, so a wall clock set back
+        # (NTP after wake) cannot freeze tracks; wall() turns those times into stored ones.
+        self._own_clock = False
 
     # -- lifecycle ---------------------------------------------------------------
     @property
@@ -272,13 +289,25 @@ class Watcher:
         self._thread.start()
         return self
 
+    def wall(self, t: float) -> float:
+        """A track time as wall-clock time: the same, unless the frames ran on the monotonic clock."""
+        return time.time() - (time.monotonic() - t) if self._own_clock else t
+
+    def _clock(self) -> float:
+        return time.monotonic() if self._own_clock else time.time()
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
         with self._lock:
-            now = self._times[-1] if self._times else time.time()  # the frames' clock (video time for jobs)
+            now = self._times[-1] if self._times else self._clock()  # the frames' clock (video time for jobs)
+            confirmed = [t.box for t in self._tracks if t.confirmed]
             for t in self._tracks:
+                # a plate seen too briefly to confirm yet still counts on good evidence, as when
+                # it leaves the view (a camera edit restarts the watcher)
+                if not t.confirmed and t.reads and not any(_same_spot(t.box, b) for b in confirmed):
+                    self._confirm_leaving(t, now)
                 self._leave(t, now)
             self._tracks, self._carried = [], []
         self.connected = False
@@ -378,7 +407,9 @@ class Watcher:
         return x1 <= cx <= x2 and y1 <= cy <= y2
 
     def process_frame(self, frame: np.ndarray, now: float | None = None) -> list[PlateRead]:
-        now = time.time() if now is None else now
+        if now is None:
+            self._own_clock = True
+            now = time.monotonic()
         t0 = time.perf_counter()
         h, w = frame.shape[:2]
         self.size = (w, h)
@@ -560,6 +591,8 @@ class Watcher:
         strong = quick.match is not None and quick.match.kind in ("exact", "corrected")
         if voted.confidence < self.min_conf and not strong:
             return
+        if not self._plausible(clean_plate(voted.text), quick):
+            return
         self._confirm(t, voted, t.best_frame if t.best_frame is not None else frame, now)
 
     def _confirm_leaving(self, t: Track, now: float) -> bool:
@@ -581,11 +614,27 @@ class Watcher:
         if not ((agree >= 2 and voted.confidence >= self.min_conf and len(text) >= 5)
                 or (strong and voted.confidence >= LEAVING_SURE)):
             return False
+        if not self._plausible(text, quick):
+            return False
         # one edit from a plate confirmed here right now: most likely a misread of that plate
         if any(o is not t and o.confirmed and _edit_distance(text, o.result.key) <= 1 for o in self._tracks):
             return False
         self._confirm(t, voted, t.best_frame, now)
         return True
+
+    def _plausible(self, text: str, quick) -> bool:
+        """Long enough to be a plate: MIN_PLATE_LEN, and as long as the shortest home-region
+        format unless the plate list knows it (a clipped read of a listed plate)."""
+        if len(text) < MIN_PLATE_LEN:
+            return False
+        if quick.match is not None:
+            return True
+        try:
+            regions = self.recognizer.settings()["home_regions"]
+            lengths = [len(f.pattern) for _, f in formats._formats(regions)]
+        except Exception:
+            lengths = []
+        return not lengths or len(text) >= min(lengths)
 
     def _confirm(self, t: Track, voted: PlateRead, evidence: np.ndarray, now: float) -> None:
         box = t.best.box if t.best is not None else voted.box
@@ -676,7 +725,6 @@ class Watcher:
 
     def state(self) -> dict:
         with self._lock:
-            now = self._times[-1] if self._times else time.time()
             fps = 0.0
             if len(self._times) >= 2 and self._times[-1] > self._times[0]:
                 fps = (len(self._times) - 1) / (self._times[-1] - self._times[0])
@@ -690,7 +738,7 @@ class Watcher:
                     "display": res.display if res is not None else v.text, "confirmed": t.confirmed,
                     "confidence": v.confidence, "read": v.text, "chars": list(v.chars),
                     "box": list(t.box), "frames": t.frames,
-                    "first_seen": t.first_seen, "dwell": round(t.last_seen - t.first_seen, 1),
+                    "first_seen": self.wall(t.first_seen), "dwell": round(t.last_seen - t.first_seen, 1),
                     "direction": t.direction(self.size[0]), "event_id": t.event_id,
                     "special_code": rec.special_code if rec else None,
                     "match": res.match.kind if res is not None and res.match is not None else None,

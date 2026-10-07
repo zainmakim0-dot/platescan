@@ -85,9 +85,11 @@ class VisitRecorder:
         eid = track.event_id
         plate = self._plates.get(eid) or (track.result.key if track.result is not None else None)
         base = self._base.get(track.id, 0)
-        ok = plate is not None and self.store.update_visit(
-            eid, plate, self.source, self.camera_id, last_seen=self._t(track.last_seen),
-            frames=base + track.frames, direction=track.direction(track.frame_w or 1))
+        fields = dict(last_seen=self._t(track.last_seen), frames=base + track.frames)
+        direction = track.direction(track.frame_w or 1)
+        if direction is not None:  # a track that can't tell (yet) keeps what the visit has
+            fields["direction"] = direction
+        ok = plate is not None and self.store.update_visit(eid, plate, self.source, self.camera_id, **fields)
         if not ok:
             track.event_id = None
             self._plates.pop(eid, None)
@@ -186,10 +188,12 @@ class CameraManager:
         cfg = cam.get("config") or {}
         rec = self.make_recognizer()
         vr = VisitRecorder(self.store, rec, self.alerts, self.settings, "camera", cam["id"])
-        return Watcher(cam["source"], rec, name=cam["name"], loop=cam["loop"],
-                       max_fps=float(cfg.get("max_fps", 8.0)), zone=cfg.get("zone"),
-                       min_plate_px=int(cfg.get("min_plate_px", 0)),
-                       on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+        w = Watcher(cam["source"], rec, name=cam["name"], loop=cam["loop"],
+                    max_fps=float(cfg.get("max_fps", 8.0)), zone=cfg.get("zone"),
+                    min_plate_px=int(cfg.get("min_plate_px", 0)),
+                    on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+        vr.wall = getattr(w, "wall", vr.wall)  # the watcher's frames run on the monotonic clock
+        return w
 
     def blocked(self) -> bool:
         """True when the jurisdiction bans private plate readers and no override is set: no
@@ -337,14 +341,15 @@ class LiveSessions:
                 vr = VisitRecorder(self.store, self._rec, self.alerts, self.settings, "live", None)
                 w = Watcher(f"live-{sid}", self._rec, gate=False, min_frames=3, forget_after=2.0,
                             publish=False, on_confirm=vr.confirm, on_update=vr.update, on_leave=vr.leave)
+                vr.wall = w.wall
                 s = (w, vr, [now], threading.Lock())
                 self._sessions[sid] = s
             s[2][0] = now
             return s
 
     def frame(self, session_id: str, image, now: float | None = None) -> dict:
-        now = time.time() if now is None else now
-        w, vr, _, lock = self._get(session_id, now)
+        # without a caller's time the tracker runs on the monotonic clock (see Watcher.wall)
+        w, vr, _, lock = self._get(session_id, time.time() if now is None else now)
         with lock:  # process_frame is single-caller; a tab can have two requests in flight
             before, before_updated = len(vr.created), len(vr.updated)
             t0 = time.perf_counter()
