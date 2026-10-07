@@ -13,6 +13,8 @@ import argparse
 import csv
 import getpass
 import json
+import math
+import os
 import sys
 import tempfile
 import time
@@ -21,13 +23,18 @@ from pathlib import Path
 import cv2
 
 from . import videojobs
+from . import __version__
 from .accounts import ROLES
+from .compliance import JURISDICTIONS, is_blocked
+from .normalize import SEARCH_NEEDS, searchable
 from .cameras import VisitRecorder
 from .store import Store, csv_cell
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}  # what OpenCV decodes (not HEIC)
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
 SUBCOMMANDS = ("scan", "search", "export", "users", "service", "web")
+MAX_REASON = 200  # the web app's limit (api/deps.py)
+MAX_SEARCH = 10_000
 SINCE_CHOICES = ("24h", "7d", "30d", "all")
 _SINCE_SECONDS = {"24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
 CSV_FIELDS = ["file", "plate", "display", "confidence", "listed", "vehicle", "region", "video_ts", "status"]
@@ -49,12 +56,41 @@ def _split_data(argv: list[str]) -> tuple[str | None, list[str]]:
     return None, argv
 
 
+def _reason(v: str) -> str:
+    """--reason: what the web app asks for (1 to MAX_REASON characters, whitespace collapsed)."""
+    reason = " ".join(v.split())
+    if not reason or len(reason) > MAX_REASON:
+        raise argparse.ArgumentTypeError(f"say why, in 1 to {MAX_REASON} characters")
+    return reason
+
+
+def _confidence(v: str) -> float:
+    try:
+        x = float(v)
+    except ValueError:
+        x = math.nan
+    if not (0.0 <= x <= 1.0):  # also refuses nan
+        raise argparse.ArgumentTypeError("a confidence is a number from 0 to 1")
+    return x
+
+
+def _limit(v: str) -> int:
+    try:
+        n = int(v)
+    except ValueError:
+        n = 0
+    if not 1 <= n <= MAX_SEARCH:
+        raise argparse.ArgumentTypeError(f"a limit is a whole number from 1 to {MAX_SEARCH}")
+    return n
+
+
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="platescan",
         description="Read license plates from photos, folders, and videos; search and export saved history.",
     )
     ap.add_argument("--data", metavar="DIR", help=DATA_HELP)
+    ap.add_argument("--version", action="version", version=f"platescan {__version__}")
     sub = ap.add_subparsers(dest="command")
 
     p_scan = sub.add_parser("scan", help="scan photos, folders, or videos for plates")
@@ -64,7 +100,7 @@ def _build_parser() -> argparse.ArgumentParser:
     fmt.add_argument("--csv", action="store_true", help="emit CSV rows, one per plate/vehicle")
     p_scan.add_argument("--save", action="store_true",
                         help="save results (photos and videos) to history; without it nothing is written")
-    p_scan.add_argument("--min-confidence", type=float, default=None, metavar="X",
+    p_scan.add_argument("--min-confidence", type=_confidence, default=None, metavar="X",
                         help="drop reads below this confidence, 0-1 (default: the app's own setting)")
     p_scan.add_argument("--fast", action="store_true", help="plain read only: skip enhancement passes")
 
@@ -73,11 +109,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--since", choices=SINCE_CHOICES, default="7d")
     p_search.add_argument("--camera", help="filter to one camera by name")
     p_search.add_argument("--lookalike", action="store_true", help="also match visually similar characters")
-    p_search.add_argument("--limit", type=int, default=50)
-    p_search.add_argument("--reason", required=True, help="why you are searching (written to the audit log)")
+    p_search.add_argument("--limit", type=_limit, default=50, help=f"at most this many reads, 1-{MAX_SEARCH}")
+    p_search.add_argument("--reason", required=True, type=_reason, help="why you are searching (written to the audit log)")
 
     p_export = sub.add_parser("export", help="export plate history")
-    p_export.add_argument("--reason", required=True, help="why you are exporting (written to the audit log)")
+    p_export.add_argument("--reason", required=True, type=_reason, help="why you are exporting (written to the audit log)")
     p_export.add_argument("--since", choices=SINCE_CHOICES, default="7d")
     p_export.add_argument("--format", choices=("csv", "jsonl"), default="csv")
     p_export.add_argument("-o", "--output", metavar="FILE", help="write to this file (default: stdout)")
@@ -268,6 +304,16 @@ def _expand(raw: str) -> list[Path] | None:
 
 def _cmd_scan(args, svc) -> int:
     mode = "plain" if args.fast else "photo"
+    if any(not raw.strip() for raw in args.paths):
+        print("an empty path names no file (to scan this folder, say .)", file=sys.stderr)
+        return 2
+    if args.save:
+        settings = svc.settings()
+        if is_blocked(settings):  # the same rule as the web app's cameras and video jobs
+            label = (JURISDICTIONS.get(settings.get("jurisdiction") or "") or {}).get("label", "your jurisdiction")
+            print(f"Nothing scanned or saved: private plate readers are not allowed in {label}, so reads "
+                  "can't be kept. Scan without --save to read plates without keeping them.", file=sys.stderr)
+            return 1
     writer = None
     if args.csv:
         writer = csv.writer(sys.stdout, lineterminator="\n")
@@ -303,6 +349,9 @@ def _search_line(e: dict) -> str:
 
 
 def _cmd_search(args, svc) -> int:
+    if not searchable(args.pattern):
+        print(SEARCH_NEEDS, file=sys.stderr)
+        return 2
     camera_id = None
     if args.camera:
         cameras = svc.store.list_cameras()
@@ -335,9 +384,9 @@ def _audit(svc, action: str, **fields) -> None:
 
 
 def _cmd_export(args, svc) -> int:
-    items, _total = svc.store.search(since=_since_seconds(args.since), limit=1_000_000)
-    _audit(svc, "export", target=f"cli {args.format}", purpose=args.reason,
-           detail={"reason": args.reason, "rows": len(items), "filters": {"since": args.since}})
+    """Every matching read, streamed a page at a time like the web export (no cap, memory
+    bounded). The output is opened before the export is audited: a file that can't be written
+    exports nothing. The audit row counts the rows the export holds."""
     f = None
     if args.output:
         try:
@@ -347,6 +396,11 @@ def _cmd_export(args, svc) -> int:
             return 1
     out = f if f is not None else sys.stdout
     try:
+        filters = {"since": _since_seconds(args.since)}
+        upto, total = svc.store.export_snapshot(**filters)
+        _audit(svc, "export", target=f"cli {args.format}", purpose=args.reason,
+               detail={"reason": args.reason, "rows": total, "filters": {"since": args.since}})
+        items = svc.store.iter_events(upto, **filters)
         if args.format == "jsonl":
             for e in items:
                 print(json.dumps(e, default=str), file=out)
@@ -355,10 +409,23 @@ def _cmd_export(args, svc) -> int:
             writer.writerow(EXPORT_FIELDS)
             for e in items:
                 writer.writerow([csv_cell(e.get(k)) for k in EXPORT_FIELDS])  # the web export's formula guard
+        out.flush()
+    except BrokenPipeError:  # `platescan export ... | head`: the reader has all it wanted
+        _quiet_stdout()
     finally:
         if f is not None:
             f.close()
     return 0
+
+
+def _quiet_stdout() -> None:
+    """After a broken pipe, point stdout at /dev/null so Python's exit flush stays silent."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 # -- users ---------------------------------------------------------------------------------
@@ -494,10 +561,19 @@ def _cmd_web(rest: list[str]) -> int:
 def main(argv: list[str] | None = None, services=None, agent=None) -> int:
     """`services` and `agent` (a launchagent.LaunchAgent) are for tests; normally both are built here."""
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["--data"] and len(argv) == 1:
+        print("platescan: --data needs a folder", file=sys.stderr)
+        return 2
     data, argv = _split_data(argv)
+    if data is not None and not data.strip():
+        print("platescan: --data needs a folder", file=sys.stderr)
+        return 2
+    if data is not None and Path(data).expanduser().exists() and not Path(data).expanduser().is_dir():
+        print(f"platescan: --data {data}: not a folder", file=sys.stderr)
+        return 2
     if argv and argv[0] == "web":
         return _cmd_web((["--data", data] if data else []) + argv[1:])
-    if argv and argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help"):
+    if argv and argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help", "--version"):
         argv = ["scan", *argv]  # `platescan photo.jpg` == `platescan scan photo.jpg`
 
     ap = _build_parser()

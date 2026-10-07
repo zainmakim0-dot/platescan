@@ -271,3 +271,68 @@ def test_cli_web_passes_data_through(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "main", lambda: seen.update(argv=list(sys.argv)))
     cli.main(["--data", str(tmp_path), "web", "--port", "9"])
     assert seen["argv"] == ["platescan-web", "--data", str(tmp_path), "--port", "9"]
+
+
+def test_cli_reasons_patterns_limits_and_confidence_are_checked(tmp_path, capsys):
+    s = svc(tmp_path)
+    for argv in (["search", "AXJL*", "--reason", "   "], ["export", "--reason", ""],
+                 ["search", "AXJL*", "--reason", "x" * 201], ["search", "AXJL*", "--reason", "r", "--limit", "-1"],
+                 ["search", "AXJL*", "--reason", "r", "--limit", "0"],
+                 ["scan", str(photo(tmp_path / "a.jpg")), "--min-confidence", "nan"],
+                 ["scan", str(tmp_path / "a.jpg"), "--min-confidence", "5"], ["scan", ""], ["search", "%", "--reason", "r"]):
+        assert cli.main(argv, services=s) == 2, argv
+    assert "Search with letters and digits." in capsys.readouterr().err
+    assert s.store.audit_rows()[0] == []                      # nothing refused was audited
+
+
+def test_cli_version_and_bad_data_flags_are_not_scans(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli._build_parser().parse_args(["--version"])
+    assert e.value.code == 0
+    assert cli.main(["--version"]) == 0 and "platescan 0." in capsys.readouterr().out
+    assert cli.main(["--data"]) == 2 and "--data needs a folder" in capsys.readouterr().err
+    (tmp_path / "file.txt").write_text("x")
+    assert cli.main(["--data", str(tmp_path / "file.txt"), "search", "A", "--reason", "r"]) == 2
+    assert "not a folder" in capsys.readouterr().err
+
+
+def test_cli_export_pages_every_row_counts_them_and_skips_the_audit_when_it_cannot_write(tmp_path, capsys, monkeypatch):
+    s = svc(tmp_path)
+    t = time.time()
+    for i in range(25):
+        s.store.add_event(plate=f"AB{i:03d}C", display="x", source="photo", first_seen=t - i, chars=[])
+    monkeypatch.setattr(s.store, "EXPORT_PAGE", 10)
+    monkeypatch.setattr(s.store, "search", lambda *a, **k: (_ for _ in ()).throw(AssertionError("search")))
+    assert cli.main(["export", "--reason", "Annual report", "-o", str(tmp_path / "nope" / "x.csv")], services=s) == 1
+    assert s.store.audit_rows()[0] == []
+    assert cli.main(["export", "--reason", "Annual report", "--since", "all"], services=s) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 26
+    [row] = s.store.audit_rows()[0]
+    assert json.loads(row["detail"])["rows"] == 25
+
+
+def test_cli_export_into_a_closed_pipe_is_quiet(tmp_path, monkeypatch):
+    s = svc(tmp_path)
+    s.store.add_event(plate="AB123C", display="x", source="photo", first_seen=time.time(), chars=[])
+
+    class Closed:
+        def write(self, *_):
+            raise BrokenPipeError
+        def flush(self):
+            raise BrokenPipeError
+        def fileno(self):
+            raise ValueError
+    monkeypatch.setattr(sys, "stdout", Closed())
+    assert cli.main(["export", "--reason", "r", "--since", "all"], services=s) == 0
+
+
+def test_cli_scan_save_refuses_while_private_readers_are_banned(tmp_path, capsys):
+    from platescan.compliance import JURISDICTIONS, is_blocked
+    s = svc(tmp_path)
+    banned = next(j for j, r in JURISDICTIONS.items() if r["status"] == "blocked")
+    s.update_settings({"jurisdiction": banned})
+    assert is_blocked(s.settings())
+    assert cli.main(["scan", "--save", str(photo(tmp_path / "a.jpg"))], services=s) == 1
+    assert "can't be kept" in capsys.readouterr().err and s.store.search()[1] == 0
+    assert cli.main(["scan", str(tmp_path / "a.jpg")], services=s) == 0       # a plain scan is still allowed
