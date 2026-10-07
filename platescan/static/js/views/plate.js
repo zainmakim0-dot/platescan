@@ -718,7 +718,9 @@ export function mount(root, params) {
         get(`/api/plates/${encodeURIComponent(key)}`, null, { signal: ctl.signal }),
         // This plate's alerts, for their notices and answers. Without them the sightings
         // still show (with their alert badges).
-        get('/api/alerts', { limit: 500 }, { signal: ctl.signal }).catch(() => null),
+        // The server filters by plate (an older server ignores `plate` and sends the newest
+        // alerts of every plate: the filter below still keeps only this plate's).
+        get('/api/alerts', { plate: key, limit: 500 }, { signal: ctl.signal }).catch(() => null),
       ]);
       if (!alive || mine !== seq) return;
       if (Array.isArray(alerts)) {

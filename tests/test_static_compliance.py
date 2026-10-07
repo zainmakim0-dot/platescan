@@ -45,7 +45,9 @@ def test_only_ui_posts_alert_acks_and_always_with_an_outcome():
             assert "/api/alerts/ack" not in text, path.name
     ui = _src("ui.js")
     assert re.search(r"export function ackAlert\(id, outcome\)", ui)
-    assert "{ outcome }" in ui and "{ id, outcome }" in ui
+    assert "{ id, outcome }" in ui
+    # several at once only as "dismissed", and only the ids the person saw (F6)
+    assert "{ outcome: 'dismissed', ids }" in ui and "{ outcome }" not in ui
     # every call names an outcome the server accepts (or passes one picked in outcomeChoice)
     for path, text in _all_js().items():
         for call in re.findall(r"ackAlert\(([^)]*)\)", text):

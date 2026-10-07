@@ -15,7 +15,7 @@ import { get, url } from '../api.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, headlight, pulse, reducedMotion, reveal, segPill, sequence } from '../motion.js';
 import {
-  OUTCOMES, ackAlert, alertLabel, btn, emptyState, errMessage, failed, fmtBytes, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
+  OUTCOMES, ackAlert, alertLabel, btn, confirmDismissAll, emptyState, errMessage, failed, fmtBytes, fmtTime, h, icon, isPossible, listBadge, pairs, pct, plateChip, plateHref, readChip,
   outcomeChoice, sentence, svg, timeAgo, toast, verifyNotice, whereOf,
 } from '../ui.js';
 
@@ -194,7 +194,8 @@ export function mount(root, params = {}) {
   // Requests in flight: a newer load (or a range change) aborts the older one of its kind,
   // and leaving the page aborts them all.
   const life = new AbortController();
-  const ctls = { all: null, stats: null };
+  const ctls = { all: null, stats: null, alerts: null };
+  let alertsToken = 0; // bumped by each alerts request: only the newest one's answer is shown
   const fresh = kind => {
     if (ctls[kind]) ctls[kind].abort();
     ctls[kind] = new AbortController();
@@ -254,6 +255,7 @@ export function mount(root, params = {}) {
   async function loadAll() {
     const token = ++loadToken;
     const signal = fresh('all');
+    const alertsMine = ++alertsToken;
     page.setAttribute('aria-busy', 'true');
     try {
       const [stats, reads, alerts, cameras] = await Promise.all([
@@ -268,7 +270,7 @@ export function mount(root, params = {}) {
       state.openAlerts = stats.open_alerts || 0;
       state.reads = (reads.items || []).slice(0, READS_LIMIT);
       state.readsTotal = reads.total || 0;
-      state.alerts = Array.isArray(alerts) ? alerts : [];
+      if (alertsMine === alertsToken) state.alerts = Array.isArray(alerts) ? alerts : []; // else a newer list is in
       state.cameras = Array.isArray(cameras) ? cameras : [];
       const mode = state.readsTotal === 0 && state.cameras.length === 0 ? 'welcome' : 'dash';
       if (mode !== state.mode) build(mode);
@@ -314,9 +316,13 @@ export function mount(root, params = {}) {
 
   async function loadAlerts() {
     if (state.mode !== 'dash') return;
+    // One per alert on the stream: a newer request aborts the older, so a slow answer never
+    // replaces a newer list.
+    const mine = ++alertsToken;
+    const signal = fresh('alerts');
     try {
-      const alerts = await get('/api/alerts', { open: 'true' }, opts);
-      if (disposed || state.mode !== 'dash') return;
+      const alerts = await get('/api/alerts', { open: 'true' }, { signal });
+      if (disposed || state.mode !== 'dash' || mine !== alertsToken) return;
       state.alerts = Array.isArray(alerts) ? alerts : [];
       if (state.alerts.length > state.openAlerts) { // show the new count now; the stats refresh confirms it
         state.openAlerts = state.alerts.length;
@@ -795,8 +801,10 @@ export function mount(root, params = {}) {
     state.alertsShown = true;
     el.alerts.hidden = false;
     const heading = h('h2', { id: 'ov-alerts-h', tabindex: '-1' }, 'Open alerts');
+    // The count is the server's (stats), like the Open alerts tile; the list holds the newest.
+    const total = Math.max(state.openAlerts, list.length);
     const head = sectionHead(heading, {
-      sub: list.length ? plural(list.length, 'needs a look', 'need a look') : null,
+      sub: list.length ? plural(total, 'needs a look', 'need a look') + (total > list.length ? `, newest ${fmtN(list.length)} here` : '') : null,
       action: list.length > 1 && canOperate() ? btn({ label: 'Dismiss all', kind: 'sm plain', fn: dismissAll }) : null,
     });
     const rows = list.map(alertRow);
@@ -863,29 +871,30 @@ export function mount(root, params = {}) {
   async function dismissAll(e) {
     const button = e.currentTarget;
     if (busy(button)) return;
-    const n = state.alerts.length;
+    // Only the alerts on screen: one arriving while the question is open stays open.
+    const ids = state.alerts.map(a => a.id);
+    if (!ids.length) return;
     setBusy(button, true);
-    try {
-      await ackAlert(null, 'dismissed'); // a bulk answer can only be "dismissed": nobody checked each photo
-      if (disposed) return;
-      removeAlert(null);
-      toast(`Dismissed ${plural(n, 'alert', 'alerts')}.`, { kind: 'ok' });
-    } catch (err) {
-      if (disposed) return;
-      setBusy(button, false);
-      toast(failed('Dismissing the alerts', 'work', err), { kind: 'error' });
-    }
+    const r = await confirmDismissAll(ids); // errors are shown in the dialog
+    if (disposed) return;
+    setBusy(button, false);
+    if (!r) return;
+    removeAlert(ids);
+    const n = Number.isFinite(Number(r.acked)) ? Number(r.acked) : ids.length;
+    toast(n ? `Dismissed ${plural(n, 'alert', 'alerts')}.` : 'Those alerts were already answered.', { kind: 'ok' });
   }
 
-  /** Drop one alert (or all, for null) and keep keyboard focus on a sensible neighbour. */
+  /** Drop one alert (an id) or several (an array of ids) and keep keyboard focus on a
+   *  sensible neighbour. */
   function removeAlert(id) {
     if (state.mode !== 'dash') return;
     const before = state.alerts;
-    const i = id == null ? -1 : before.findIndex(a => a.id === id);
-    if (id != null && i < 0) return;
+    const drop = new Set(Array.isArray(id) ? id : [id]);
+    const i = before.findIndex(a => drop.has(a.id));
+    if (i < 0) return;
     const hadFocus = el.alerts.contains(document.activeElement);
-    const gone = id == null ? before.length : 1;
-    state.alerts = id == null ? [] : before.filter(a => a.id !== id);
+    state.alerts = before.filter(a => !drop.has(a.id));
+    const gone = before.length - state.alerts.length;
     state.openAlerts = Math.max(0, state.openAlerts - gone);
     let focusAfter;
     if (hadFocus) {
@@ -1115,8 +1124,9 @@ export function mount(root, params = {}) {
     statsSoon();
   }));
   offs.push(bus.on('alerts.ack', data => {
-    const id = data && data.id != null ? Number(data.id) : null;
-    removeAlert(id);
+    if (data && Array.isArray(data.ids)) removeAlert(data.ids.map(Number));
+    else if (data && data.id != null) removeAlert(Number(data.id));
+    else { loadAlerts(); statsSoon(); } // answered in bulk elsewhere: ask which are still open
   }));
   offs.push(bus.on('data.cleared', () => { state.alertsShown = false; loadAll(); }));
   offs.push(bus.on('camera.offline', () => pollCameras()));

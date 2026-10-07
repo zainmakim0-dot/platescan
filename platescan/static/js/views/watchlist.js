@@ -11,7 +11,7 @@ import { bus, setTitle } from '../app.js';
 import { canOperate, isAdmin } from '../session.js';
 import { EASE, countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../motion.js';
 import {
-  OUTCOMES, REASONS, ackAlert, add, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
+  OUTCOMES, REASONS, ackAlert, add, confirmDismissAll, debounce, dialog, emptyState, failed, fmtTime, h, icon, isPossible, pairs, plateChip, plateHref, readChip, roleNote, saveWatch,
   outcomeChoice, outcomeLine, timeAgo, toast, uid, verifyNotice, whereOf,
 } from '../ui.js';
 
@@ -426,21 +426,33 @@ export function mount(root) {
       h('div', { class: 'wl-head-actions' }, dismissAllBtn)),
     alertsBody);
 
-  // Answer one alert with what the person found, or (undefined) every open one as
-  // "dismissed": a bulk answer cannot say anyone checked each photo.
-  async function ack(id, outcome = 'dismissed') {
+  // Answer one alert with what the person found.
+  async function ack(id, outcome) {
     try {
-      await ackAlert(id === undefined ? null : id, outcome);
+      await ackAlert(id, outcome);
       if (!alive || !alerts) return;
-      for (const a of alerts) if (id === undefined ? !a.acked : a.id === id) Object.assign(a, { acked: true, outcome });
+      for (const a of alerts) if (a.id === id) Object.assign(a, { acked: true, outcome });
       renderAlerts();
-      if (id !== undefined) toast(OUTCOMES[outcome].done, { kind: 'ok' }); // the stream's alerts.ack reloads the list
+      toast(OUTCOMES[outcome].done, { kind: 'ok' }); // the stream's alerts.ack reloads the list
     } catch (err) {
-      if (alive) toast(failed(id === undefined ? 'Dismissing the alerts' : 'Answering the alert', 'work', err), { kind: 'error' });
+      if (alive) toast(failed('Answering the alert', 'work', err), { kind: 'error' });
     }
   }
 
-  dismissAllBtn.addEventListener('click', () => ack(undefined));
+  // Every open alert in the list, as "dismissed" (a bulk answer cannot say anyone checked
+  // each photo), after asking. Only those shown: one arriving meanwhile stays open.
+  dismissAllBtn.addEventListener('click', async () => {
+    if (!alerts) return;
+    const ids = alerts.filter(a => !a.acked).map(a => a.id);
+    if (!ids.length) return;
+    const r = await confirmDismissAll(ids); // errors are shown in the dialog
+    if (!r || !alive || !alerts) return;
+    const gone = new Set(ids);
+    for (const a of alerts) if (gone.has(a.id)) Object.assign(a, { acked: true, outcome: 'dismissed' });
+    renderAlerts();
+    const n = Number.isFinite(Number(r.acked)) ? Number(r.acked) : ids.length;
+    toast(n ? `Dismissed ${n === 1 ? '1 alert' : `${n} alerts`}.` : 'Those alerts were already answered.', { kind: 'ok' });
+  });
 
   function answerControls(a, display) {
     const group = outcomeChoice({ display, onPick: outcome => ack(a.id, outcome) });

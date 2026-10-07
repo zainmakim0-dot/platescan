@@ -255,3 +255,36 @@ def test_browser_notifications_are_each_browsers_choice():
     assert "Notification.requestPermission()" in settings
     # the viewer's read-only lock leaves the browser's own switch alone
     assert ":is(input, select, textarea):not([data-local])" in settings
+
+
+def test_plate_page_asks_for_its_own_alerts():
+    # F5: the newest 500 alerts of every plate left an old open alert without its answers.
+    src = _src("views/plate.js")
+    assert "get('/api/alerts', { plate: key, limit: 500 }" in src
+    assert "if (a.plate !== key) continue;" in src  # an older server ignores `plate`
+
+
+def test_bulk_dismiss_asks_and_sends_only_the_ids_shown():
+    # F6: "Dismiss all" asks first and dismisses only the alerts the person saw.
+    ui = _src("ui.js")
+    body = ui[ui.index("export function confirmDismissAll(ids)"):]
+    body = body[:body.index("\n}\n")]
+    assert "dialog({" in body and "{ outcome: 'dismissed', ids }" in body
+    assert "{ outcome }" not in ui  # the no-ids bulk form is gone
+    for rel in ("views/overview.js", "views/watchlist.js"):
+        src = _src(rel)
+        assert "confirmDismissAll(ids)" in src, rel
+        assert "ackAlert(null" not in src and "ackAlert(id === undefined" not in src, rel
+    ov = _src("views/overview.js")
+    # the toast counts what the server dismissed; the heading counts what the server holds
+    assert "Number(r.acked)" in ov
+    assert "Math.max(state.openAlerts, list.length)" in ov
+
+
+def test_overview_alert_reloads_never_go_back_in_time():
+    # F7: each alert on the stream reloads the list; an older answer must not replace a newer.
+    src = _src("views/overview.js")
+    body = src[src.index("async function loadAlerts()"):]
+    body = body[:body.index("\n  }\n")]
+    assert "fresh('alerts')" in body and "mine !== alertsToken" in body
+    assert "alerts: null" in src

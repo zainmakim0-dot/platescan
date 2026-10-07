@@ -310,9 +310,33 @@ export function verifyNotice(text, { compact = false } = {}) {
     icon('warn'), h('span', null, text || VERIFY_NOTICE));
 }
 
-/** Answer one alert (an id) or every open one (null) with an outcome. */
+/** Answer one alert with an outcome. Several at once: confirmDismissAll(ids). */
 export function ackAlert(id, outcome) {
-  return send('POST', '/api/alerts/ack', id == null ? { outcome } : { id, outcome });
+  return send('POST', '/api/alerts/ack', { id, outcome });
+}
+
+/** "Dismiss all", asked first: dismisses exactly `ids` (the open alerts the person is
+ *  looking at), so an alert that arrives meanwhile, or one beyond the list shown, stays open.
+ *  Resolves to the server's answer ({acked, outcome}), or null when cancelled. */
+export function confirmDismissAll(ids) {
+  const n = ids.length;
+  const what = n === 1 ? '1 open alert' : `${n} open alerts`;
+  return new Promise(resolve => {
+    let answer = null;
+    dialog({
+      title: `Dismiss ${what}?`,
+      body: 'Dismissing says nobody compared these photos with the plates. Only the alerts listed now are dismissed: any that arrive meanwhile stay open.',
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: `Dismiss ${what}`, kind: 'primary', failed: ['Dismissing the alerts', 'work'],
+          // a bulk answer can only be "dismissed": nobody checked each photo
+          fn: async () => { answer = await send('POST', '/api/alerts/ack', { outcome: 'dismissed', ids }); },
+        },
+      ],
+      onClose: () => resolve(answer),
+    });
+  });
 }
 
 /** The three answers to an alert, as a small button group: "I checked the photo: it's this
