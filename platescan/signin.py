@@ -192,30 +192,49 @@ def _attr(v: str) -> str:
     return html.escape(v, quote=True)
 
 
-def login_page(purposes: list[str], require_purpose: bool, error: str | None = None, next_path: str = "/",
-               username: str = "", purpose: str = "", other: str = "", status_code: int = 200) -> HTMLResponse:
+def purpose_fields(purposes: list[str], require_purpose: bool, purpose: str = "", other: str = "") -> str:
+    """The reason-for-access controls, on the sign-in and the setup forms."""
     choices = list(purposes) + [OTHER]
     chosen = purpose if purpose in choices else ""
     opts = [f'<option value=""{" selected" if not chosen else ""} disabled>Choose a reason</option>']
     opts += [f'<option value="{_attr(c)}"{" selected" if c == chosen else ""}>{html.escape(c)}</option>'
              for c in choices]
     req = " required" if require_purpose else ""
+    return f"""<label>Reason for access<select name="purpose"{req}>{''.join(opts)}</select></label>
+<label>If other, say why<input type="text" name="purpose_other" value="{_attr(other)}" maxlength="{acc.MAX_PURPOSE}"
+ autocomplete="off"></label>"""
+
+
+def form_purpose(form: dict, settings: dict) -> str:
+    """The reason for access a sign-in (or setup) form gave; ValueError with what to fix."""
+    choice, other = form.get("purpose", ""), form.get("purpose_other", "")
+    purposes = settings.get("purposes") or []
+    if choice and choice != OTHER and choice not in purposes:
+        raise ValueError("Choose a reason for access from the list.")
+    purpose = acc.clean_purpose(other if choice == OTHER else choice, bool(settings.get("require_purpose", True)))
+    if choice == OTHER and not purpose and settings.get("require_purpose", True):
+        raise ValueError("You chose Other: say why you are opening platescan.")
+    return purpose
+
+
+def login_page(purposes: list[str], require_purpose: bool, error: str | None = None, next_path: str = "/",
+               username: str = "", purpose: str = "", other: str = "", status_code: int = 200) -> HTMLResponse:
     body = f"""<h1>Sign in</h1>
 <p>Every search and view is recorded with your name and your reason for access.</p>{_err(error)}
 <form method="post" action="/login">
 <label>Username<input type="text" name="username" value="{_attr(username)}" autocomplete="username" autocapitalize="none"
  autocorrect="off" spellcheck="false" maxlength="{acc.MAX_USERNAME}" required autofocus></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" maxlength="{acc.MAX_PASSWORD}" required></label>
-<label>Reason for access<select name="purpose"{req}>{''.join(opts)}</select></label>
-<label>If other, say why<input type="text" name="purpose_other" value="{_attr(other)}" maxlength="{acc.MAX_PURPOSE}"
- autocomplete="off"></label>
+{purpose_fields(purposes, require_purpose, purpose, other)}
 <input type="hidden" name="next" value="{_attr(next_path)}">
 <button type="submit">Sign in</button>
 </form>"""
     return page("Sign in", body, status_code)
 
 
-def setup_page(error: str | None = None, username: str = "", status_code: int = 200) -> HTMLResponse:
+def setup_page(error: str | None = None, username: str = "", status_code: int = 200, settings: dict | None = None,
+               purpose: str = "", other: str = "") -> HTMLResponse:
+    settings = settings or {}
     terms = "".join(f"<li>{html.escape(t)}</li>" for t in TERMS)
     body = f"""<h1>Set up platescan</h1>
 <p>Create the administrator account. Administrators add everyone else under Settings.</p>{_err(error)}
@@ -226,6 +245,7 @@ def setup_page(error: str | None = None, username: str = "", status_code: int = 
  minlength="{acc.MIN_PASSWORD}" maxlength="{acc.MAX_PASSWORD}" required></label>
 <label>Password again<input type="password" name="confirm" autocomplete="new-password" minlength="{acc.MIN_PASSWORD}"
  maxlength="{acc.MAX_PASSWORD}" required></label>
+{purpose_fields(settings.get("purposes") or [], bool(settings.get("require_purpose", True)), purpose, other)}
 <ul class="terms" aria-label="Acceptable use">{terms}</ul>
 <label class="check"><input type="checkbox" name="terms" value="yes" required>
 <span>I accept these terms for my organisation.</span></label>
@@ -296,15 +316,8 @@ def install_signin_routes(app) -> None:
         choice, other = form.get("purpose", ""), form.get("purpose_other", "")
         keep = {"next_path": safe_next(form.get("next", "/")), "username": username, "purpose": choice,
                 "other": other}
-        settings = svc().settings()
-        purposes = settings.get("purposes") or []
         try:
-            if choice and choice != OTHER and choice not in purposes:
-                raise ValueError("Choose a reason for access from the list.")
-            purpose = acc.clean_purpose(other if choice == OTHER else choice,
-                                        bool(settings.get("require_purpose", True)))
-            if choice == OTHER and not purpose and settings.get("require_purpose", True):
-                raise ValueError("You chose Other: say why you are opening platescan.")
+            purpose = form_purpose(form, svc().settings())
         except ValueError as e:
             return login_form(str(e), 400, **keep)
         if accounts.throttle.locked(username):
@@ -342,7 +355,7 @@ def install_signin_routes(app) -> None:
             return RedirectResponse("/login", status_code=303)
         if not from_this_mac(request):
             return setup_elsewhere_page(_port(request.scope))
-        return setup_page()
+        return setup_page(settings=svc().settings())
 
     @app.post("/setup", include_in_schema=False)
     async def setup_post(request: Request):
@@ -355,19 +368,23 @@ def install_signin_routes(app) -> None:
         if form is None:
             return JSONResponse({"detail": TOO_LARGE}, status_code=413)
         username = form.get("username", "").strip()[:acc.MAX_USERNAME * 2]
+        settings = svc().settings()
+        keep = {"settings": settings, "purpose": form.get("purpose", ""), "other": form.get("purpose_other", "")}
         if form.get("terms") not in ("yes", "on"):
-            return setup_page("Accept the terms of use to continue.", username, 400)
+            return setup_page("Accept the terms of use to continue.", username, 400, **keep)
         if form.get("password", "") != form.get("confirm", ""):
-            return setup_page("The two passwords are not the same.", username, 400)
+            return setup_page("The two passwords are not the same.", username, 400, **keep)
         try:
+            # the first administrator's session has a reason for access too, like every sign-in
+            purpose = form_purpose(form, settings)
             user = await run_in_threadpool(accounts.create_first_admin, username, form.get("password", ""))
         except ValueError as e:
-            return setup_page(str(e), username, 400)
+            return setup_page(str(e), username, 400, **keep)
         if user is None:  # someone else finished setup a moment ago
             return RedirectResponse("/login", status_code=303)
         ip = request.client.host if request.client else ""
-        token = accounts.start_session(user, ip, request.headers.get("user-agent", ""), "")
-        request.state.user = {**user, "purpose": ""}
+        token = accounts.start_session(user, ip, request.headers.get("user-agent", ""), purpose)
+        request.state.user = {**user, "purpose": purpose}
         record(request, "setup", target=user["username"], detail={"terms_accepted": TERMS_VERSION, "terms": TERMS})
         response = RedirectResponse("/", status_code=303)
         set_cookie(response, token)

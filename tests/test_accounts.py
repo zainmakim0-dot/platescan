@@ -92,18 +92,24 @@ def test_setup_needs_the_terms_matching_passwords_and_a_long_one(app, svc):
     page = c.get("/setup").text
     assert "<script" not in page and 'name="terms"' in page
     assert "check every read against the photo" in page and "privacy policy" in page
-    base = {"username": "boss", "password": PASSWORD, "confirm": PASSWORD}
+    assert 'name="purpose"' in page and "Access control" in page            # the sign-in's reason control
+    base = {"username": "boss", "password": PASSWORD, "confirm": PASSWORD, "purpose": "Access control"}
     r = c.post("/setup", data=base)
     assert r.status_code == 400 and "Accept the terms" in r.text
     r = c.post("/setup", data={**base, "confirm": PASSWORD + "x", "terms": "yes"})
     assert r.status_code == 400 and "not the same" in r.text
     r = c.post("/setup", data={**base, "password": "short", "confirm": "short", "terms": "yes"})
     assert r.status_code == 400 and "12 characters" in r.text
+    r = c.post("/setup", data={**base, "purpose": "", "terms": "yes"})
+    assert r.status_code == 400 and "reason" in r.text.lower()
+    r = c.post("/setup", data={**base, "purpose": "Other", "terms": "yes"})
+    assert r.status_code == 400                                              # Other, without saying why
     assert svc.accounts.needs_setup()
     ok = c.post("/setup", data={**base, "terms": "yes"}, follow_redirects=False)
     assert ok.status_code == 303 and ok.headers["location"] == "/" and COOKIE in ok.cookies
     assert not svc.accounts.needs_setup() and svc.store.get_user(username="boss")["role"] == "admin"
     assert c.get("/api/me").json()["role"] == "admin"                       # signed in by setup
+    assert c.get("/api/me").json()["purpose"] == "Access control"           # with a reason, like a sign-in
     assert c.get("/setup", follow_redirects=False).headers["location"] == "/login"   # once only
     again = here(app).post("/setup", data={**base, "username": "other", "terms": "yes"}, follow_redirects=False)
     assert again.headers["location"] == "/login" and svc.store.user_count() == 1
