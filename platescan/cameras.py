@@ -18,7 +18,11 @@ log = logging.getLogger("platescan")
 
 class VisitRecorder:
     """Watcher callbacks -> events. One event per visit: a plate that comes back to the same
-    camera within `revisit_gap_s` of its last sighting extends the earlier event."""
+    camera within `revisit_gap_s` of its last sighting extends the earlier event.
+
+    A visit's event is only ever updated as that event (id, plate, source and camera): when it
+    has been deleted (one sighting, a plate's history, Delete all), the track lets go of it and
+    it stays deleted. The car's next visit starts a new event."""
 
     def __init__(self, store, recognizer, alerts, settings, source: str = "camera", camera_id=None,
                  job_id=None, time_base: float | None = None) -> None:
@@ -30,51 +34,82 @@ class VisitRecorder:
         # event's prior total for a revisit). update()/leave() add the *current* track.frames on
         # top of this instead of overwriting the event's total with just the current track's count.
         self._base: dict[int, int] = {}
+        self._plates: dict[int, str] = {}  # event id -> its plate, for guarded updates
+        # Track times -> stored (wall-clock) times. A Watcher on its own clock (monotonic, so a
+        # wall clock set back cannot freeze its tracks) sets this to its wall().
+        self.wall = lambda t: t
 
     def _t(self, now: float) -> float:
-        return self.time_base + now if self.time_base is not None else now
+        return self.time_base + now if self.time_base is not None else self.wall(now)
 
-    def confirm(self, track, result, frame, now) -> int:
+    def _check(self, ev: dict, result) -> None:
+        self.alerts.check(ev, result.read.chars, [c["plate"] for c in result.candidates])
+
+    def confirm(self, track, result, frame, now) -> int | None:
         when = self._t(now)
-        first = self._t(track.first_seen)
+        first = min(self._t(track.first_seen), when)
         gap = float(self.settings().get("revisit_gap_s", 600))
         prev = self.store.recent_visit(result.key, self.source, self.camera_id, since=when - gap)
         if prev is not None and self.source != "video":
-            self._base[track.id] = prev["frames"]
-            self.store.update_event(prev["id"], last_seen=when, frames=prev["frames"] + track.frames)
-            self.updated.append(prev["id"])
-            ev = self.store.get_event(prev["id"])
-            self.alerts.event(ev, "update")
-            return prev["id"]
+            if self.store.update_visit(prev["id"], prev["plate"], self.source, self.camera_id,
+                                       last_seen=when, frames=prev["frames"] + track.frames):
+                ev = self.store.get_event(prev["id"])
+                if ev is not None:
+                    self._base[track.id] = prev["frames"]
+                    self._plates[prev["id"]] = prev["plate"]
+                    self.updated.append(prev["id"])
+                    self.alerts.event(ev, "update")
+                    # a watchlist rule added since the first sighting fires now (once per rule)
+                    self._check(ev, result)
+                    return prev["id"]
+            # deleted in the meantime: this sighting is a new visit
         video_ts = track.first_seen if self.time_base is not None else None
         [eid] = self.recognizer.save(self.store, [result], frame, self.source, when=first,
                                      camera_id=self.camera_id, job_id=self.job_id, video_ts=video_ts)
         self._base[track.id] = 0
-        self.store.update_event(eid, last_seen=when, frames=track.frames,
+        self._plates[eid] = result.key
+        self.store.update_visit(eid, result.key, self.source, self.camera_id, last_seen=when, frames=track.frames,
                                 direction=track.direction(frame.shape[1]))
-        self.created.append(eid)
         ev = self.store.get_event(eid)
+        if ev is None:  # deleted before it could be announced
+            self._plates.pop(eid, None)
+            return None
+        self.created.append(eid)
         self.alerts.event(ev, "new")
-        self.alerts.check(ev, result.read.chars, [c["plate"] for c in result.candidates])
+        self._check(ev, result)
         return eid
+
+    def _extend(self, track) -> bool:
+        """Write the track's latest sighting into its event; False (and the track lets go of
+        the event) when the event is gone."""
+        eid = track.event_id
+        plate = self._plates.get(eid) or (track.result.key if track.result is not None else None)
+        base = self._base.get(track.id, 0)
+        ok = plate is not None and self.store.update_visit(
+            eid, plate, self.source, self.camera_id, last_seen=self._t(track.last_seen),
+            frames=base + track.frames, direction=track.direction(track.frame_w or 1))
+        if not ok:
+            track.event_id = None
+            self._plates.pop(eid, None)
+        return ok
 
     def update(self, track, now) -> None:
         # last_seen is when the plate was last actually seen, not when this callback fired
         # (on_leave fires forget_after seconds later, and stop() fires on wall-clock time).
         if track.event_id is None:
             return
-        base = self._base.get(track.id, 0)
-        self.store.update_event(track.event_id, last_seen=self._t(track.last_seen), frames=base + track.frames,
-                                direction=track.direction(track.frame_w or 1))
+        self._extend(track)
 
     def leave(self, track, now) -> None:
         if track.event_id is None:
             return
-        self.update(track, track.last_seen)
+        eid = track.event_id
+        ok = self._extend(track)
         self._base.pop(track.id, None)
-        ev = self.store.get_event(track.event_id)
-        if ev:
-            self.alerts.event(ev, "update")
+        if ok:
+            ev = self.store.get_event(eid)
+            if ev:
+                self.alerts.event(ev, "update")
 
 
 # Sources with a probe thread currently in flight. A worker that never returns (a build of
