@@ -54,7 +54,7 @@ def test_photo_mode_resolves_format_list_vehicle_and_candidates(tmp_path):
 
 
 def test_near_match_uses_list_plate_and_keeps_read(tmp_path):
-    chars = (0.99, 0.99, 0.99, 0.99, 0.6, 0.99, 0.99)
+    chars = (0.99, 0.99, 0.99, 0.99, 0.99, 0.6, 0.99)  # the S is the weak character
     rd = PlateRead("AXJL5S5", 0.6, (100, 150, 180, 175), chars)
     [res] = Recognizer(FakeReader([rd]), reg(tmp_path)).analyze(img(), "photo")
     assert res.key == "AXJL595" and res.display == "AXJL-595" and res.match.kind in ("corrected", "near")
@@ -142,7 +142,7 @@ def test_save_media_raising_still_creates_event(tmp_path, monkeypatch):
 
 
 def test_candidates_exclude_final_registry_matched_key(tmp_path):
-    chars = (0.99, 0.99, 0.99, 0.99, 0.6, 0.99, 0.99)
+    chars = (0.99, 0.99, 0.99, 0.99, 0.99, 0.6, 0.99)  # the S is the weak character
     # explicit alts: only slot 5 has more than one option, so candidates() yields exactly
     # "AXJL595" (the plate the registry near-match snaps to) and "AXJL545" (a genuine
     # alternative reading that stays on the list of candidates).

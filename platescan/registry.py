@@ -16,7 +16,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .formats import TO_DIGIT, TO_LETTER, lookalike_class
+from . import formats
+from .formats import TO_DIGIT, TO_LETTER, lookalike_class  # noqa: F401 (re-exported)
 from .normalize import clean_plate
 
 STATUSES = ("clear", "expired", "flagged")
@@ -60,11 +61,11 @@ class Registry(Protocol):
     def lookup_many(self, plates: list[str]) -> list[Record | None]: ...
 
 
-def match_any(registry, text: str, chars=None):
+def match_any(registry, text: str, chars=None, regions=None):
     """Use registry.match() when available, else wrap an exact lookup."""
     m = getattr(registry, "match", None)
     if m is not None:
-        return m(text, chars)
+        return m(text, chars, regions=regions) if regions is not None else m(text, chars)
     rec = registry.lookup(text)
     return Match(rec, "exact", clean_plate(text), 0) if rec else None
 
@@ -114,21 +115,15 @@ class MockRegistry:
 
 
 # ---------------------------------------------------------------------------
-# CSV-backed registry: plates of the form AAAA-123 with an ID and special code.
+# CSV-backed registry: plates with an ID and special code.
 # ---------------------------------------------------------------------------
 
-LETTER_SLOTS = 4
-DIGIT_SLOTS = 3
+DEFAULT_REGIONS = ("CA-ON",)  # store.DEFAULT_SETTINGS["home_regions"]
 
 
-def correct_plate(text: str) -> str:
-    """Fix letter/digit confusions using the plate's fixed shape (4 letters, 3 digits)."""
-    key = clean_plate(text)
-    if len(key) != LETTER_SLOTS + DIGIT_SLOTS:
-        return key
-    head = "".join(TO_LETTER.get(c, c) for c in key[:LETTER_SLOTS])
-    tail = "".join(TO_DIGIT.get(c, c) for c in key[LETTER_SLOTS:])
-    return head + tail
+def correct_plate(text: str, chars=(), regions=DEFAULT_REGIONS) -> str:
+    """Fix letter/digit confusions using the home regions' plate shapes (formats.resolve)."""
+    return formats.resolve(text, chars or (), regions or DEFAULT_REGIONS).key
 
 
 @dataclass(frozen=True)
@@ -146,13 +141,48 @@ class Match:
         return d
 
 
+def _deletes(key: str, depth: int) -> set[str]:
+    """`key` with up to `depth` characters removed (key itself included)."""
+    out, frontier = {key}, {key}
+    for _ in range(depth):
+        frontier = {k[:i] + k[i + 1:] for k in frontier for i in range(len(k))}
+        out |= frontier
+    return out
+
+
+def _align(a: str, b: str) -> list[tuple]:
+    """One cheapest edit script turning read `a` into plate `b`: ("pair", i, j) for an aligned
+    character (same or substituted), ("extra", i) for a read character the plate lacks, and
+    ("missing", i, j) for plate character j absent from the read before read position i."""
+    n, m = len(a), len(b)
+    d = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        d[i][0] = i
+    for j in range(m + 1):
+        d[0][j] = j
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1]))
+    ops, i, j = [], n, m
+    while i or j:
+        if i and j and d[i][j] == d[i - 1][j - 1] + (a[i - 1] != b[j - 1]):
+            ops.append(("pair", i - 1, j - 1)); i -= 1; j -= 1
+        elif i and d[i][j] == d[i - 1][j] + 1:
+            ops.append(("extra", i - 1)); i -= 1
+        else:
+            ops.append(("missing", i, j - 1)); j -= 1
+    return ops[::-1]
+
+
 class CsvRegistry:
     """Loads `data/plates.csv` (id, plate, special_code) into memory.
 
     Exact lookups are dictionary hits (well under a microsecond). `match()` also
     repairs reads damaged by rain, blur, or a cheap camera: one wrong, missing, or
-    extra character, or two wrong characters, is snapped to the list entry it
-    uniquely fits. Ambiguous reads are never guessed.
+    extra character, two wrong characters, or a read clipped at an edge, is snapped to the
+    list entry it fits, when that entry is the only one that close (counting every kind of
+    edit) and the scanner's own confidences say the changed characters were damaged.
+    Ambiguous reads are never guessed.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -170,26 +200,28 @@ class CsvRegistry:
         self._build_fuzzy_index()
 
     # -- fuzzy index ---------------------------------------------------------
+    # Symmetric deletion: two plates within edit distance 2 always share a string made by
+    # removing at most 2 characters from each, so this index finds every plate that close.
+    MAX_DISTANCE = 2
+
     def _build_fuzzy_index(self) -> None:
         from collections import defaultdict
-        self._sub1: dict[str, set[str]] = defaultdict(set)   # one char wildcarded
-        self._sub2: dict[str, set[str]] = defaultdict(set)   # two chars wildcarded
-        self._del1: dict[str, set[str]] = defaultdict(set)   # one char removed
-        self._tail: dict[str, set[str]] = defaultdict(set)   # last 5 chars
-        self._head: dict[str, set[str]] = defaultdict(set)   # first 5 chars
+        self._dels: dict[str, set[str]] = defaultdict(set)
         for key in self._by_key:
-            n = len(key)
-            for i in range(n):
-                self._sub1[key[:i] + "?" + key[i + 1:]].add(key)
-                self._del1[key[:i] + key[i + 1:]].add(key)
-                for j in range(i + 1, n):
-                    self._sub2[key[:i] + "?" + key[i + 1:j] + "?" + key[j + 1:]].add(key)
-            if n >= 6:
-                self._tail[key[-5:]].add(key)
-                self._head[key[:5]].add(key)
+            for v in _deletes(key, self.MAX_DISTANCE):
+                self._dels[v].add(key)
 
-    def _unique(self, cands: set[str]) -> str | None:
-        return next(iter(cands)) if len(cands) == 1 else None
+    def _neighbours(self, read: str, max_distance: int) -> dict[str, int]:
+        found: set[str] = set()
+        for v in _deletes(read, max_distance):
+            found |= self._dels.get(v, set())
+        out = {}
+        for key in found:
+            if abs(len(key) - len(read)) <= max_distance:
+                dist = _edit_distance(read, key)
+                if dist <= max_distance:
+                    out[key] = dist
+        return out
 
     # A substitution is only snapped when the scanner was not sure of every character it
     # replaces. A confident read that is a character away from a plate on file is more likely
@@ -199,83 +231,86 @@ class CsvRegistry:
     # A lookalike (M for N, S for 5, B for 8, ...) is the reader's commonest mistake even when
     # it is fairly sure: one may still be changed under this. 5 for 9 is not a lookalike.
     LOOKALIKE_SNAP_BELOW = 0.99
+    # A read clipped at the plate's edge must keep at least this many characters.
+    MIN_CLIPPED = 5
 
     def match(self, text: str, chars: "Sequence[float] | None" = None,
-              max_distance: int = 2) -> Match | None:
+              max_distance: int = 2, regions=None) -> Match | None:
         """Best-effort match of an OCR read to a plate on file.
 
-        `chars` are per-character confidences aligned with `text` (optional)."""
+        `chars` are per-character confidences aligned with `text` (optional; without them every
+        character counts as possibly damaged). `regions` are the home regions whose plate shapes
+        repair letter/digit slips and decide whether the read is already a valid plate."""
         read = clean_plate(text)
         if not read:
             return None
         if read in self._by_key:
             return Match(self._by_key[read], "exact", read, 0)
-        fixed = correct_plate(read)
-        if fixed in self._by_key:
-            return Match(self._by_key[fixed], "corrected", read, sum(a != b for a, b in zip(read, fixed)))
-        for cand_read in dict.fromkeys((read, fixed)):
-            hit = self._near(cand_read, max_distance)
-            if hit and self._snap_allowed(read, fixed, hit, chars):
+        regions = tuple(regions or DEFAULT_REGIONS)
+        chars = tuple(chars) if chars and len(chars) == len(read) else None
+        fixed = formats.resolve(read, chars or (), regions).key
+        if fixed != read and fixed in self._by_key:
+            changed = [i for i in range(len(read)) if read[i] != fixed[i]]
+            if all(self._damaged(read, chars, i, fixed[i]) for i in changed):
+                return Match(self._by_key[fixed], "corrected", read, len(changed))
+        valid = any(f.fits(read) for _, f in formats._formats(regions))
+        max_distance = min(max_distance, self.MAX_DISTANCE)
+        for cand in dict.fromkeys((read, fixed)):
+            near = self._neighbours(cand, max_distance)
+            if not near:
+                continue
+            best = min(near.values())
+            hits = [k for k, dist in near.items() if dist == best]
+            if len(hits) != 1:
+                return None  # two plates equally close: never guess, nor try a weaker reading
+            hit = hits[0]
+            if self._snap_allowed(read, cand, hit, chars, valid):
                 return Match(self._by_key[hit], "near", read, _edit_distance(read, hit))
         return None
 
-    def _snap_allowed(self, read: str, fixed: str, hit: str, chars) -> bool:
-        """Whether a near match may replace the read. Every character it changes must be one
-        the scanner was unsure of, a lookalike of the listed one it was not quite sure of, or
-        one it read as impossible for the plate's shape (a letter where a digit belongs, which
-        format repair had to change): those are damaged, the others are evidence of a
-        different plate."""
-        if len(read) != len(hit):
-            return True  # a missing/extra character is a read error by construction
-        if not chars or len(chars) != len(read):
-            return True  # no per-character evidence: fall back to the unique match
+    def _damaged(self, read: str, chars, i: int, want: str) -> bool:
+        """Whether read[i] may be changed to `want`: the scanner was unsure of it, or it is a
+        lookalike of `want` the scanner was not quite sure of. Without confidences: yes."""
+        if chars is None:
+            return True
+        if chars[i] < self.CHAR_SNAP_BELOW:
+            return True
+        return chars[i] < self.LOOKALIKE_SNAP_BELOW and read[i] in lookalike_class(want)
 
-        def damaged(i: int) -> bool:
-            if chars[i] < self.CHAR_SNAP_BELOW or read[i] != fixed[i]:
-                return True
-            return chars[i] < self.LOOKALIKE_SNAP_BELOW and read[i] in lookalike_class(hit[i])
+    def _unsure(self, chars, i: int) -> bool:
+        return chars is None or (0 <= i < len(chars) and chars[i] < self.CHAR_SNAP_BELOW)
 
-        return all(damaged(i) for i in range(len(read)) if read[i] != hit[i])
-
-    def _near(self, read: str, max_distance: int) -> str | None:
-        n = len(read)
-        # one wrong character
-        if n == LETTER_SLOTS + DIGIT_SLOTS:
-            cands: set[str] = set()
-            for i in range(n):
-                cands |= self._sub1.get(read[:i] + "?" + read[i + 1:], set())
-            if (u := self._unique(cands)):
-                return u
-        # one character missing
-        if n == LETTER_SLOTS + DIGIT_SLOTS - 1:
-            if (u := self._unique(self._del1.get(read, set()))):
-                return u
-        # one extra character
-        if n == LETTER_SLOTS + DIGIT_SLOTS + 1:
-            cands = set()
-            for i in range(n):
-                k = read[:i] + read[i + 1:]
-                if k in self._by_key:
-                    cands.add(k)
-            if (u := self._unique(cands)):
-                return u
-        if max_distance < 2:
-            return None
-        # two wrong characters
-        if n == LETTER_SLOTS + DIGIT_SLOTS:
-            cands = set()
-            for i in range(n):
-                for j in range(i + 1, n):
-                    cands |= self._sub2.get(read[:i] + "?" + read[i + 1:j] + "?" + read[j + 1:], set())
-            if (u := self._unique(cands)):
-                return u
-        # a clipped read: the tail or head of exactly one plate
-        if 5 <= n < LETTER_SLOTS + DIGIT_SLOTS:
-            if (u := self._unique(self._tail.get(read[-5:], set()))):
-                return u
-            if (u := self._unique(self._head.get(read[:5], set()))):
-                return u
-        return None
+    def _snap_allowed(self, read: str, cand: str, hit: str, chars, valid: bool) -> bool:
+        """Whether a near match may replace the read. Every character it changes must be
+        damaged (see _damaged): the others are evidence of a different plate. A missing or extra
+        character needs the same evidence: the read is not a valid plate in a home format, or a
+        character next to the gap (or the extra one) was unsure. `cand` is the read or its
+        format repair (same length); a repaired character must be damaged too."""
+        ops = _align(cand, hit)
+        extra = [op for op in ops if op[0] == "extra"]
+        missing = [op for op in ops if op[0] == "missing"]
+        subs = [op for op in ops if op[0] == "pair" and read[op[1]] != hit[op[2]]]
+        # The shapes of damage a camera produces; anything else is a different plate.
+        if len(extra) > 1 or (extra and (missing or subs)):
+            return False
+        if missing:
+            n = len(cand)
+            at_edge = all(op[1] in (0, n) for op in missing)
+            if len(missing) > 1 or subs:
+                if not at_edge or n < self.MIN_CLIPPED:
+                    return False
+            if len(missing) + len(subs) > 2:
+                return False
+        if not all(self._damaged(read, chars, i, hit[j]) for _, i, j in subs):
+            return False
+        if valid:
+            for op in extra:
+                if not self._unsure(chars, op[1]):
+                    return False
+            for op in missing:
+                if not (self._unsure(chars, op[1] - 1) or self._unsure(chars, op[1])):
+                    return False
+        return True
 
     def __len__(self) -> int:
         return len(self._by_key)
@@ -283,12 +318,13 @@ class CsvRegistry:
     def records(self) -> Iterable[Record]:
         return self._by_key.values()
 
-    def lookup(self, plate: str) -> Record | None:
-        """The plate on file, repairing lookalike characters from the plate's shape (a read)."""
+    def lookup(self, plate: str, regions=None) -> Record | None:
+        """The plate on file, repairing lookalike characters from the home regions' plate
+        shapes (a read)."""
         key = clean_plate(plate)
         if not key:
             return None
-        return self._by_key.get(key) or self._by_key.get(correct_plate(key))
+        return self._by_key.get(key) or self._by_key.get(correct_plate(key, (), regions))
 
     def lookup_exact(self, plate: str) -> Record | None:
         """The plate on file with exactly these characters. For plates people type: RCKW38B

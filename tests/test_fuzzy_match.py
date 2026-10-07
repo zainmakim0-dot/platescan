@@ -88,3 +88,126 @@ def test_match_is_fast(reg):
     for _ in range(2000):
         reg.match("BEPL330")
     assert (time.perf_counter() - t0) / 2000 < 0.0002   # < 200 µs per fuzzy match
+
+
+# -- R2/R3/R4: confidence, home formats and ambiguity -----------------------------------
+
+SURE6 = [0.999] * 6
+SURE7 = [0.999] * 7
+
+
+def test_confident_valid_short_read_is_never_lengthened(reg):
+    # HFK268 is a valid Ontario LLL-DDD plate read with full confidence: it must not become
+    # VHFK-268 (or HFEK-268) on the list; ADB432 must not become DVDB-432 (two edits).
+    for read in ("HFK268", "ADB432", "ZPR066"):
+        assert reg.match(read, SURE6) is None, read
+
+
+def test_ambiguous_missing_character_is_not_guessed(reg):
+    # HFK268 fits both HFEK-268 and VHFK-268 with one character added: never pick one, not
+    # even through the clipped-read (tail/head) lookup.
+    assert {"HFEK268", "VHFK268"} <= set(reg._neighbours("HFK268", 1))
+    assert reg.match("HFK268") is None
+    assert reg.match("HFK268", [0.5] * 6) is None
+
+
+def test_clipped_read_with_an_equally_close_other_plate_is_not_guessed(reg):
+    # BA089 is the tail of LLBA-089, but KBAW-089 is just as close (two edits).
+    assert reg.match("BA089") is None
+
+
+def test_missing_character_snaps_when_the_read_is_unsure_next_to_the_gap(reg):
+    # LLHW82 is not a valid Ontario plate: snapped without further evidence.
+    assert reg.match("LLHW82", SURE6).record.plate == "LLHW-824"
+    # DSM012 is a valid LLL-DDD plate: only when a character beside the gap was unsure.
+    assert reg.match("DSM012", SURE6) is None
+    assert reg.match("DSM012", [0.999, 0.999, 0.7, 0.999, 0.999, 0.999]).record.plate == "DSMM-012"
+
+
+def test_extra_character_snaps_only_with_evidence(reg):
+    # RJRHH958 is 8 characters: no home format, so the extra H goes.
+    assert reg.match("RJRHH958", [0.999] * 8).record.plate == "RJRH-958"
+
+
+def test_shape_repair_follows_home_regions(reg):
+    # A New York plate read with full confidence is not an Ontario plate with a misread letter.
+    p = next(k for k in sorted(reg._by_key) if k[3] == "A" and k[4:].isdigit())
+    ny = p[:3] + "4" + p[4:]
+    assert reg.match(ny, SURE7) is None
+    assert reg.match(ny, SURE7, regions=("CA-ON", "US-NY")) is None
+    # an unsure 4 in a letter slot of an Ontario-only setup is repaired...
+    unsure = SURE7[:3] + [0.9] + SURE7[4:]
+    m = reg.match(ny, unsure)
+    assert m.kind == "corrected" and clean(m.record.plate) == p
+    # ...but where New York plates are home it is a valid plate: the shape changes nothing
+    assert reg.match(ny, unsure, regions=("US-NY",)) is None or reg.match(ny, unsure, regions=("US-NY",)).kind == "near"
+
+
+def test_repaired_character_is_not_damaged_when_sure_and_unlike(reg):
+    # AXY0929: the 0 is sure (0.999); it may become O by shape (lookalike) only under 0.99,
+    # and never E (not a lookalike).
+    assert reg.match("AXY0929", SURE7) is None
+
+
+def test_corrected_needs_the_repaired_character_to_be_unsure(reg):
+    assert reg.match("8EPC330", [0.98] + [0.999] * 6).kind == "corrected"
+    assert reg.match("8EPC330", [0.994] + [0.999] * 6) is None
+
+
+def test_confident_unlisted_reads_are_rarely_snapped(reg):
+    import random
+    import string
+    rnd = random.Random(7)
+    for pat in ("LLLDDD", "LLLLDDD"):
+        n = snapped = 0
+        while n < 3000:
+            p = "".join(rnd.choice(string.ascii_uppercase if c == "L" else string.digits) for c in pat)
+            if reg.lookup_exact(p):
+                continue
+            n += 1
+            snapped += reg.match(p, [0.999] * len(p)) is not None
+        assert snapped == 0, (pat, snapped)
+
+
+def test_near_snaps_only_to_the_unique_nearest_plate(reg):
+    # The fuzz invariant: a near snap is to the one plate at the minimum edit distance.
+    import random
+    import string
+    from platescan.registry import _edit_distance
+    keys = list(reg._by_key)
+    rnd = random.Random(1)
+    al = string.ascii_uppercase + string.digits
+    reads = []
+    for _ in range(600):
+        s = list(rnd.choice(keys))
+        kind = rnd.choice(["sub1", "sub2", "del1", "ins1", "clip1", "clip2"])
+        if kind == "sub1":
+            s[rnd.randrange(len(s))] = rnd.choice(al)
+        elif kind == "sub2":
+            for i in rnd.sample(range(len(s)), 2):
+                s[i] = rnd.choice(al)
+        elif kind == "del1":
+            del s[rnd.randrange(len(s))]
+        elif kind == "ins1":
+            s.insert(rnd.randrange(len(s) + 1), rnd.choice(al))
+        elif kind == "clip1":
+            s = s[1:] if rnd.random() < .5 else s[:-1]
+        else:
+            s = s[2:] if rnd.random() < .5 else s[:-2]
+        r = "".join(s)
+        reads.append(r)
+        m = reg.match(r)
+        if m is None or m.kind != "near":
+            continue
+        hit = clean(m.record.plate)
+        near = reg._neighbours(r, 2)
+        d = near[hit]
+        assert [k for k, dk in near.items() if dk <= d] == [hit], (r, hit)
+    # and the index finds every plate within two edits (brute force on a sample)
+    for r in reads[:15]:
+        brute = {k: _edit_distance(r, k) for k in keys}
+        assert reg._neighbours(r, 2) == {k: v for k, v in brute.items() if v <= 2}, r
+
+
+def clean(p):
+    return p.replace("-", "")

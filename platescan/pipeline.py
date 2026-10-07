@@ -99,7 +99,7 @@ class Recognizer:
         s = self.settings()
         regions = s["home_regions"]
         res = formats.resolve(read.text, read.chars, regions)
-        m = match_any(self.registry, read.text, read.chars) if self.registry is not None else None
+        m = match_any(self.registry, read.text, read.chars, regions) if self.registry is not None else None
         if m is not None:
             key, display = clean_plate(m.record.plate), m.record.plate
         else:
@@ -108,7 +108,7 @@ class Recognizer:
         for c in formats.candidates(read.text, read.chars, read.alts, regions):
             if c.key == key:
                 continue
-            listed = bool(self.registry is not None and self.registry.lookup(c.key))
+            listed = bool(self.registry is not None and self.registry.lookup_exact(c.key))
             cands.append({"plate": c.key, "display": c.display, "score": c.score, "listed": listed})
         vehicle = None
         if attrs and image is not None and s["vehicle_attrs"]:
