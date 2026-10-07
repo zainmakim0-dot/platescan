@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+import unicodedata
 from urllib.parse import urlparse, urlsplit
 
 import httpx
@@ -34,7 +35,9 @@ OUTCOMES = ("confirmed", "misread", "dismissed")
 
 
 def _pattern_key(pattern: str) -> str:
-    return "".join(ch for ch in (pattern or "").upper() if ch.isalnum() or ch in "*?")
+    # NFKC: a rule stored before patterns were normalised (full-width ＡＢＣ) still matches
+    text = unicodedata.normalize("NFKC", pattern or "").upper()
+    return "".join(ch for ch in text if ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "*?")
 
 
 def pattern_matches(pattern: str, plate: str) -> bool:

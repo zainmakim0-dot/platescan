@@ -15,10 +15,11 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import formats, security
 from ..accounts import role_at_least
-from ..alerts import OUTCOMES
+from ..alerts import OUTCOMES, _pattern_key
 from ..audit import VIEW_DEBOUNCE_S, record
 from ..compliance import is_blocked
 from ..formats import region_choices
+from ..normalize import plate_pattern
 from ..redact import is_webhook_echo, webhook_shown
 from ..registry import CsvRegistry
 from ..vehicle import provider_name
@@ -60,16 +61,19 @@ async def add_watch(request: Request):
     raw = body.get("pattern", "")
     if not isinstance(raw, str):
         raise HTTPException(400, "pattern must be text.")
-    pattern = "".join(ch for ch in raw.upper() if ch.isalnum() or ch in "*?")
-    if not pattern or pattern.strip("*?") == "":
-        raise HTTPException(400, "Enter a plate or a pattern with at least one letter or digit.")
+    try:
+        pattern = plate_pattern(raw)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     # an existing rule for this pattern comes back (on again) instead of a duplicate; it keeps
     # its label or fuzzy flag when the request leaves them out
     label = str_field(body, "label", max_len=80) if "label" in body else None
     fuzzy = bool_field(body, "fuzzy") if "fuzzy" in body else None
 
     def add():
-        wid = svc.store.add_or_reuse_watch(pattern, label, fuzzy)
+        # a rule stored before patterns were normalised (full-width characters) is the same rule
+        same = next((w["pattern"] for w in svc.store.list_watch() if _pattern_key(w["pattern"]) == pattern), pattern)
+        wid = svc.store.add_or_reuse_watch(same, label, fuzzy)
         rule = _shown(svc, next(w for w in svc.store.list_watch() if w["id"] == wid))
         record(request, "watchlist_add", target=f"rule {wid}", query=pattern,
                detail={"label": rule["label"], "fuzzy": rule["fuzzy"]})
