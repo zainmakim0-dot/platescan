@@ -323,3 +323,38 @@ as RHMP855 with the M at 97.5%, which the first fix left unmatched. A changed ch
 also be a lookalike of the listed one (M/N/H, 5/S, 8/B, 0/O/Q/D, ...) read under 99%; 5 for 9 is
 not a lookalike, so AXJL-555 stays itself. Benchmarks unchanged: +list 134/176, lot.mp4 10/10
 with none wrong.
+
+## 2026-10-06: plate-list matching follows confidence, home formats and true ambiguity
+
+Bug hunt round 2, batch R. The plate list snapped confident, valid reads when a character was
+missing or extra (HFK268, a valid Ontario LLL-DDD read at 99.9%, became VHFK-268: 1.64% of
+random confident unlisted LLL-DDD reads were snapped), fell through to the clipped-read lookup
+when two plates were one insertion away (HFK268 fits HFEK-268 and VHFK-268), and repaired
+shapes as Ontario 4+3 regardless of the home regions or confidence (New York AAC-4576 at 99.9%
+became AACA-576). Now:
+
+- a missing, extra or clipped character needs the same evidence as a substitution: the read is
+  not a valid plate in a home region's format, or a character beside the gap (or the extra one)
+  was under 95%;
+- the closest plate must be the only one that close counting every kind of edit within two
+  (a symmetric-deletion index), and a stronger lookup that finds two plates never falls through
+  to a weaker one;
+- shape repair is `formats.resolve` over the configured home regions, and a repaired character
+  only counts as damaged under 99% (lookalike) or 95%.
+
+Separately, the watchlist always checks the camera's own reading (and its home-shape repair),
+not only the listed plate it was snapped to, and search finds the raw read.
+
+| | before | after |
+|---|---|---|
+| `bench_robust.py --robust --tiled` | raw 128/176, +list 134/176 | raw 128/176, +list 134/176 (same misses per case) |
+| `bench_video.py` lot / driving / night | 10/10 none wrong, 9/10, 9/10 | 10/10 none wrong, 9/10, 10/10 (none wrong) |
+| `bench_real.py --mode photo` us / eu | 198/222, 101/108 | 198/222, 101/108 (it doesn't use the plate list) |
+| confident unlisted reads snapped (20,000 each of LLLDDD, LLLDDDD, LLLLDDD) | 1.64%, >0, >0 | 0, 0, 0 |
+| fuzz: near snaps not to the unique nearest plate | 31/3000 | 0/1000 |
+
+One case was lost midway and won back: low_res read DSMM-012 as DSM012 with the second M at
+89.5%; the alignment put the gap beside the sure M. A missing character's neighbours now
+include the whole run of that character. driving_night's extra plate comes from the watcher
+(plates seen briefly before the end of a clip now get the same leaving-the-view chance on
+stop()).
