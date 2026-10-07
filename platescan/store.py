@@ -25,13 +25,13 @@ import numpy as np
 from .formats import REGIONS, lookalike_class
 
 log = logging.getLogger("platescan")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 BUSY_TIMEOUT_MS = 5000
 AUDIT_RETRIES = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   plate TEXT NOT NULL, display TEXT NOT NULL, read TEXT NOT NULL DEFAULT '',
   confidence REAL NOT NULL DEFAULT 0, chars TEXT NOT NULL DEFAULT '[]',
   region TEXT, country TEXT,
@@ -225,7 +225,10 @@ class Store:
         v3: users, sessions, audit and meta tables (made by SCHEMA, since they are new); the
         shared access code that accounts replaced is deleted from settings.
         v4: events.hold; alerts.outcome, acked_by, acked_at; the webhook outbox (made by SCHEMA).
-        v5: outbox.event_id and plate (filled in from queued bodies), indexed by event."""
+        v5: outbox.event_id and plate (filled in from queued bodies), indexed by event.
+        v6: events get AUTOINCREMENT ids, so a deleted event's id is never handed out again (a
+        camera still tracking the old visit, an alert or a queued webhook would point at
+        another sighting)."""
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
@@ -264,6 +267,7 @@ class Store:
                     db.execute("UPDATE outbox SET dest=?",
                                (hashlib.sha256((url if isinstance(url, str) else "").encode("utf-8")).hexdigest(),))
                 db.execute("CREATE INDEX IF NOT EXISTS ob_event ON outbox(event_id)")
+                self._migrate_events_autoincrement(db)
                 for key in RETIRED_SETTINGS:
                     db.execute("DELETE FROM settings WHERE key=?", (key,))
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -273,6 +277,34 @@ class Store:
                 if db.in_transaction:  # SQLite may already have rolled back (disk full, I/O error)
                     db.execute("ROLLBACK")
                 raise
+
+    @staticmethod
+    def _migrate_events_autoincrement(db) -> None:
+        """v6: rebuild events with AUTOINCREMENT (a no-op once it has it). Same columns in the
+        same order (SQLite keeps ALTER-added columns in the stored CREATE statement), same
+        indexes; the sequence starts past every id still stored anywhere."""
+        sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='events'").fetchone()[0]
+        if "AUTOINCREMENT" in sql.upper():
+            return
+        new, n = re.subn(r"\bid\s+INTEGER\s+PRIMARY\s+KEY\b", "id INTEGER PRIMARY KEY AUTOINCREMENT", sql,
+                         count=1, flags=re.IGNORECASE)
+        if not n:
+            raise sqlite3.DatabaseError("events table has an unexpected id column")
+        new = re.sub(r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?[\"`\[]?events[\"`\]]?",
+                     "CREATE TABLE events_v6", new, count=1, flags=re.IGNORECASE)
+        indexes = [r[0] for r in db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='events' AND sql IS NOT NULL")]
+        db.execute("DROP TABLE IF EXISTS events_v6")
+        db.execute(new)
+        db.execute("INSERT INTO events_v6 SELECT * FROM events")
+        db.execute("DROP TABLE events")
+        db.execute("ALTER TABLE events_v6 RENAME TO events")
+        for ix in indexes:
+            db.execute(ix)
+        top = db.execute("SELECT MAX(m) FROM (SELECT MAX(id) AS m FROM events UNION ALL "
+                         "SELECT MAX(event_id) FROM alerts UNION ALL SELECT MAX(event_id) FROM outbox)").fetchone()[0] or 0
+        db.execute("DELETE FROM sqlite_sequence WHERE name='events'")
+        db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('events', ?)", (top,))
 
     def close(self) -> None:
         with self._lock:
@@ -331,6 +363,18 @@ class Store:
         f = self._enc(fields)
         sets = ", ".join(f"{k}=?" for k in f)
         self._x(f"UPDATE events SET {sets} WHERE id=?", (*f.values(), event_id))
+
+    def update_visit(self, event_id: int, plate: str, source: str, camera_id=None, **fields) -> bool:
+        """Extend a visit: the update lands only on that event (id, plate, source and camera),
+        never on whatever else holds the id now. last_seen never goes before first_seen (a wall
+        clock set back). False when the event is gone (deleted): the caller drops it."""
+        f = self._enc(fields)
+        sets = [f"{k}=?" if k != "last_seen" else "last_seen=MAX(?, first_seen)" for k in f]
+        if not sets:
+            sets, f = ["id=id"], {}
+        cur = self._x(f"UPDATE events SET {', '.join(sets)} WHERE id=? AND plate=? AND source=? AND camera_id IS ?",
+                      (*f.values(), event_id, plate, source, camera_id))
+        return cur.rowcount > 0
 
     def get_event(self, event_id: int) -> dict | None:
         rows = self._q(f"{EVENT_SELECT} WHERE events.id=?", (event_id,))
