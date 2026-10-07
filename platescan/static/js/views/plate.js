@@ -15,7 +15,7 @@ import { countUp, flipIn, pulse, reducedMotion, reveal, sequence } from '../moti
 import {
   DIRECTIONS, OUTCOMES, ackAlert, alertBadge, alertLabel, askReason, exportWithReason, holdBadge, coalesce, dialog, emptyState, errMessage, failed, fill, fmtClock, fmtDate, fmtDuration, fmtTime, h, icon,
   isoTime as iso, listBadge, pairs, pct, plateChip, plateHref, plateKey, readChip, sentence, timeAgo, toast, uid, vehicleNode,
-  outcomeChoice, outcomeLine, verifyNotice, watchPlate, whereOf,
+  outcomeChoice, outcomeLine, plateProblem, verifyNotice, watchPlate, whereOf,
 } from '../ui.js';
 import { hasDwell, loadCameraNames, none } from './plates.js';
 
@@ -133,9 +133,10 @@ export function mount(root, params) {
         {
           label: 'Save', kind: 'primary', icon: 'check', failed: ['The correction', 'save'],
           fn: async () => {
-            const next = plateKey(input.value);
-            if (!next || next.length > 10) {
-              error.textContent = 'A plate is 1 to 10 letters or digits.';
+            const problem = plateProblem(input.value);
+            const next = plateKey(input.value.normalize('NFKC'));
+            if (problem) {
+              error.textContent = problem;
               error.hidden = false;
               input.focus();
               return false;

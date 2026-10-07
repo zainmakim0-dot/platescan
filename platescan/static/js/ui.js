@@ -144,6 +144,18 @@ const plateKeyOf = text => String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g
 /** Letters and digits only, upper case: the key the server files a plate under. */
 export const plateKey = plateKeyOf;
 
+/** What is wrong with a plate someone typed, or null. Only A–Z, 0–9 and separators (dash,
+ *  space, dot) are allowed: anything else (Ä, ß, *) would be silently dropped from the key,
+ *  saving a different plate from the one typed. Full-width letters count as plain ones. */
+export function plateProblem(text) {
+  const s = String(text ?? '').normalize('NFKC').trim();
+  if (/[^A-Za-z0-9\s.\-]/.test(s)) return 'Use only letters A–Z and digits. Dashes and spaces are fine.';
+  const key = plateKeyOf(s);
+  if (!key) return 'Enter the plate as it is on the car.';
+  if (key.length > 10) return 'A plate is 1 to 10 letters or digits.';
+  return null;
+}
+
 /** The address of a plate's page. */
 export const plateHref = plate => `/plates/${encodeURIComponent(plate)}`;
 

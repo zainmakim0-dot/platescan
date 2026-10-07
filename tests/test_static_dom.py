@@ -358,3 +358,17 @@ def test_add_camera_tests_the_source_before_saving():
     body = body[:body.index("\n    };\n")]
     assert body.index("await probe()") < body.index("send('POST', '/api/cameras'")
     assert "'Add anyway'" in body and "'Save anyway'" in body
+
+
+def test_correcting_a_read_refuses_letters_outside_a_to_z():
+    # F16: "ÄÖÜ123" was saved as "123".
+    ui = _src("ui.js")
+    body = ui[ui.index("export function plateProblem(text)"):]
+    body = body[:body.index("\n}\n")]
+    assert "normalize('NFKC')" in body and "Use only letters A–Z and digits" in body
+    assert re.search(r"/\[\^A-Za-z0-9\\s\.\\-\]/\.test\(s\)", body)
+    for rel in ("views/plate.js", "views/scan.js"):
+        src = _src(rel)
+        body = src[src.index("label: 'Save', kind: 'primary', icon: 'check'"):]
+        body = body[:body.index("send('PATCH'")]
+        assert "plateProblem(" in body, rel

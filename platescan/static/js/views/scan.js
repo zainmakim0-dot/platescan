@@ -10,7 +10,7 @@ import {
 import {
   alertBadge, btn, copyText, dialog, emptyState, errMessage, failed, fmtClock, fmtDuration, fmtTime, h, icon, isPossible, isTyping,
   likeDisplay, listBadge, lookupFailed, modKey, pairs, pct, plateChip, plateHref, readChip, sentence, toast, uid, vehicleNode, watchPlate,
-  needsRole,
+  needsRole, plateProblem,
 } from '../ui.js';
 
 const MAX_SIDE = 2000; // photos are scaled down to this before upload
@@ -946,9 +946,8 @@ export function mount(root) {
         {
           label: 'Save', kind: 'primary', icon: 'check',
           fn: async () => {
-            const typed = input.value.trim();
-            const bad = !cleanKey(typed) ? 'Enter the plate as it is on the car.'
-              : cleanKey(typed).length > 10 ? 'A plate is 1 to 10 letters or digits.' : null;
+            const typed = input.value.normalize('NFKC').trim();
+            const bad = plateProblem(typed);
             if (bad) {
               error.textContent = bad;
               error.hidden = false;
