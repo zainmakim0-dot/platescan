@@ -350,7 +350,7 @@ not only the listed plate it was snapped to, and search finds the raw read.
 | `bench_robust.py --robust --tiled` | raw 128/176, +list 134/176 | raw 128/176, +list 134/176 (same misses per case) |
 | `bench_video.py` lot / driving / night | 10/10 none wrong, 9/10, 9/10 | 10/10 none wrong, 9/10, 10/10 (none wrong) |
 | `bench_real.py --mode photo` us / eu | 198/222, 101/108 | 198/222, 101/108 (it doesn't use the plate list) |
-| confident unlisted reads snapped (20,000 each of LLLDDD, LLLDDDD, LLLLDDD) | 1.64%, >0, >0 | 0, 0, 0 |
+| confident unlisted reads snapped (20,000 each of LLLDDD, LLLDDDD, LLLLDDD) | 1.64% for LLLDDD (others not measured) | 0, 0, 0 |
 | fuzz: near snaps not to the unique nearest plate | 31/3000 | 0/1000 |
 
 One case was lost midway and won back: low_res read DSMM-012 as DSM012 with the second M at
