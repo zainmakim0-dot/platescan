@@ -944,3 +944,16 @@ def test_static_files_are_revalidated_so_upgrades_reach_the_browser(app_svc):
     r = client.get("/static/js/app.js")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and r.headers.get("etag")
     assert client.get("/static/js/app.js", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_scan_refuses_huge_pictures_and_empty_uploads_before_decoding(app_svc):
+    """A half-megabyte PNG can be 8000x8000 pixels (gigabytes decoded): refused from its header,
+    on every upload route. An empty upload is a plain 400, not a 500."""
+    c, _ = app_svc
+    ok, png = cv2.imencode(".png", np.zeros((8000, 8000), np.uint8))
+    assert ok and len(png) < 25 * 1024 * 1024
+    for path in ("/api/scan", "/scan", "/api/live/tab1"):
+        r = c.post(path, files={"image": ("big.png", png.tobytes(), "image/png")})
+        assert r.status_code == 413 and "megapixels" in r.json()["detail"], (path, r.text)
+        r = c.post(path, files={"image": ("empty.jpg", b"", "image/jpeg")})
+        assert r.status_code == 400 and "Could not decode image" in r.json()["detail"], (path, r.text)
