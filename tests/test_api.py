@@ -976,3 +976,37 @@ def test_a_correction_that_would_lose_characters_is_refused(app_svc):
     assert r.status_code == 400 and "letters A" in r.json()["detail"]
     assert s.store.get_event(eid)["plate"] == "AXJL595"
     assert c.patch(f"/api/events/{eid}", json={"plate": "ＡＸＪＬ５９６"}).json()["plate"] == "AXJL596"
+
+
+def _png_claiming(w: int, h: int) -> bytes:
+    """A PNG whose header says w x h, with one tiny compressed row: decoders size by the header."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00" * (w + 1))) + chunk(b"IEND", b""))
+
+
+def test_image_decoding_fails_closed(app_svc, monkeypatch):
+    """The size check can't be skipped: a header claiming a huge size is refused, a file whose
+    size Pillow can't read is refused rather than decoded, and when the header check is fooled
+    OpenCV's own cap (and the decoded size) still refuse the picture."""
+    from platescan.api import deps
+    c, _ = app_svc
+    r = c.post("/api/scan", files={"image": ("claim.png", _png_claiming(20000, 20000), "image/png")})
+    assert r.status_code == 413
+    ok, hdr = cv2.imencode(".hdr", np.zeros((40, 40, 3), np.float32))  # OpenCV reads it, Pillow can't
+    assert ok and cv2.imdecode(hdr, cv2.IMREAD_COLOR) is not None
+    r = c.post("/api/scan", files={"image": ("x.hdr", hdr.tobytes(), "image/png")})
+    assert r.status_code == 400 and r.json()["detail"] == "Could not read this image's size. Send a JPEG, PNG, or WebP."
+    ok, png = cv2.imencode(".png", np.zeros((8000, 8000), np.uint8))
+    with pytest.raises(cv2.error):                                       # the cap is live in this process
+        cv2.imdecode(png, cv2.IMREAD_COLOR)
+    monkeypatch.setattr(deps, "image_size", lambda data: (10, 10))       # a header that lies
+    r = c.post("/api/scan", files={"image": ("big.png", png.tobytes(), "image/png")})
+    assert r.status_code == 413 and "megapixels" in r.json()["detail"]
+    monkeypatch.setattr(deps, "MAX_PIXELS", 100)                         # decoded size, checked after
+    r = c.post("/api/scan", files={"image": ("a.jpg", jpg(), "image/jpeg")})
+    assert r.status_code == 413

@@ -9,6 +9,7 @@ from PIL import Image
 from fastapi import Depends, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
+from .. import MAX_PIXELS
 from ..accounts import COOKIE, role_at_least
 
 MAX_IMAGE = 25 * 1024 * 1024
@@ -106,20 +107,28 @@ async def read_limited(upload: UploadFile, limit: int) -> bytes:
     return data
 
 
-# A small file can still be a huge picture (an 8000x8000 PNG of one colour is half a megabyte
-# and decodes to gigabytes): its size is read from the header before anything is decoded.
-MAX_PIXELS = 50_000_000
+# Fail closed: an upload's size is read from its header (Pillow) before any decoding, and an
+# image whose size can't be read is refused rather than decoded. OpenCV's own cap
+# (OPENCV_IO_MAX_IMAGE_PIXELS, set in platescan/__init__) refuses anything bigger inside the
+# decoder whatever the header claimed, and the decoded size is checked again after.
 UNREADABLE = "Could not decode image. Send a JPEG, PNG, or WebP."
+NO_SIZE = "Could not read this image's size. Send a JPEG, PNG, or WebP."
+TOO_BIG = f"Image is larger than {MAX_PIXELS // 1_000_000} megapixels. Send a smaller picture."
 
 
 def image_size(data: bytes) -> tuple[int, int] | None:
-    """(width, height) from the image's header without decoding it; None when unknown."""
+    """(width, height) from the image's header without decoding it; None when unknown. A file
+    with several frames (an animated PNG/WebP, a multi-page TIFF) reports its largest."""
     try:
         with Image.open(io.BytesIO(data)) as im:
-            return im.size
+            w, h = im.size
+            for i in range(1, min(getattr(im, "n_frames", 1), 64)):
+                im.seek(i)
+                w, h = max(w, im.size[0]), max(h, im.size[1])
+            return w, h
     except Image.DecompressionBombError:  # Pillow's own refusal: far past our limit anyway
         return (MAX_PIXELS + 1, 1)
-    except Exception:  # not a format Pillow knows from its header: OpenCV gets to try
+    except Exception:
         return None
 
 
@@ -127,15 +136,20 @@ def decode_image(data: bytes) -> np.ndarray:
     if not data:
         raise HTTPException(400, UNREADABLE)
     size = image_size(data)
-    if size is not None and size[0] * size[1] > MAX_PIXELS:
-        raise HTTPException(413, f"Image is larger than {MAX_PIXELS // 1_000_000} megapixels. "
-                                 "Send a smaller picture.")
+    if size is None:
+        raise HTTPException(400, NO_SIZE)
+    if size[0] * size[1] > MAX_PIXELS:
+        raise HTTPException(413, TOO_BIG)
     try:
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    except cv2.error:
+    except cv2.error as e:  # OpenCV's own pixel cap, or a file it can't take
+        if "MAX_IMAGE_PIXELS" in str(e) or "pixels" in str(e).lower():
+            raise HTTPException(413, TOO_BIG)
         img = None
     if img is None:
         raise HTTPException(400, UNREADABLE)
+    if img.shape[0] * img.shape[1] > MAX_PIXELS:  # the decoder disagreed with the header
+        raise HTTPException(413, TOO_BIG)
     return img
 
 
