@@ -324,6 +324,21 @@ function connect() {
 
 let settings = { notify_sound: true, notify_browser: false };
 
+// Browser notifications are a choice of each browser: the server setting (notify_browser)
+// only allows them; this browser shows them when someone here turned them on and the
+// browser granted permission. Any role may turn them on for their own browser.
+const NOTIFY_HERE = 'platescan.notify.here';
+export function notifyHere() {
+  try { return localStorage.getItem(NOTIFY_HERE) === '1'; } catch { return false; }
+}
+export function setNotifyHere(on) {
+  try {
+    if (on) localStorage.setItem(NOTIFY_HERE, '1');
+    else localStorage.removeItem(NOTIFY_HERE);
+    return true;
+  } catch { return false; } // storage blocked: the choice cannot be kept
+}
+
 async function loadSettings() {
   try {
     const r = await get('/api/settings');
@@ -520,7 +535,7 @@ function chime() {
 }
 
 function notifyBrowser(a) {
-  if (!settings.notify_browser || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!settings.notify_browser || !notifyHere() || !('Notification' in window) || Notification.permission !== 'granted') return;
   const ev = a.event || {};
   const display = ev.display || ev.plate || '';
   const title = (a.test ? 'Test alert: ' : isPossible(a.reason) ? 'Possible match: ' : 'Plate alert: ') + display;

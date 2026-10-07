@@ -242,3 +242,16 @@ def test_watchlist_empty_list_note_cannot_print_null_or_commas():
     src = _src("views/watchlist.js")
     assert "add(unlistedNote, 'Your plate list is empty" in src
     assert "unlistedNote.append(" not in src
+
+
+def test_browser_notifications_are_each_browsers_choice():
+    # F4: the server setting only allows them; any role turns them on for its own browser.
+    app = _src("app.js")
+    m = re.search(r"function notifyBrowser\(a\) \{\n(.*?)\n", app)
+    assert m and "settings.notify_browser" in m.group(1) and "notifyHere()" in m.group(1)
+    assert "localStorage" in app[app.index("export function notifyHere"):app.index("function notifyBrowser")]
+    settings = _src("views/settings.js")
+    assert "name: 'notify_here'" in settings and "'data-local': ''" in settings
+    assert "Notification.requestPermission()" in settings
+    # the viewer's read-only lock leaves the browser's own switch alone
+    assert ":is(input, select, textarea):not([data-local])" in settings

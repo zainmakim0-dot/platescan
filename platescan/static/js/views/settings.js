@@ -8,7 +8,7 @@
 // Groups fade in as they come into view; what is in them answers then: the usage and list
 // counts roll and the list's first plates fade in. A save says "Saved" beside its label.
 import { get, send, upload } from '../api.js';
-import { bus, setTitle } from '../app.js';
+import { bus, notifyHere, setNotifyHere, setTitle } from '../app.js';
 import { isAdmin } from '../session.js';
 import { accessGroup, auditGroup, usersGroup } from './settings-accounts.js';
 import { complianceGroup, complianceNote } from './settings-compliance.js';
@@ -644,28 +644,54 @@ export function mount(root) {
   });
   const canNotify = 'Notification' in window;
   const BLOCKED = 'This browser blocks notifications from platescan. Allow them for this site in the browser’s settings, then turn this on again.';
+  // The server setting only allows browser notifications; each browser then turns them on for
+  // itself (below), whoever is signed in, since the permission belongs to the browser.
   const browser = switchRow({
-    key: 'notify_browser', label: 'Browser notifications',
-    hint: canNotify ? 'A system notification from this browser when an alert arrives, even in another tab.'
-      : 'This browser cannot show notifications.',
-    before: async (want, { error }) => {
-      if (!want) return true;
-      if (!canNotify) return false;
-      let perm = Notification.permission;
-      if (perm === 'default') {
-        try { perm = await Notification.requestPermission(); } catch { perm = 'denied'; }
-      }
-      if (!alive) return false;
-      if (perm !== 'granted') { setError(error, [], BLOCKED); return false; }
-      return true;
-    },
+    key: 'notify_browser', label: 'Allow browser notifications',
+    hint: 'Lets anyone signed in turn on system notifications in their own browser.',
+    after: () => syncHere(current),
   });
-  // On, but this browser said no: say why nothing will show here.
-  syncers.push(s => {
-    if (!canNotify || !s.notify_browser) return;
-    if (Notification.permission === 'denied') setError(browser.error, [], BLOCKED);
+
+  const hereId = uid('s-sw');
+  // data-local: kept in this browser, so a viewer may change it too (see the !admin lock below).
+  const hereInput = h('input', { type: 'checkbox', role: 'switch', name: 'notify_here', id: hereId, 'data-local': '' });
+  const hereHint = h('p', { class: 's-hint', id: uid('s-hint') });
+  const hereError = errorLine();
+  describe(hereInput, hereHint.id, hereError.id);
+  const here = {
+    input: hereInput,
+    el: h('div', { class: 's-row is-switch' },
+      rowText(h('label', { class: 's-label', for: hereId }, 'Notifications in this browser'), null, hereHint),
+      h('div', { class: 's-ctl' }, h('span', { class: 'switch' }, hereInput)),
+      hereError),
+  };
+  function syncHere(s) {
+    const allowed = !!(s && s.notify_browser);
+    hereInput.disabled = !canNotify || !allowed;
+    hereInput.checked = canNotify && allowed && notifyHere() && Notification.permission === 'granted';
+    hereHint.textContent = !canNotify ? 'This browser cannot show notifications.'
+      : !allowed ? (admin ? 'Turn on “Allow browser notifications” first.' : 'An administrator has not allowed browser notifications.')
+        : 'A system notification from this browser when an alert arrives, even in another tab. Only this browser on this device.';
+    // On here, but the browser said no since: say why nothing will show.
+    setError(hereError, [], canNotify && allowed && notifyHere() && Notification.permission === 'denied' ? BLOCKED : '');
+  }
+  hereInput.addEventListener('change', async () => {
+    const want = hereInput.checked;
+    if (!want) { setNotifyHere(false); setError(hereError, [], ''); return; }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      try { perm = await Notification.requestPermission(); } catch { perm = 'denied'; }
+    }
+    if (!alive) return;
+    if (perm !== 'granted') { hereInput.checked = false; setError(hereError, [], BLOCKED); return; }
+    if (!setNotifyHere(true)) {
+      hereInput.checked = false;
+      setError(hereError, [], 'This browser does not let platescan keep the choice. Allow site data for platescan, then try again.');
+      return;
+    }
+    setError(hereError, [], '');
   });
-  if (!canNotify) browser.input.disabled = true;
+  syncers.push(syncHere);
 
   const hookId = uid('s-hook');
   const hookInput = h('input', {
@@ -798,7 +824,7 @@ export function mount(root) {
   }
 
   const notifications = group('notifications', 'bell', 'Notifications', 'How alerts reach you.',
-    box([sound.el, mac.el, browser.el]),
+    box([sound.el, mac.el, browser.el, here.el]),
     !admin ? null : box([
       h('div', { class: 's-row is-stack' },
         rowText(h('label', { for: hookId, class: 's-label' }, 'Webhook address'), hookSaved, hookHint),
@@ -1168,7 +1194,7 @@ export function mount(root) {
         watchIndex(groups);
         applyPayload(r);
         if (!admin) {
-          for (const c of view.querySelectorAll('.s-main :is(input, select, textarea)')) c.disabled = true;
+          for (const c of view.querySelectorAll('.s-main :is(input, select, textarea):not([data-local])')) c.disabled = true;
         } else {
           users.load();
         }
